@@ -10,6 +10,11 @@
 //! [`Job::to_json`] writes the job with every default filled in. The file
 //! `docs/CLI.md` of the repository describes the format.
 //!
+//! [`Job::solve_flop`] solves one flop of the job and returns a
+//! [`SolvedFlop`]: a [`DecisionTable`] for every decision of the flop, what
+//! the solve reached, and the same numbers as the blocks of a pack with
+//! their keys. A writer of packs adds the blocks of every flop of the job.
+//!
 //! The crate is pure: it does no I/O, reads no clock and has no global
 //! state. The command-line tool reads the files and prints the results.
 //!
@@ -42,6 +47,8 @@
 //! # Ok::<(), JobError>(())
 //! ```
 
+mod flop;
 mod job;
 
+pub use flop::{DecisionTable, FlopError, SolvedFlop};
 pub use job::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES, NODE_BYTES};

@@ -24,7 +24,8 @@ Crates so far:
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
   ranges, pot, stack, rake and betting tree, and the flops it is solved on.
-  The manifest of a pack holds its job.
+  The manifest of a pack holds its job. The crate also solves one flop of a
+  job and returns the blocks of a pack for it.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9
