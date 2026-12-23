@@ -16,6 +16,30 @@ const ESTIMATE: [&str; 6] = [
     "--pretty",
 ];
 
+/// The options of `generate` as the help lists them.
+const GENERATE: [&str; 9] = [
+    "--out <PACK>",
+    "--work <DIR>",
+    "--date <DATE>",
+    "--threads <COUNT>",
+    "--max-flops <COUNT>",
+    "--strict",
+    "--overwrite",
+    "--keep-work",
+    "--pretty",
+];
+
+/// The options of `resume` as the help lists them.
+const RESUME: [&str; 7] = [
+    "--out <PACK>",
+    "--threads <COUNT>",
+    "--max-flops <COUNT>",
+    "--strict",
+    "--overwrite",
+    "--keep-work",
+    "--pretty",
+];
+
 /// The arguments of `solve pushfold` as the help lists them.
 const PUSHFOLD: [&str; 11] = [
     "--stacks <LIST>",
@@ -68,6 +92,10 @@ fn help_goes_to_standard_output() -> TestResult {
     );
     let estimate = "estimate  Predict the memory, the storage and the time of a job";
     assert!(run.stdout.contains(estimate), "{run:?}");
+    let generate = "generate  Solve the flops of a job and write a pack";
+    assert!(run.stdout.contains(generate), "{run:?}");
+    let resume = "resume    Go on with a job that was stopped";
+    assert!(run.stdout.contains(resume), "{run:?}");
     assert!(run.stdout.contains("The exit status is 0 on success"));
 
     let run = reisko("solve --help")?;
@@ -89,6 +117,8 @@ fn help_goes_to_standard_output() -> TestResult {
 fn every_argument_of_solve_has_a_help_text() -> TestResult {
     let commands = [
         ("estimate", &ESTIMATE[..]),
+        ("generate", &GENERATE[..]),
+        ("resume", &RESUME[..]),
         ("solve pushfold", &PUSHFOLD[..]),
         ("solve postflop", &POSTFLOP[..]),
     ];

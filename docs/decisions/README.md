@@ -20,7 +20,7 @@ architecture decision records (ADRs) in the
 | [0010](0010-pack-format.md) | The pack format, version 1 | accepted |
 | [0011](0011-values-for-safe-re-solving.md) | Packs can hold the values that safe re-solving of the turn needs | accepted |
 | [0012](0012-compact-storage-of-a-solve.md) | Compact storage of a solve uses 16-bit floats and shares per hand | accepted |
-| [0013](0013-formats-of-the-command-line-tool.md) | The command-line tool reads and writes JSON with a schema number | proposed |
+| [0013](0013-formats-of-the-command-line-tool.md) | The command-line tool reads and writes JSON with a schema number | accepted |
 
 ## Adding a record
 

@@ -1,8 +1,8 @@
 # Command-line tool
 
 The crate `reisko-cli` builds the command `reisko`. This page describes its
-commands, its exit status, the format of job files and the format of its
-results.
+commands, its exit status, the format of job files, the work directory of a
+job and the format of its results.
 
 ```sh
 cargo build --release -p reisko-cli
@@ -23,7 +23,7 @@ their defaults with `--help`, and a short form with `-h`.
 | Exit status | Meaning |
 |---|---|
 | 0 | Success. Also for `--help` and `--version`. |
-| 1 | The spot or the job cannot be solved as given, a file cannot be read, or the result could not be written. The message starts with `error:` and has one line. |
+| 1 | The spot or the job cannot be solved as given, a file cannot be read or written, a flop missed the target in a strict run, or the result could not be written. The message starts with `error:` and has one line. |
 | 2 | The command line is invalid: an unknown or missing argument, or a value that cannot be read. The message names the argument. |
 
 The same arguments give the same output on every run of `solve`. It reads
@@ -31,6 +31,12 @@ no clock and no file. Its only randomness is the seeded sample of deals of a
 push/fold game of three or more players. `estimate` reads its job file, and
 it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
+`generate` and `resume` read the clock for the date of the generation,
+unless `--date` is given, and for the times of the progress lines. The pack
+and the report that they write do not depend on the clock.
+
+`generate` and `resume` also write progress lines to standard error while
+they run.
 
 ## `reisko solve pushfold`
 
@@ -155,8 +161,8 @@ need many gigabytes and hours. See [the benchmarks](BENCHMARKS.md).
 ## Job files
 
 A job file describes what a library job solves: one situation that is solved
-on a set of flops and stored as one pack. `reisko estimate` reads a job file
-today. The commands that generate a pack will read the same file.
+on a set of flops and stored as one pack. `reisko estimate`,
+`reisko generate` and `reisko resume` work on a job.
 
 A job file is a JSON object:
 
@@ -231,7 +237,7 @@ every level.
 | `solve.max_iterations` | `1000` | Largest number of iterations of a flop. |
 | `solve.storage` | `"full"` | How the solver stores its numbers: `"full"`, or `"compact"` with about 55 to 65 percent of the memory and more time per iteration. |
 | `solve.memory_limit` | `1073741824` | Largest memory of the solve of one flop in bytes. The default is 1 GiB. |
-| `solve.threads` | `1` | Number of threads that work on a flop, from 1 to 1,024. |
+| `solve.threads` | `1` | Number of threads that work on a flop, from 1 to 1,024. `estimate` times its iterations with it. `generate` and `resume` use all cores or their `--threads` instead. The result of a solve does not depend on it. |
 | `pack.frequency_bits` | `16` | Bits of a stored action frequency: 8 or 16. |
 | `pack.value_bits` | `16` | Bits of a stored action value: 8 or 16. |
 | `data.license` | required | The license of the data of the pack. |
@@ -364,6 +370,157 @@ The job is read and checked as described above. Then:
 The calibration allocates the memory of one measured flop at a time, within
 the memory limit of the job. With a large tree one iteration can take
 minutes. `--no-calibration` skips it.
+
+## `reisko generate`
+
+Solves the flops of a job and writes a pack.
+
+```sh
+reisko generate jobs/button.json --out packs/button.pack
+
+# In slices of 100 flops.
+reisko generate jobs/button.json --out packs/button.pack --max-flops 100
+reisko resume packs/button.pack.work --max-flops 100
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<JOB>` | required | The job file. |
+| `--out <PACK>` | required | The path of the pack to write. |
+| `--work <DIR>` | `<PACK>.work` | The work directory. |
+| `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
+| `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. It replaces `solve.threads` of the job. |
+| `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. |
+| `--strict` | off | Fail and write no pack if a flop misses the target. |
+| `--overwrite` | off | Replace the pack if it exists. |
+| `--keep-work` | off | Keep the work directory after the pack is written. |
+| `--pretty` | off | Indent the JSON. |
+
+The job is read and checked in full before anything runs, including the
+memory of its largest flop. A pack that exists is not replaced without
+`--overwrite`. Then:
+
+- **One flop at a time.** The flops are solved in the order of the job, each
+  with all threads, so the memory of a run is that of one flop.
+- **Checked and saved at once.** When a flop is solved, its strategy is
+  checked: every frequency is from 0 to 1, the frequencies of every hand
+  sum to one and every value is finite. The flop is then saved as a part in
+  the work directory.
+- **What is stored.** For every decision of the flop street, a block with
+  the frequencies of the actions and a block with the values of the
+  actions, for all 1,176 hands of the flop. A hand that is not in the range
+  of the player who acts has the same frequency for every action and the
+  value 0. The decision is named by its node number in the betting tree.
+  The manifest records the ranges, so a reader can tell which hands were
+  solved.
+- **A flop that misses the target.** A flop that hits the iteration limit
+  before it reaches the target is stored with the exploitability that it
+  reached, and the run goes on. Its progress line, the summary, the result
+  and the report name it. With `--strict` the run fails at the first such
+  flop and writes no pack. The parts stay in the work directory, so a run
+  without the flag can go on.
+- **The pack.** When every flop has a part, the parts are put together to
+  the pack. The manifest holds the full job as its settings, the version of
+  the solver, the date, the exploitability of every flop as a share of the
+  pot, the content hashes, and the license and origin of the job. The pack
+  is read back in full before it is written. A report is written next to
+  it, and the work directory is removed.
+
+The pack depends only on the job, the date and the name of the job file. It
+does not depend on the machine, on the number of threads, or on how many
+runs it took. A job that was stopped and resumed gives the same pack, byte
+for byte, as a job that ran through.
+
+### Progress
+
+Progress is written to standard error, one line when a flop is finished:
+
+```text
+tiny: 3 flops, 0 found in the work directory, 3 to solve with 2 threads
+[1/3] 4c7dKh: 0.104 percent of the pot after 10 iterations in 0.2 s; worst so far 0.104 percent; about 0.3 s left
+[2/3] 3c8d8h: 0.079 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.1 s left
+[3/3] 2c9cTc: 0.035 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.0 s left
+3 of 3 flops solved
+wrote packs/tiny.pack with 87321 bytes and packs/tiny.pack.report.json
+```
+
+A line gives the exploitability that the flop reached, the worst
+exploitability of all flops so far, and the time that the rest may take.
+That time assumes that every flop that is left takes the mean time of the
+flops of this run. The line of a flop that missed the target says
+`above the target of ...`, and the summary lists these flops.
+
+### The work directory
+
+The work directory holds what a run needs to go on:
+
+- `job.json`: the job with every default filled in.
+- `state.json`: the name of the job file, the date of the generation and
+  the version of the tool.
+- `<flop>.part`: one file for every finished flop, such as `2cKdAh.part`. A
+  part is a pack with the blocks of one flop. Its manifest holds the
+  iterations and the exploitability that the solve reached.
+
+Every file is written under a temporary name and renamed when it is
+complete. A work directory can be copied to another machine.
+
+`generate` does not touch a directory that exists. If it is the work
+directory of the same job, the message says to go on with `reisko resume`.
+If it holds another job, the message names that job.
+
+### The report
+
+The report `<PACK>.report.json` says what the solve of every flop reached:
+
+```json
+{
+  "schema": 1,
+  "kind": "report",
+  "job": "tiny",
+  "generated": "2026-12-23",
+  "solver_version": "0.1.0",
+  "target": 0.005,
+  "max_iterations": 200,
+  "flops": [
+    {
+      "flop": "4c7dKh",
+      "iterations": 10,
+      "exploitability_share": 0.0010440236189766387,
+      "converged": true
+    }
+  ]
+}
+```
+
+The flops are in the order of the job. `converged` is `false` for a flop
+that missed the target. The manifest of the pack holds the exploitability of
+every flop too. The number of iterations is only in the report, because the
+manifest of the pack format has no place for it. The report holds no times,
+so it is the same for a job that was resumed.
+
+## `reisko resume`
+
+Goes on with a job that was stopped, from its work directory.
+
+```sh
+reisko resume packs/button.pack.work
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<WORK>` | required | The work directory of the job. |
+| `--out <PACK>` | `<WORK>` without `.work` | The path of the pack to write. Needed if the name of the work directory does not end with `.work`. |
+| `--threads`, `--max-flops`, `--strict`, `--overwrite`, `--keep-work`, `--pretty` | | As for `generate`. |
+
+The job, the date and the name of the job file are read from the work
+directory, so the job file is not needed again. Every part is checked in
+full. A part that is damaged, that belongs to another flop or to another
+job is reported and solved again. A flop that was being solved when a run
+stopped starts again.
+
+A job is finished by the same version of the tool that started it. A work
+directory of another version is refused, because another version of the
+solver could give other numbers.
 
 ## Result format
 
@@ -633,3 +790,49 @@ The example is shortened where it shows `"..."`.
 
 The times are those of the machine at the moment of the calibration. A
 machine that does other work at the same time gives longer times.
+
+### Generate and resume
+
+```json
+{
+  "schema": 1,
+  "kind": "generate",
+  "job": "tiny",
+  "complete": true,
+  "work": null,
+  "pack": "packs/tiny.pack",
+  "report": "packs/tiny.pack.report.json",
+  "pack_bytes": 87321,
+  "threads": 2,
+  "flops": {
+    "count": 3,
+    "solved": 3,
+    "solved_in_this_run": 3,
+    "missed_target": 0,
+    "missed": []
+  },
+  "exploitability_share": {
+    "target": 0.005,
+    "worst": 0.0010440236189766387,
+    "mean": 0.0007288023227469499
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `"generate"`, also for `resume`. |
+| `job` | The name of the job. |
+| `complete` | `true` if every flop is solved and the pack is written. `false` after a run that `--max-flops` stopped. |
+| `work` | The path of the work directory. `null` when it was removed. |
+| `pack`, `report` | The paths of the pack and of its report. `null` while the job is not complete. |
+| `pack_bytes` | The size of the pack. `null` while the job is not complete. |
+| `threads` | The number of threads of this run. |
+| `flops.count` | The number of flops of the job. |
+| `flops.solved` | The number of flops that are solved, in this run or before. |
+| `flops.solved_in_this_run` | The number of flops that this run solved. |
+| `flops.missed_target` | The number of solved flops that missed the target. |
+| `flops.missed` | These flops, in the order of the job. |
+| `exploitability_share` | The target of the job, and the worst and the mean exploitability of the solved flops, as shares of the pot. `null` while no flop is solved. |
+
+The paths are written as they were given.

@@ -21,8 +21,8 @@ reisko-cfr = { workspace = true }
 reisko-postflop = { workspace = true }
 reisko-pushfold = { workspace = true }
 reisko-ranges = { workspace = true }
-# The sizes of the blocks and of the manifest of a pack, for `estimate`.
-reisko-store = { workspace = true, features = ["manifest"] }
+# `estimate` computes the size of a pack, and `generate` writes one.
+reisko-store = { workspace = true, features = ["write"] }
 reisko-tree = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 # Numbers of a job file must read back exactly as they were written.
@@ -31,8 +31,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-# A test writes a pack to check the size that `estimate` predicts.
-reisko-store = { workspace = true, features = ["write"] }
+# A test reads a generated pack back as an application would.
+reisko-reader = { workspace = true }
 
 [lints]
 workspace = true
