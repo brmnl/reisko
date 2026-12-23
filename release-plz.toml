@@ -36,6 +36,7 @@ changelog_include = [
     "reisko-postflop",
     "reisko-pushfold",
     "reisko-ranges",
+    "reisko-store",
     "reisko-tree",
 ]
 git_tag_enable = true

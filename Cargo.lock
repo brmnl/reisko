@@ -437,6 +437,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-store"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-tree"
 version = "0.1.0"
 dependencies = [
