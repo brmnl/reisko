@@ -15,6 +15,7 @@ readme = "README.md"
 # Shared dependency versions. Crates refer to them with `workspace = true`.
 [workspace.dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+rand = { version = "0.10", features = ["chacha"] }
 serde = { version = "1.0", default-features = false, features = ["std"] }
 serde_json = "1.0"
 thiserror = "2.0"
