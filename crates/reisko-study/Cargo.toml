@@ -15,6 +15,7 @@ all-features = true
 
 [dependencies]
 reisko-cards = { workspace = true }
+reisko-eval = { workspace = true }
 reisko-job = { workspace = true }
 reisko-ranges = { workspace = true }
 reisko-reader = { workspace = true }

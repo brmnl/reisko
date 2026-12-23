@@ -43,7 +43,9 @@ Crates so far:
   16 bits with stated error bounds.
 - `reisko-study`: study functions on packs. This version evaluates a
   decision: every action with its value and its frequency in the stored
-  strategy, the best action and the loss of a selected action.
+  strategy, the best action and the loss of a selected action. It also
+  shows the range at a decision by hand and by hand class, with the
+  category of every hand on the flop and a summary per action.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
 - `reisko-values`: the interface for the value of a position at the edge of
