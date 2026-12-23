@@ -290,7 +290,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 | `reisko-store` | Storage format: writer, manifest, compression | `reisko-tree`, `reisko-cards` |
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |
 | `reisko-values` | The position-value interface and its library and estimate implementations | `reisko-ranges`, `reisko-pushfold`, `reisko-reader` |
-| `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-job`, `reisko-tree`, `reisko-ranges`, `reisko-cards` |
+| `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-job`, `reisko-tree`, `reisko-ranges`, `reisko-eval`, `reisko-cards` |
 | `reisko-player` | Strategy player, bet-size translation, style profiles | `reisko-reader`, `reisko-postflop`, `reisko-pushfold` |
 | `reisko-cli` | Command-line tools (installs the `reisko` command): solve, generate library, inspect, verify, benchmark | all |
 

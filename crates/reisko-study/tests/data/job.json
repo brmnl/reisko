@@ -27,7 +27,7 @@
     }
   },
   "flops": ["Ks 7d 4c", "8h 8d 3c"],
-  "solve": { "target": 0.005, "max_iterations": 20 },
+  "solve": { "target": 0.005, "max_iterations": 8 },
   "pack": { "frequency_bits": 8, "value_bits": 16 },
   "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
 }

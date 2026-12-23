@@ -1,6 +1,7 @@
 //! Study functions of the Reisko GTO Solver.
 //!
-//! This version evaluates a decision against a stored solution. A
+//! This version evaluates decisions and shows ranges against a stored
+//! solution. A
 //! [`Library`] wraps a pack that is open for lookups. [`Library::evaluate`]
 //! takes a [`Spot`], which is a flop, the actions so far and the hand of
 //! the player to act, and returns every action of the tree with its value
@@ -9,6 +10,11 @@
 //!
 //! The crate returns numbers only. What counts as a mistake is for the
 //! caller to decide.
+//!
+//! [`Library::range_view`] shows the whole range of the player at a
+//! decision: every hand and every hand class with its frequencies and
+//! values, the category of every hand on the flop, and a summary of how
+//! the range takes each action.
 //!
 //! # What is covered
 //!
@@ -44,12 +50,16 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod category;
 mod evaluate;
 mod library;
+mod range_view;
 mod translate;
 
+pub use category::{Group, HandCategory, Made, PairKind, StraightDraw};
 pub use evaluate::{
     ActionResult, Evaluated, Evaluation, Loss, NotCovered, OffTree, Reference, ReferenceKind,
     Selected, Spot, Translation,
 };
 pub use library::{DecisionPoint, Library, StudyError};
+pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};

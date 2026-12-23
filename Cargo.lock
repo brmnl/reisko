@@ -571,6 +571,7 @@ dependencies = [
  "proptest",
  "reisko-cards",
  "reisko-cfr",
+ "reisko-eval",
  "reisko-job",
  "reisko-postflop",
  "reisko-ranges",
