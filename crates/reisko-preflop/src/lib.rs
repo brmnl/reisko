@@ -1,0 +1,35 @@
+//! Preflop play for the Reisko GTO Solver.
+//!
+//! This version has the betting tree of the round before the flop for 2 to
+//! 9 players: [`PreflopConfig`] describes the table and the raise sizes, and
+//! [`PreflopTree::build`] expands it into every line of play.
+//!
+//! The crate is pure: it does no I/O, uses no randomness and has no global
+//! state. The same configuration always gives the same tree.
+//!
+//! # Examples
+//!
+//! ```
+//! use reisko_preflop::{PreflopAction, PreflopConfig, PreflopNodeKind, PreflopTree};
+//!
+//! // Two players with 100 big blinds, blinds of 50 and 100 chips.
+//! let config = PreflopConfig::new(2, 10_000, 50, 100)?;
+//! let tree = PreflopTree::build(&config)?;
+//!
+//! // The small blind acts first: fold, raise to 2.5 big blinds or all-in.
+//! let PreflopNodeKind::Decision { seat, actions, .. } = tree.nodes()[0].kind() else {
+//!     return Err("the root is a decision".into());
+//! };
+//! assert_eq!(*seat, 0);
+//! assert_eq!(
+//!     actions,
+//!     &[PreflopAction::Fold, PreflopAction::Raise(250), PreflopAction::AllIn(10_000)]
+//! );
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod config;
+mod tree;
+
+pub use config::{PreflopConfig, PreflopError, RaiseSizes};
+pub use tree::{PreflopAction, PreflopNode, PreflopNodeKind, PreflopTree, Seat};
