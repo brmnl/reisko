@@ -5,11 +5,13 @@ use reisko_reader::{HandPlace, Lookup, ReaderError};
 use reisko_store::{BlockKind, FrequencyBlock};
 use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position};
 
+use crate::category::HandCategory;
 use crate::evaluate::{
     Asked, Evaluated, NotCovered, OffTree, Place, Reference, ReferenceKind, Translation, assemble,
     resolve, results,
 };
 use crate::library::{DecisionPoint, Library, StudyError};
+use crate::range_view::{HandRow, RangeView, Viewed};
 
 /// The limits of a live solve.
 ///
@@ -197,7 +199,6 @@ impl TurnSolve {
     /// the river card is a card of the board or the two share a card.
     pub fn evaluate(&self, spot: &LaterSpot) -> Result<Evaluated, StudyError> {
         let subgame = self.solver.subgame();
-        let tree = subgame.tree();
         let invalid = || StudyError::Reader(ReaderError::InvalidCards);
         let mut seen: Vec<Card> = subgame.board().to_vec();
         for card in spot.hand.iter().chain(&spot.river) {
@@ -206,58 +207,59 @@ impl TurnSolve {
             }
             seen.push(*card);
         }
-        // Walk the line of the turn, and that of the river if there is one.
         let mut translations = Vec::new();
+        let lines = (&spot.turn_line[..], spot.river, &spot.river_line[..]);
+        Ok(match self.locate(lines, spot.off_tree, &mut translations) {
+            Ok((node, dealt)) => self.decision(spot, node, &dealt, translations),
+            Err(reason) => Evaluated::NotCovered(reason),
+        })
+    }
+
+    /// Walks the line of the turn, and that of the river if there is one,
+    /// to the decision that it leads to. Returns the node of the decision
+    /// and the river card, if it was dealt on the way. Sizes that were
+    /// translated are added to `translations`.
+    fn locate(
+        &self,
+        (turn_line, river, river_line): (&[Action], Option<Card>, &[Action]),
+        off_tree: OffTree,
+        translations: &mut Vec<Translation>,
+    ) -> Result<(NodeId, Vec<Card>), NotCovered> {
+        let tree = self.solver.subgame().tree();
         let mut node: NodeId = 0;
         let mut dealt: Vec<Card> = Vec::new();
-        let steps = spot.turn_line.iter().map(|action| (action, false));
-        let steps = steps.chain(spot.river_line.iter().map(|action| (action, true)));
+        let steps = turn_line.iter().map(|action| (action, false));
+        let steps = steps.chain(river_line.iter().map(|action| (action, true)));
         let mut place = 0;
         let mut pending = steps.peekable();
         loop {
-            let Some(tree_node) = tree.node(node) else {
-                return Ok(Evaluated::NotCovered(NotCovered::Ended));
-            };
+            let tree_node = tree.node(node).ok_or(NotCovered::Ended)?;
             match tree_node.kind() {
                 NodeKind::Chance { child } => {
-                    let Some(river) = spot.river else {
-                        return Ok(Evaluated::NotCovered(NotCovered::River));
-                    };
+                    let river = river.ok_or(NotCovered::River)?;
                     // The actions of the turn must be used up here.
                     if dealt.is_empty() && pending.peek().is_some_and(|(_, on_river)| !on_river) {
-                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                        return Err(NotCovered::Line(place));
                     }
                     dealt.push(river);
                     node = *child;
                 }
                 NodeKind::Decision {
-                    player,
-                    actions,
-                    children,
+                    actions, children, ..
                 } => {
                     let Some((&played, on_river)) = pending.next() else {
-                        // The decision to evaluate. A river card without a
-                        // river is a line that stops too early.
-                        if spot.river.is_some() && dealt.is_empty() {
-                            return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                        // The decision that was asked for. A river card
+                        // without a river is a line that stops too early.
+                        if river.is_some() && dealt.is_empty() {
+                            return Err(NotCovered::Line(place));
                         }
-                        return Ok(self.decision(
-                            spot,
-                            node,
-                            *player,
-                            actions,
-                            &dealt,
-                            translations,
-                        ));
+                        return Ok((node, dealt));
                     };
                     if on_river == dealt.is_empty() {
-                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                        return Err(NotCovered::Line(place));
                     }
-                    let Some((index, translated)) =
-                        resolve(actions, tree_node.pot(), played, spot.off_tree)
-                    else {
-                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
-                    };
+                    let (index, translated) = resolve(actions, tree_node.pot(), played, off_tree)
+                        .ok_or(NotCovered::Line(place))?;
                     if translated {
                         translations.push(Translation {
                             place: Some(place),
@@ -268,9 +270,80 @@ impl TurnSolve {
                     node = children[index];
                     place += 1;
                 }
-                _ => return Ok(Evaluated::NotCovered(NotCovered::Ended)),
+                _ => return Err(NotCovered::Ended),
             }
         }
+    }
+
+    /// Returns the view of the range of the player who acts at a decision
+    /// of the turn or the river, as [`Library::range_view`] does for the
+    /// flop.
+    ///
+    /// `turn_line` holds the actions since the start of the turn in the
+    /// sizes of the tree. For a decision of the river, `river` holds the
+    /// river card and the actions since the start of the river. A hand
+    /// counts with its weight at the decision in the live solve, and its
+    /// category is that on the board of the decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Reader`] with `InvalidCards` if the river card
+    /// is a card of the board.
+    pub fn range_view(
+        &self,
+        turn_line: &[Action],
+        river: Option<(Card, &[Action])>,
+    ) -> Result<Viewed, StudyError> {
+        let subgame = self.solver.subgame();
+        let mut board = subgame.board().to_vec();
+        if let Some((card, _)) = river {
+            if board.contains(&card) {
+                return Err(StudyError::Reader(ReaderError::InvalidCards));
+            }
+            board.push(card);
+        }
+        let lines = (
+            turn_line,
+            river.map(|(card, _)| card),
+            river.map_or(&[][..], |(_, line)| line),
+        );
+        let (node, dealt) = match self.locate(lines, OffTree::NotCovered, &mut Vec::new()) {
+            Ok(found) => found,
+            Err(reason) => return Ok(Viewed::NotCovered(reason)),
+        };
+        let Some(tree_node) = subgame.tree().node(node) else {
+            return Ok(Viewed::NotCovered(NotCovered::Ended));
+        };
+        let NodeKind::Decision {
+            player, actions, ..
+        } = tree_node.kind()
+        else {
+            return Ok(Viewed::NotCovered(NotCovered::Ended));
+        };
+        let (Some(strategy), Some(values), Some(reach)) = (
+            self.solver.strategy_at(node, &dealt),
+            self.solver.action_values_at(node, &dealt),
+            self.solver.reach_at(node, &dealt, *player),
+        ) else {
+            return Ok(Viewed::NotCovered(NotCovered::Ended));
+        };
+        let mut rows = Vec::new();
+        for (index, (&hand, weight)) in subgame.hands(*player).iter().zip(reach).enumerate() {
+            // A hand with the river card cannot be held.
+            let Some(category) = HandCategory::on_board(&board, hand) else {
+                continue;
+            };
+            if let (Some(frequencies), Some(values)) = (strategy.hand(index), values.hand(index)) {
+                rows.push(HandRow::new(hand, weight, frequencies, values, category));
+            }
+        }
+        Ok(Viewed::Covered(RangeView::assemble(
+            node,
+            *player,
+            tree_node.pot(),
+            actions.clone(),
+            rows,
+        )))
     }
 
     /// Evaluates the decision at a node for the hand of a spot.
@@ -278,12 +351,17 @@ impl TurnSolve {
         &self,
         spot: &LaterSpot,
         node: NodeId,
-        player: Position,
-        actions: &[Action],
         dealt: &[Card],
         translations: Vec<Translation>,
     ) -> Evaluated {
         let subgame = self.solver.subgame();
+        let Some(NodeKind::Decision {
+            player, actions, ..
+        }) = subgame.tree().node(node).map(reisko_tree::Node::kind)
+        else {
+            return Evaluated::NotCovered(NotCovered::Ended);
+        };
+        let player = *player;
         let same = |hand: &[Card; 2]| {
             (hand[0] == spot.hand[0] && hand[1] == spot.hand[1])
                 || (hand[0] == spot.hand[1] && hand[1] == spot.hand[0])

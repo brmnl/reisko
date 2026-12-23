@@ -20,6 +20,22 @@ pub struct HandRow {
 }
 
 impl HandRow {
+    pub(crate) const fn new(
+        hand: [Card; 2],
+        weight: f64,
+        frequencies: Vec<f64>,
+        values: Vec<f64>,
+        category: HandCategory,
+    ) -> HandRow {
+        HandRow {
+            hand,
+            weight,
+            frequencies,
+            values,
+            category,
+        }
+    }
+
     /// Returns the cards of the hand.
     #[must_use]
     pub const fn hand(&self) -> [Card; 2] {
@@ -47,7 +63,7 @@ impl HandRow {
         &self.values
     }
 
-    /// Returns the category of the hand on the flop.
+    /// Returns the category of the hand on the board of the decision.
     #[must_use]
     pub const fn category(&self) -> HandCategory {
         self.category
@@ -144,6 +160,25 @@ pub struct RangeView {
 }
 
 impl RangeView {
+    /// Puts a view together from the rows of its hands.
+    pub(crate) fn assemble(
+        node: NodeId,
+        player: Position,
+        pot: u32,
+        actions: Vec<Action>,
+        hands: Vec<HandRow>,
+    ) -> RangeView {
+        let classes = classes(&hands, actions.len());
+        RangeView {
+            node,
+            player,
+            pot,
+            actions,
+            hands,
+            classes,
+        }
+    }
+
     /// Returns the number of the decision node in the betting tree.
     #[must_use]
     pub const fn node(&self) -> NodeId {
