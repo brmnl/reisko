@@ -5,7 +5,9 @@ use reisko_preflop::{
     MultiwayOptions, MultiwaySolution, PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind,
     PreflopTree, RaiseSizes, solve_multiway,
 };
-use reisko_pushfold::{Deals, MultiwayGame, MultiwayStrategy, StackValue, preflop_equity};
+use reisko_pushfold::{
+    Deals, IcmError, MultiwayGame, MultiwayStrategy, StackValue, icm, preflop_equity,
+};
 use reisko_ranges::HandClass;
 use reisko_values::{
     Edge, EdgeValues, EquityModel, PositionValues, ValueError, ValueKind, class_index,
@@ -488,6 +490,221 @@ fn the_result_does_not_depend_on_the_number_of_threads() -> TestResult {
     // No threads means one thread.
     assert_eq!(MultiwayOptions::new().with_threads(0).threads(), 1);
     assert_eq!(MultiwayOptions::new().threads(), 1);
+    Ok(())
+}
+
+/// Returns the strategy of a solution of a tree of all-in or fold as a
+/// strategy of the push/fold game.
+fn push_fold_strategy(
+    tree: &PreflopTree,
+    solution: &MultiwaySolution,
+) -> Result<MultiwayStrategy, Box<dyn std::error::Error>> {
+    let seats = tree.config().players();
+    let mut strategy = MultiwayStrategy::constant(seats, 0.0)?;
+    for (node, tree_node) in tree.nodes().iter().enumerate() {
+        let Some(decision) = solution.decision(node) else {
+            continue;
+        };
+        let all_in: Vec<usize> = (0..seats)
+            .filter(|&seat| tree_node.is_all_in(seat))
+            .collect();
+        let frequencies = decision.frequencies(1).ok_or("the second action")?;
+        strategy.set(decision.seat(), &all_in, frequencies)?;
+    }
+    Ok(strategy)
+}
+
+#[test]
+fn a_tournament_of_all_in_or_fold_matches_the_push_fold_solver_with_icm() -> TestResult {
+    // Three and four seats at the table, with and without other players
+    // of the tournament.
+    let cases: [(usize, u32, &[f64], &[f64]); 3] = [
+        (3, 1_000, &[], &[50.0, 30.0, 20.0]),
+        (3, 1_200, &[400.0, 2_500.0], &[50.0, 30.0, 20.0]),
+        (4, 800, &[1_500.0], &[60.0, 40.0]),
+    ];
+    for (seats, stack, others, payouts) in cases {
+        let tournament = StackValue::Icm {
+            other_stacks: others.to_vec(),
+            payouts: payouts.to_vec(),
+        };
+        let config = table(&vec![stack; seats])?.with_sizes(&RaiseSizes::new(&[], &[], &[]))?;
+        let tree = PreflopTree::build(&config)?;
+        let options = options(1_200, 4, 15).with_stack_value(tournament.clone());
+        assert_eq!(options.stack_value(), &tournament);
+        let solution = solve_multiway(&tree, &EquityModel::new(), &options)?;
+        assert!(solution.is_prize_equity());
+
+        let stacks = vec![f64::from(stack); seats];
+        let game = MultiwayGame::new(&stacks, 50.0, 100.0, 0.0, tournament)?;
+        let sample = reisko_pushfold::MultiwayOptions::new()
+            .with_deals(1_200)
+            .with_seed(4);
+        let evaluation = game.evaluate(&push_fold_strategy(&tree, &solution)?, &sample)?;
+        // The push/fold game states the prize equity after the hand. The
+        // solution states the change against the stacks before the hand.
+        let mut all = stacks.clone();
+        all.extend_from_slice(others);
+        let before = icm(&all, payouts)?;
+        for (seat, before) in before.iter().take(seats).enumerate() {
+            let change = evaluation.values()[seat] - before;
+            let found = solution.values()[seat];
+            assert!(
+                (change - found).abs() < 1e-9,
+                "{seats} seats, seat {seat}: {found} {change}"
+            );
+            let gain = evaluation.best_response_gains()[seat];
+            let found = solution.gains()[seat];
+            assert!(
+                (gain - found).abs() < 1e-9,
+                "{seats} seats, seat {seat}: {found} {gain}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_prize_for_the_winner_is_the_game_for_chips() -> TestResult {
+    // With a single prize and no other players, prize equity is the share
+    // of the chips. So every value is the one for chips in another unit: a
+    // prize of 67 for 3,350 chips makes a chip worth 0.02. This holds for
+    // folds, showdowns with side pots and flops alike.
+    //
+    // The strategy is the one before the first iteration, which takes
+    // every action equally often. Later strategies differ, because sums
+    // that are exactly zero for chips are not exactly zero for prizes.
+    let config = table(&[900, 2_000, 450])?.with_limp(true).with_ante(10)?;
+    let tree = PreflopTree::build(&config)?;
+    let tournament = StackValue::Icm {
+        other_stacks: Vec::new(),
+        payouts: vec![67.0],
+    };
+    let model = EquityModel::new().with_position_edge(0.1)?;
+    let sources: [&(dyn PositionValues + Sync); 2] = [&model, &ByPosition];
+    for source in sources {
+        let chips = solve_multiway(&tree, source, &options(600, 2, 0))?;
+        assert!(!chips.is_prize_equity());
+        let options = options(600, 2, 0).with_stack_value(tournament.clone());
+        let prizes = solve_multiway(&tree, source, &options)?;
+        assert!(prizes.is_prize_equity());
+        for seat in 0..3 {
+            let expected = chips.values()[seat] * 0.02;
+            assert!(
+                (prizes.values()[seat] - expected).abs() < 1e-9,
+                "seat {seat}"
+            );
+            let expected = chips.gains()[seat] * 0.02;
+            assert!(
+                (prizes.gains()[seat] - expected).abs() < 1e-9,
+                "seat {seat}"
+            );
+        }
+        // The values of the actions at the first decision.
+        let (found, expected) = (prizes.decision(0), chips.decision(0));
+        let (found, expected) = (found.ok_or("the root")?, expected.ok_or("the root")?);
+        for action in 0..found.actions().len() {
+            let found = found.values(action).ok_or("values")?;
+            let expected = expected.values(action).ok_or("values")?;
+            for (found, expected) in found.iter().zip(expected) {
+                assert!((found - expected * 0.02).abs() < 1e-9);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tournament_makes_calls_tighter() -> TestResult {
+    // Three seats with 10 big blinds and a fourth player with a short
+    // stack who is not in the hand. Three places are paid, so a seat that
+    // loses an all-in may leave without a prize.
+    let config = table(&[1_000; 3])?.with_sizes(&RaiseSizes::new(&[], &[], &[]))?;
+    let tree = PreflopTree::build(&config)?;
+    let tournament = StackValue::Icm {
+        other_stacks: vec![300.0],
+        payouts: vec![50.0, 30.0, 20.0],
+    };
+    let model = EquityModel::new();
+    let chips = solve_multiway(&tree, &model, &options(3_000, 6, 120))?;
+    let prizes = solve_multiway(
+        &tree,
+        &model,
+        &options(3_000, 6, 120).with_stack_value(tournament),
+    )?;
+    // The big blind after two folds and an all-in of the small blind.
+    let all_in = PreflopAction::AllIn(1_000);
+    let line = [PreflopAction::Fold, all_in];
+    let mut node = 0;
+    for action in line {
+        let PreflopNodeKind::Decision {
+            actions, children, ..
+        } = tree.nodes()[node].kind()
+        else {
+            return Err("the line is in the tree".into());
+        };
+        let index = actions
+            .iter()
+            .position(|found| *found == action)
+            .ok_or("the action")?;
+        node = children[index];
+    }
+    let calls = |solution: &MultiwaySolution| -> Result<f64, Box<dyn std::error::Error>> {
+        let decision = solution.decision(node).ok_or("the big blind decides")?;
+        assert_eq!(
+            (decision.seat(), decision.actions()[1]),
+            (2, PreflopAction::Call)
+        );
+        let frequencies = decision.frequencies(1).ok_or("the call")?;
+        Ok(HandClass::all()
+            .iter()
+            .zip(frequencies)
+            .map(|(class, frequency)| {
+                f64::from(u8::try_from(class.combos().len()).unwrap_or(0)) * frequency
+            })
+            .sum::<f64>()
+            / 1_326.0)
+    };
+    let (for_chips, for_prizes) = (calls(&chips)?, calls(&prizes)?);
+    assert!(
+        for_prizes < for_chips - 0.05,
+        "{for_prizes} against {for_chips}"
+    );
+    assert!(for_prizes > 0.05);
+    Ok(())
+}
+
+#[test]
+fn an_invalid_tournament_is_rejected() -> TestResult {
+    let tree = PreflopTree::build(&table(&[1_000; 5])?)?;
+    let model = EquityModel::new();
+    // Five seats and five other players are more than nine.
+    let crowded = StackValue::Icm {
+        other_stacks: vec![1_000.0; 5],
+        payouts: vec![10.0],
+    };
+    assert_eq!(
+        solve_multiway(&tree, &model, &options(100, 1, 1).with_stack_value(crowded)),
+        Err(PreflopError::Icm(IcmError::PlayerCount(10)))
+    );
+    let negative = StackValue::Icm {
+        other_stacks: Vec::new(),
+        payouts: vec![10.0, -1.0],
+    };
+    assert_eq!(
+        solve_multiway(
+            &tree,
+            &model,
+            &options(100, 1, 1).with_stack_value(negative)
+        ),
+        Err(PreflopError::Icm(IcmError::InvalidPayout(1)))
+    );
+    for error in [
+        PreflopError::Icm(IcmError::NoChips),
+        PreflopError::UnknownStackValue,
+    ] {
+        assert!(error.to_string().len() > 10);
+    }
     Ok(())
 }
 
