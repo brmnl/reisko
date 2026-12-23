@@ -29,11 +29,17 @@ Include, as far as you can:
 
 ## What to expect
 
-- An acknowledgment within 7 days.
-- An assessment and, if the report is accepted, a plan for the fix within
-  30 days.
-- Credit in the advisory and the changelog, unless you prefer to stay
-  anonymous.
+Reports are handled on a best-effort basis. There is no guaranteed response
+time and no commitment to a fix or to a schedule.
+
+Reporters may be credited in the advisory if they wish.
+
+## No bounties or payments
+
+This project does not run or take part in any bug bounty or reward program.
+Reports are voluntary. No payment, reward, reimbursement or other compensation
+is offered or owed for any report, under any circumstances. Submitting a report
+creates no obligation for the project or its maintainers.
 
 ## Scope
 
