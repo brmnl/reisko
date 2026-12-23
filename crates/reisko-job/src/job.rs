@@ -369,7 +369,7 @@ struct Spec {
 /// # Examples
 ///
 /// ```
-/// use reisko_cli::Job;
+/// use reisko_job::Job;
 ///
 /// let job = Job::parse(
 ///     r#"{
@@ -389,7 +389,7 @@ struct Spec {
 ///
 /// // The full job parses to the same job.
 /// assert_eq!(Job::parse(&job.to_json())?, job);
-/// # Ok::<(), reisko_cli::JobError>(())
+/// # Ok::<(), reisko_job::JobError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {

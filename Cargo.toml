@@ -21,6 +21,7 @@ readme = "README.md"
 reisko-cards = { version = "0.1.0", path = "crates/reisko-cards", default-features = false }
 reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
+reisko-job = { version = "0.1.0", path = "crates/reisko-job" }
 reisko-postflop = { version = "0.1.0", path = "crates/reisko-postflop" }
 reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
