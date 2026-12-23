@@ -39,6 +39,12 @@ pub enum PreflopError {
     /// players.
     #[error("the tree has {0} players, but this solver needs 2")]
     NotHeadsUp(usize),
+    /// The prize equity of a tournament could not be computed.
+    #[error("the tournament is not valid: {0}")]
+    Icm(#[from] reisko_pushfold::IcmError),
+    /// The way of valuing stacks is not known to this solver.
+    #[error("this way of valuing stacks is not supported")]
+    UnknownStackValue,
     /// The sample of deals is empty or too large.
     #[error("a sample needs 1 to 4,294,967,295 deals, not {0}")]
     InvalidDeals(usize),
