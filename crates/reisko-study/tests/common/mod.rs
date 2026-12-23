@@ -55,6 +55,16 @@ pub(crate) fn path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("reisko-study-{name}.pack"))
 }
 
+/// Writes a file so that a reader never sees a part of it: the bytes go to
+/// a file of this process first, which then takes the place of the file.
+/// A test runner may run every test in a process of its own, and all of
+/// them write the same pack.
+pub(crate) fn write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let own = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&own, bytes)?;
+    std::fs::rename(&own, path)
+}
+
 /// Solves the job once per test file and returns the pack, or the reason
 /// why it could not be written.
 pub(crate) fn shared(name: &str) -> Result<&'static Written, String> {
@@ -129,7 +139,7 @@ pub(crate) fn written(name: &str) -> Result<Written, Box<dyn std::error::Error>>
         }
     }
     let path = path(name);
-    std::fs::write(&path, writer.finish(&info)?)?;
+    write(&path, &writer.finish(&info)?)?;
     Ok(Written {
         path,
         job,
