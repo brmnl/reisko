@@ -16,10 +16,13 @@ readme = "README.md"
 
 # Shared dependency versions. Crates refer to them with `workspace = true`.
 [workspace.dependencies]
-reisko-cards = { version = "0.1.0", path = "crates/reisko-cards" }
+# Without the shuffles and their random number generator. A crate that
+# shuffles decks adds the feature `shuffle`.
+reisko-cards = { version = "0.1.0", path = "crates/reisko-cards", default-features = false }
 reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
+reisko-store = { version = "0.1.0", path = "crates/reisko-store" }
 reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
 
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
