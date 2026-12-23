@@ -420,6 +420,7 @@ dependencies = [
  "criterion",
  "proptest",
  "reisko-cards",
+ "reisko-cfr",
  "reisko-eval",
  "reisko-ranges",
  "thiserror",

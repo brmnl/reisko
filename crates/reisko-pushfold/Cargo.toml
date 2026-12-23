@@ -18,6 +18,7 @@ all-features = true
 bench = false
 
 [dependencies]
+reisko-cfr = { workspace = true }
 reisko-ranges = { workspace = true }
 thiserror = { workspace = true }
 
@@ -29,6 +30,10 @@ reisko-eval = { workspace = true }
 
 [[bench]]
 name = "icm"
+harness = false
+
+[[bench]]
+name = "heads_up"
 harness = false
 
 # The generator of the embedded equity table. Its unit tests run with the

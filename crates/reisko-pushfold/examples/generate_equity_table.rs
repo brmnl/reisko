@@ -1,17 +1,19 @@
-//! Generates the table of preflop all-in equities between the 169 hand
-//! classes that `reisko-pushfold` embeds.
+//! Generates the tables of preflop all-in equities and tie probabilities
+//! between the 169 hand classes that `reisko-pushfold` embeds.
 //!
 //! Run from the repository root:
 //!
 //! ```sh
 //! cargo run --release -p reisko-pushfold --example generate_equity_table -- \
-//!     crates/reisko-pushfold/data/preflop_equity_169.bin
+//!     crates/reisko-pushfold/data
 //! ```
 //!
-//! An optional second argument sets the number of worker threads. The default
-//! is the number of available cores. The output is the same for every number
-//! of threads and on every run. The crate embeds the file, so the file must
-//! exist for this example to compile. The run overwrites it.
+//! The argument is the directory that receives the two files
+//! `preflop_equity_169.bin` and `preflop_tie_169.bin`. An optional second
+//! argument sets the number of worker threads. The default is the number of
+//! available cores. The output is the same for every number of threads and on
+//! every run. The crate embeds the files, so they must exist for this example
+//! to compile. The run overwrites them.
 //!
 //! # Method
 //!
@@ -25,7 +27,8 @@
 //!    are compared. The multiplicity of the board is added to a counter for
 //!    the classes of the two hands and the outcome.
 //! 4. The equity of class A against class B is the number of wins plus half
-//!    the number of ties, divided by the number of comparisons.
+//!    the number of ties, divided by the number of comparisons. The tie
+//!    probability is the number of ties divided by the number of comparisons.
 //!
 //! Step 3 may use the canonical board in place of every board it stands for,
 //! because a hand class is closed under suit permutations. A suit permutation
@@ -33,28 +36,29 @@
 //! same classes with the same outcome.
 //!
 //! All counters are integers, and the threads add their counters at the end.
-//! The result does not depend on the order of the work. Before the file is
+//! The result does not depend on the order of the work. Before the files are
 //! written, the run checks that every pair of classes was compared exactly
 //! 1,712,304 times for each of its hand pairs without a shared card. That is
 //! the number of boards from the 48 cards that two hands leave.
 //!
 //! # File format
 //!
-//! The file holds 169 * 169 values of type `f64` in little-endian byte order,
-//! row by row, and nothing else. The value at position `a * 169 + b` is the
-//! equity of class `a` against class `b`, with the classes in the order of
+//! Each file holds 169 * 169 values of type `f64` in little-endian byte
+//! order, row by row, and nothing else. The value at position `a * 169 + b`
+//! belongs to class `a` against class `b`, with the classes in the order of
 //! `HandClass::all()`.
 //!
 //! # Committed run
 //!
-//! The committed file was written by the command above with `3` as the second
-//! argument, which is 3 worker threads, on an Intel N95 processor with 4
-//! cores. The run took 86 seconds: 6 seconds on one thread to reduce the
-//! boards and 80 seconds on 3 threads to count.
+//! The committed files were written by the command above with `3` as the
+//! second argument, which is 3 worker threads, on an Intel N95 processor with
+//! 4 cores. The run took 97 seconds: 4 seconds on one thread to reduce the
+//! boards and 93 seconds on 3 threads to count.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::Write;
+use std::path::Path;
 use std::thread;
 use std::time::Instant;
 
@@ -62,6 +66,12 @@ use reisko_cards::{Card, canonicalize};
 use reisko_eval::{HandValue, evaluate_unchecked};
 use reisko_pushfold::hand_pairs;
 use reisko_ranges::HandClass;
+
+/// The name of the file with the equities.
+const EQUITY_FILE: &str = "preflop_equity_169.bin";
+
+/// The name of the file with the tie probabilities.
+const TIE_FILE: &str = "preflop_tie_169.bin";
 
 /// The number of five-card boards from 52 cards.
 const BOARDS: u64 = 2_598_960;
@@ -230,14 +240,15 @@ fn count_boards(boards: &[(Board, u64)], threads: usize) -> Result<Counts, Box<d
     })
 }
 
-/// Turns the counts into the equities of all ordered pairs of classes, row by
-/// row.
+/// Turns the counts into the equities and the tie probabilities of all
+/// ordered pairs of classes, row by row.
 ///
 /// Fails unless every pair of classes was compared on every board for each of
 /// its hand pairs without a shared card.
-fn equities(counts: &Counts) -> Result<Vec<f64>, Box<dyn Error>> {
+fn tables(counts: &Counts) -> Result<(Vec<f64>, Vec<f64>), Box<dyn Error>> {
     let classes = HandClass::all();
-    let mut table = Vec::with_capacity(classes.len() * classes.len());
+    let mut equities = Vec::with_capacity(classes.len() * classes.len());
+    let mut tie_probabilities = Vec::with_capacity(classes.len() * classes.len());
     for &hand in &classes {
         for &opponent in &classes {
             let (wins, ties, total) = counts.tally(class_index(hand), class_index(opponent));
@@ -248,18 +259,28 @@ fn equities(counts: &Counts) -> Result<Vec<f64>, Box<dyn Error>> {
                 )
                 .into());
             }
-            // Both numbers are below 2^32, so the conversions are exact and
-            // the quotient is correctly rounded.
+            // All numbers are below 2^32, so the conversions are exact and
+            // the quotients are correctly rounded.
             let numerator = u32::try_from(2 * wins + ties)?;
             let denominator = u32::try_from(2 * total)?;
-            table.push(f64::from(numerator) / f64::from(denominator));
+            equities.push(f64::from(numerator) / f64::from(denominator));
+            let ties = u32::try_from(ties)?;
+            let total = u32::try_from(total)?;
+            tie_probabilities.push(f64::from(ties) / f64::from(total));
         }
     }
-    Ok(table)
+    Ok((equities, tie_probabilities))
 }
 
-/// Computes the table and writes it to `path`.
-fn run(path: &str, threads: usize) -> Result<(), Box<dyn Error>> {
+/// Writes a table to a file in the format described at the top.
+fn write_table(path: &Path, table: &[f64]) -> Result<usize, Box<dyn Error>> {
+    let bytes: Vec<u8> = table.iter().flat_map(|value| value.to_le_bytes()).collect();
+    std::fs::write(path, &bytes)?;
+    Ok(bytes.len())
+}
+
+/// Computes the tables and writes them to the directory `directory`.
+fn run(directory: &Path, threads: usize) -> Result<(), Box<dyn Error>> {
     let mut out = std::io::stdout().lock();
     let start = Instant::now();
 
@@ -280,13 +301,14 @@ fn run(path: &str, threads: usize) -> Result<(), Box<dyn Error>> {
     )?;
 
     let counts = count_boards(&boards, threads)?;
-    let table = equities(&counts)?;
-    let bytes: Vec<u8> = table.iter().flat_map(|value| value.to_le_bytes()).collect();
-    std::fs::write(path, &bytes)?;
+    let (equities, tie_probabilities) = tables(&counts)?;
+    for (name, table) in [(EQUITY_FILE, &equities), (TIE_FILE, &tie_probabilities)] {
+        let bytes = write_table(&directory.join(name), table)?;
+        writeln!(out, "wrote {bytes} bytes to {name}")?;
+    }
     writeln!(
         out,
-        "wrote {} bytes to {path} after {:.1} s with {threads} threads",
-        bytes.len(),
+        "finished after {:.1} s with {threads} threads",
         start.elapsed().as_secs_f64()
     )?;
     Ok(())
@@ -294,14 +316,14 @@ fn run(path: &str, threads: usize) -> Result<(), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
-    let Some(path) = arguments.next() else {
-        return Err("usage: generate_equity_table <output file> [threads]".into());
+    let Some(directory) = arguments.next() else {
+        return Err("usage: generate_equity_table <output directory> [threads]".into());
     };
     let threads = match arguments.next() {
         Some(text) => text.parse::<usize>()?.max(1),
         None => thread::available_parallelism().map_or(1, std::num::NonZero::get),
     };
-    run(&path, threads)
+    run(Path::new(&directory), threads)
 }
 
 #[cfg(test)]

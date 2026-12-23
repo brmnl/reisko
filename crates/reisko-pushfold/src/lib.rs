@@ -1,25 +1,53 @@
 //! Push/fold games for the Reisko GTO Solver.
 //!
-//! The crate holds the building blocks of the push/fold solver.
+//! In a push/fold game every decision is to move all-in or to fold.
 //!
+//! - [`HeadsUpGame`] is the game of two players: the first player moves
+//!   all-in or folds, and the second player calls or folds. Its `solve`
+//!   method finds the frequencies of moving all-in and of calling for each of
+//!   the 169 hand classes, with the value of the game for each player and
+//!   the exploitability. Values are in chips, or in tournament prize equity
+//!   through a [`StackValue`].
 //! - [`icm`] is the Independent Chip Model (ICM). It converts the chip stacks
 //!   of two to nine players into shares of the prize pool for any payout
 //!   structure.
 //! - [`preflop_equity`] is the exact all-in equity of each of the 169 hand
-//!   classes against each other before the flop. [`hand_pairs`] is the
-//!   number of hand pairs without a shared card behind each value.
+//!   classes against each other before the flop, and [`preflop_tie`] is the
+//!   probability of a split pot. [`hand_pairs`] is the number of hand pairs
+//!   without a shared card behind each value.
 //!
 //! The ICM is the Malmuth-Harville form. The chance that a player finishes
 //! first is the player's share of the chips. The lower places follow by
 //! removing the placed player and repeating the rule with the players that
 //! are left. See [`icm`] for the details and the handling of empty stacks.
 //!
-//! The equities are read from a table that is embedded in the crate.
+//! The equities and tie probabilities are read from tables that are embedded
+//! in the crate.
 //!
 //! This crate is pure: it does no I/O and uses no randomness. Its only global
 //! data are constant tables that are filled on first use.
 //!
 //! # Examples
+//!
+//! ```
+//! use reisko_pushfold::{HeadsUpGame, SolveOptions, StackValue};
+//! use reisko_ranges::HandClass;
+//!
+//! // Stacks of 8 and 12 big blinds, blinds of 0.5 and 1, no ante.
+//! let game = HeadsUpGame::new([8.0, 12.0], 0.5, 1.0, 0.0, StackValue::Chips)?;
+//! let solution = game.solve(&SolveOptions::new());
+//!
+//! // The solution is within a millionth of the blinds of an equilibrium.
+//! let evaluation = solution.evaluation();
+//! assert!(solution.converged());
+//! assert!(evaluation.exploitability() <= 1e-6 * game.pot_value());
+//!
+//! // With kings the first player moves all-in and the second player calls.
+//! let kings: HandClass = "KK".parse()?;
+//! assert!(solution.strategy().all_in(kings) > 0.99);
+//! assert!(solution.strategy().call(kings) > 0.99);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! ```
 //! use reisko_pushfold::icm;
@@ -46,7 +74,12 @@
 //! ```
 
 mod equity_table;
+mod heads_up;
 mod icm;
 
-pub use equity_table::{hand_pairs, preflop_equity};
+pub use equity_table::{hand_pairs, preflop_equity, preflop_tie};
+pub use heads_up::{
+    HeadsUpError, HeadsUpEvaluation, HeadsUpGame, HeadsUpSolution, HeadsUpStrategy, SolveOptions,
+    StackValue,
+};
 pub use icm::{IcmError, MAX_PLAYERS, icm};
