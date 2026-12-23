@@ -655,6 +655,84 @@ impl BetTree {
         self.nodes.len()
     }
 
+    /// Returns the configuration of the tree that starts at a node, so that
+    /// the game below the node can be built and solved on its own.
+    ///
+    /// The node must be the root or the first node of a street: the node
+    /// that follows a dealt card. Returns `None` for every other node and
+    /// for an unknown identifier.
+    ///
+    /// The new tree starts on the street of the node with the pot of the
+    /// node and the chips that both players have left. The player who bet
+    /// or raised last on the street before counts as the previous
+    /// aggressor. All other settings are kept. Building the configuration
+    /// gives the same lines, actions and rake as below the node.
+    ///
+    /// Payoffs of the new tree are relative to its own start. A payoff
+    /// below the node in this tree is the payoff in the new tree less the
+    /// chips that the player had put in before the node.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use reisko_tree::{BetTree, NodeKind, Street, TreeConfig};
+    ///
+    /// let tree = BetTree::build(&TreeConfig::new(Street::Turn, 100, 500))?;
+    /// // The first river node: the child of the first chance node.
+    /// let river = tree
+    ///     .nodes()
+    ///     .iter()
+    ///     .find_map(|node| match node.kind() {
+    ///         NodeKind::Chance { child } => Some(*child),
+    ///         _ => None,
+    ///     })
+    ///     .ok_or("the tree has a river")?;
+    /// let config = tree.config_at(river).ok_or("a street starts here")?;
+    /// assert_eq!(config.start_street(), Street::River);
+    /// assert_eq!(config.starting_pot(), tree.nodes()[river].pot());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn config_at(&self, id: NodeId) -> Option<TreeConfig> {
+        let node = self.nodes.get(id)?;
+        if id == 0 {
+            return Some(self.config.clone());
+        }
+        // Walk the tree and remember who bet or raised last on the street
+        // of each node, to find the chance node that leads to the node.
+        let mut open: Vec<(NodeId, Option<Position>)> = vec![(0, None)];
+        while let Some((at, aggressor)) = open.pop() {
+            match &self.nodes.get(at)?.kind {
+                NodeKind::Decision {
+                    player,
+                    actions,
+                    children,
+                } => {
+                    for (action, &child) in actions.iter().zip(children) {
+                        let aggressor = if action.is_aggressive() {
+                            Some(*player)
+                        } else {
+                            aggressor
+                        };
+                        open.push((child, aggressor));
+                    }
+                }
+                NodeKind::Chance { child } if *child == id => {
+                    let invested = node.invested[0].max(node.invested[1]);
+                    let mut config = self.config.clone();
+                    config.start_street = node.street;
+                    config.starting_pot = node.pot;
+                    config.effective_stack = self.config.effective_stack.saturating_sub(invested);
+                    config.previous_aggressor = aggressor;
+                    return Some(config);
+                }
+                NodeKind::Chance { child } => open.push((*child, None)),
+                NodeKind::Fold { .. } | NodeKind::Showdown => {}
+            }
+        }
+        None
+    }
+
     /// Returns `true` if the tree has no nodes. A built tree always has a
     /// root.
     #[must_use]
