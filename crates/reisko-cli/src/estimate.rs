@@ -23,105 +23,14 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::EstimateArgs;
 use crate::error::CliError;
+use crate::flops::{FlopType, sample_by_type};
+use crate::generate::threads;
 use crate::input;
 use crate::work::flop_name;
-
-/// A job with at most this many flops is measured in full.
-const MEASURE_ALL: usize = 10;
 
 /// The solver computes the exploitability after this many iterations, as
 /// the default of `reisko_postflop::SolveOptions` says.
 const CHECK_INTERVAL: u64 = 10;
-
-/// The kind of a flop by its ranks and suits. Flops of one kind have the
-/// same symmetries, so their solves are of a similar size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum FlopType {
-    /// Three ranks in three suits.
-    Rainbow,
-    /// Three ranks in two suits.
-    TwoTone,
-    /// Three ranks in one suit.
-    Monotone,
-    /// Two cards of one rank.
-    Paired,
-    /// Three cards of one rank.
-    Trips,
-}
-
-impl FlopType {
-    /// Returns the type of a flop.
-    pub(crate) fn of(flop: [Card; 3]) -> FlopType {
-        let [first, second, third] = flop;
-        let different = |a: bool, b: bool, c: bool| 3 - usize::from(a) - usize::from(b || c);
-        let ranks = different(
-            first.rank() == second.rank(),
-            first.rank() == third.rank(),
-            second.rank() == third.rank(),
-        );
-        let suits = different(
-            first.suit() == second.suit(),
-            first.suit() == third.suit(),
-            second.suit() == third.suit(),
-        );
-        match (ranks, suits) {
-            (1, _) => FlopType::Trips,
-            (2, _) => FlopType::Paired,
-            (_, 3) => FlopType::Rainbow,
-            (_, 2) => FlopType::TwoTone,
-            _ => FlopType::Monotone,
-        }
-    }
-}
-
-/// The generator `SplitMix64` of Steele, Lea and Flood, "Fast splittable
-/// pseudorandom number generators", OOPSLA 2014. It picks the sample of
-/// flops, so that the same seed gives the same sample on every machine.
-#[derive(Debug)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        mixed ^ (mixed >> 31)
-    }
-
-    /// Returns a number below `bound`, which is not 0.
-    fn below(&mut self, bound: usize) -> usize {
-        let bound = u64::try_from(bound).unwrap_or(u64::MAX).max(1);
-        usize::try_from(self.next() % bound).unwrap_or(0)
-    }
-}
-
-/// Returns the flops that are measured, in the order of the job: all of
-/// them if there are few, and otherwise up to `per_type` flops of every
-/// type, picked with the seed.
-pub(crate) fn sample(flops: &[[Card; 3]], per_type: usize, seed: u64) -> Vec<[Card; 3]> {
-    if flops.len() <= MEASURE_ALL {
-        return flops.to_vec();
-    }
-    let mut by_type: BTreeMap<FlopType, Vec<usize>> = BTreeMap::new();
-    for (index, flop) in flops.iter().enumerate() {
-        by_type.entry(FlopType::of(*flop)).or_default().push(index);
-    }
-    let mut generator = SplitMix64(seed);
-    let mut picked = Vec::new();
-    for indices in by_type.values_mut() {
-        // The first steps of a shuffle put a random choice at the front.
-        let count = per_type.min(indices.len());
-        for place in 0..count {
-            let other = place + generator.below(indices.len() - place);
-            indices.swap(place, other);
-        }
-        picked.extend_from_slice(&indices[..count]);
-    }
-    picked.sort_unstable();
-    picked.iter().map(|&index| flops[index]).collect()
-}
 
 /// The result of `estimate` as it is written.
 #[derive(Debug, Serialize)]
@@ -249,9 +158,10 @@ pub(crate) fn estimate<'a>(
         source,
     };
     job.check_memory().map_err(invalid)?;
+    let threads = threads(args.threads);
 
     let per_type = usize::try_from(args.sample).unwrap_or(usize::MAX);
-    let sampled = sample(job.flops(), per_type, args.seed);
+    let sampled = sample_by_type(job.flops(), per_type, args.seed);
     let seed = (sampled.len() < job.flops().len()).then_some(args.seed);
     let iterations = if args.no_calibration {
         0
@@ -261,7 +171,7 @@ pub(crate) fn estimate<'a>(
     let mut measurements = Vec::with_capacity(sampled.len());
     for flop in &sampled {
         let subgame = job.subgame(*flop).map_err(invalid)?;
-        measurements.push(measure(job, *flop, subgame, iterations)?);
+        measurements.push(measure(job, *flop, subgame, iterations, threads)?);
     }
 
     let types = summarize(job.flops(), &measurements);
@@ -291,8 +201,8 @@ pub(crate) fn estimate<'a>(
     let time = Time {
         calibrated: iterations > 0,
         calibration_iterations: iterations,
-        threads: job.threads(),
-        method: method(args, iterations, &measurements, job, &assumed),
+        threads,
+        method: method(args, iterations, threads, &measurements, job, &assumed),
         iterations: assumed,
         seconds,
     };
@@ -332,6 +242,7 @@ fn measure(
     flop: [Card; 3],
     subgame: Subgame,
     iterations: u64,
+    threads: usize,
 ) -> Result<Measurement, CliError> {
     let mut measurement = Measurement {
         flop: flop_name(flop),
@@ -348,7 +259,7 @@ fn measure(
         // The memory was checked against the limit of the job before, and
         // the solver checks it again before it allocates.
         let solver = Solver::with_memory_limit(subgame, Discount::dcfr(), job.memory_limit())?;
-        let mut solver = solver.with_threads(job.threads());
+        let mut solver = solver.with_threads(threads);
         let start = Instant::now();
         solver.run(iterations);
         let run = start.elapsed().as_secs_f64();
@@ -421,6 +332,7 @@ fn seconds(types: &[TypeSummary], iterations: u64) -> f64 {
 fn method(
     args: &EstimateArgs,
     iterations: u64,
+    threads: usize,
     measurements: &[Measurement],
     job: &Job,
     assumed: &Range<u64>,
@@ -452,7 +364,7 @@ fn method(
             usize::try_from(iterations).unwrap_or(usize::MAX),
             "iteration"
         ),
-        plural(job.threads(), "thread"),
+        plural(threads, "thread"),
         assumed.low,
         assumed.high,
         assumed.limit
@@ -565,6 +477,7 @@ mod tests {
     use reisko_store::{BlockKind, Key, Pack, PackWriter};
 
     use super::*;
+    use crate::flops::{MEASURE_ALL, SplitMix64};
 
     #[test]
     fn the_storage_is_the_length_of_a_pack_with_that_layout() {
@@ -686,14 +599,14 @@ mod tests {
             .take(MEASURE_ALL)
             .map(|flop| flop.cards())
             .collect();
-        assert_eq!(sample(&flops, 1, 0), flops);
-        assert_eq!(sample(&flops, 0, 7), flops);
+        assert_eq!(sample_by_type(&flops, 1, 0), flops);
+        assert_eq!(sample_by_type(&flops, 0, 7), flops);
     }
 
     #[test]
     fn a_sample_covers_every_type_and_depends_only_on_the_seed() {
         let flops: Vec<[Card; 3]> = canonical_flops().iter().map(|flop| flop.cards()).collect();
-        let picked = sample(&flops, 2, 0);
+        let picked = sample_by_type(&flops, 2, 0);
         assert_eq!(picked.len(), 10);
         for flop_type in [
             FlopType::Rainbow,
@@ -715,18 +628,18 @@ mod tests {
             .collect();
         assert!(places.windows(2).all(|pair| pair[0] < pair[1]));
 
-        assert_eq!(sample(&flops, 2, 0), picked);
-        assert_ne!(sample(&flops, 2, 1), picked);
+        assert_eq!(sample_by_type(&flops, 2, 0), picked);
+        assert_ne!(sample_by_type(&flops, 2, 1), picked);
         // A type with fewer flops than asked for is taken in full.
-        assert_eq!(sample(&flops, 20, 0).len(), 4 * 20 + 13);
-        assert_eq!(sample(&flops, 0, 0), Vec::<[Card; 3]>::new());
+        assert_eq!(sample_by_type(&flops, 20, 0).len(), 4 * 20 + 13);
+        assert_eq!(sample_by_type(&flops, 0, 0), Vec::<[Card; 3]>::new());
     }
 
     #[test]
     fn the_generator_matches_its_reference_values() {
         // The first outputs of SplitMix64 for the seed 0, as its reference
         // implementation gives them.
-        let mut generator = SplitMix64(0);
+        let mut generator = SplitMix64::new(0);
         assert_eq!(generator.next(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(generator.next(), 0x6E78_9E6A_A1B9_65F4);
         assert_eq!(generator.next(), 0x06C4_5D18_8009_454F);

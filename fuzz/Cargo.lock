@@ -254,6 +254,7 @@ dependencies = [
  "reisko-postflop",
  "reisko-pushfold",
  "reisko-ranges",
+ "reisko-reader",
  "reisko-store",
  "reisko-tree",
  "serde",
@@ -308,6 +309,15 @@ name = "reisko-ranges"
 version = "0.1.0"
 dependencies = [
  "reisko-cards",
+ "thiserror",
+]
+
+[[package]]
+name = "reisko-reader"
+version = "0.1.0"
+dependencies = [
+ "reisko-cards",
+ "reisko-store",
  "thiserror",
 ]
 

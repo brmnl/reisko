@@ -7,14 +7,40 @@ use std::process::{Command, Stdio};
 use common::{REISKO, TestResult, reisko};
 
 /// The options of `estimate` as the help lists them.
-const ESTIMATE: [&str; 6] = [
+const ESTIMATE: [&str; 7] = [
     "--no-calibration",
     "--calibration-iterations <COUNT>",
     "--sample <COUNT>",
     "--seed <NUMBER>",
+    "--threads <COUNT>",
     "--iterations <LOW,HIGH>",
     "--pretty",
 ];
+
+/// The options of `verify` as the help lists them.
+const VERIFY: [&str; 7] = [
+    "--sample <COUNT>",
+    "--all",
+    "--seed <NUMBER>",
+    "--threads <COUNT>",
+    "--allow-missed",
+    "--json",
+    "--pretty",
+];
+
+/// The options of `inspect` as the help lists them.
+const INSPECT: [&str; 6] = [
+    "--flop <CARDS>",
+    "--node <NUMBER>",
+    "--line <ACTIONS>",
+    "--hand <CARDS>",
+    "--json",
+    "--pretty",
+];
+
+/// The options of `coverage` and of `diff` as the help lists them.
+const COVERAGE: [&str; 3] = ["--list", "--json", "--pretty"];
+const DIFF: [&str; 3] = ["--top <COUNT>", "--json", "--pretty"];
 
 /// The options of `generate` as the help lists them.
 const GENERATE: [&str; 9] = [
@@ -96,6 +122,14 @@ fn help_goes_to_standard_output() -> TestResult {
     assert!(run.stdout.contains(generate), "{run:?}");
     let resume = "resume    Go on with a job that was stopped";
     assert!(run.stdout.contains(resume), "{run:?}");
+    for command in [
+        "verify    Check a pack and solve a sample of its flops again",
+        "inspect   Show the manifest of a pack, or a decision on a flop",
+        "coverage  List which flops of a situation are solved and which are missing",
+        "diff      Compare two packs",
+    ] {
+        assert!(run.stdout.contains(command), "{command}: {run:?}");
+    }
     assert!(run.stdout.contains("The exit status is 0 on success"));
 
     let run = reisko("solve --help")?;
@@ -119,6 +153,10 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
         ("estimate", &ESTIMATE[..]),
         ("generate", &GENERATE[..]),
         ("resume", &RESUME[..]),
+        ("verify", &VERIFY[..]),
+        ("inspect", &INSPECT[..]),
+        ("coverage", &COVERAGE[..]),
+        ("diff", &DIFF[..]),
         ("solve pushfold", &PUSHFOLD[..]),
         ("solve postflop", &POSTFLOP[..]),
     ];

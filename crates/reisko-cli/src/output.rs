@@ -20,6 +20,15 @@ pub(crate) fn json<T: Serialize>(value: &T, pretty: bool) -> Result<(), CliError
     finish(write_json(&mut writer, value, pretty))
 }
 
+/// Writes a result as text to standard output.
+pub(crate) fn text(text: &str) -> Result<(), CliError> {
+    let mut stdout = io::stdout().lock();
+    let written = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush());
+    finish(written)
+}
+
 /// Writes a failure to standard error and returns the exit status 1.
 pub(crate) fn failure(error: &CliError) -> ExitCode {
     // If standard error is closed there is nowhere left to report to.

@@ -4,9 +4,12 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::{Run, TestResult, list, number, reisko_args};
+use common::{
+    DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, generate_in, job_with_a_miss,
+    list, number, reisko_args, result, with_suffix,
+};
 use reisko_cards::{Card, canonical_flop};
 use reisko_cfr::Discount;
 use reisko_cli::Job;
@@ -15,53 +18,6 @@ use reisko_reader::{Lookup, PackReader};
 use reisko_store::Precision;
 use reisko_tree::{NodeKind, Street};
 use serde_json::{Value, json};
-
-/// The path of the tiny job: few hands, three flops and a small tree.
-const TINY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/jobs/tiny.json");
-
-/// The text of the tiny job.
-const TINY_TEXT: &str = include_str!("data/jobs/tiny.json");
-
-/// The date of the generation in these tests.
-const DATE: &str = "2026-12-23";
-
-/// A directory of one test, empty at the start, in the directory that
-/// cargo gives to integration tests.
-fn directory(name: &str) -> TestResult<PathBuf> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("generate-{name}"));
-    if path.exists() {
-        fs::remove_dir_all(&path)?;
-    }
-    fs::create_dir_all(&path)?;
-    Ok(path)
-}
-
-/// Runs `reisko generate` on a job file with more arguments, which are
-/// separated by whitespace. The paths can hold spaces.
-fn generate(job: &str, out: &Path, arguments: &str) -> TestResult<Run> {
-    generate_in(job, out, None, arguments)
-}
-
-/// Like [`generate`], with a work directory if one is given.
-fn generate_in(job: &str, out: &Path, work: Option<&Path>, arguments: &str) -> TestResult<Run> {
-    let out = out.to_string_lossy();
-    let work = work.map(Path::to_string_lossy);
-    let mut all = vec![
-        "generate",
-        job,
-        "--out",
-        &out,
-        "--date",
-        DATE,
-        "--threads",
-        "2",
-    ];
-    if let Some(work) = &work {
-        all.extend(["--work", work]);
-    }
-    all.extend(arguments.split_whitespace());
-    reisko_args(&all)
-}
 
 /// Runs `reisko resume` on a work directory with more arguments. The run
 /// has two threads unless the arguments say otherwise.
@@ -84,22 +40,6 @@ fn resume_to(work: &Path, out: Option<&Path>, arguments: &str) -> TestResult<Run
     reisko_args(&all)
 }
 
-/// Returns the path with a text added to its name.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// Parses the result that a successful run wrote to standard output. The
-/// progress lines on standard error are expected.
-fn result(run: &Run) -> TestResult<Value> {
-    if run.status != Some(0) {
-        return Err(format!("the command failed: {run:?}").into());
-    }
-    Ok(serde_json::from_str(&run.stdout)?)
-}
-
 /// Checks that a run failed with an error on standard error that holds the
 /// given text, and wrote nothing to standard output.
 fn refused(run: &Run, status: i32, message: &str) {
@@ -118,24 +58,6 @@ fn files(directory: &Path) -> TestResult<Vec<String>> {
     }
     names.sort();
     Ok(names)
-}
-
-/// Writes a variant of the tiny job in which the first flop misses the
-/// target: after the 10 iterations of the limit the three flops are at
-/// about 0.104, 0.079 and 0.035 percent of the pot, and the target is 0.09
-/// percent.
-fn job_with_a_miss(directory: &Path) -> TestResult<String> {
-    let text = TINY_TEXT
-        .replace("\"name\": \"tiny\"", "\"name\": \"tiny-miss\"")
-        .replace(
-            "\"target\": 0.005, \"max_iterations\": 200",
-            "\"target\": 0.0009, \"max_iterations\": 10",
-        );
-    Job::parse(&text)?;
-    assert_ne!(text, TINY_TEXT);
-    let path = directory.join("tiny-miss.json");
-    fs::write(&path, text)?;
-    Ok(path.to_string_lossy().into_owned())
 }
 
 /// Generates the tiny job in one run and returns the bytes of the pack and

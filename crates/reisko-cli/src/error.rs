@@ -88,6 +88,14 @@ pub(crate) enum CliError {
         /// Why it cannot be used.
         reason: String,
     },
+    /// A pack cannot be used, or it failed a check.
+    #[error("{path}: {reason}")]
+    Pack {
+        /// The path of the pack.
+        path: String,
+        /// Why it is rejected.
+        reason: String,
+    },
     /// The pack exists and may not be replaced.
     #[error("{0} exists already; give --overwrite to replace it")]
     Exists(String),

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 use crate::date;
-use crate::parse::{self, Board, IterationRange, RangeArg, SizeList};
+use crate::parse::{self, Board, FlopArg, HandArg, IterationRange, RangeArg, SizeList};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
 ///
@@ -17,10 +17,11 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
-/// Results are written to standard output as JSON. Messages and progress
+/// Results are written to standard output as JSON. The commands that check
+/// and show packs write text unless --json is given. Messages and progress
 /// are written to standard error. The exit status is 0 on success, 1 if a
-/// spot or a job cannot be solved as given or a file cannot be read or
-/// written, and 2 if the command line is invalid.
+/// spot or a job cannot be solved as given, a file cannot be read or
+/// written or a pack is not valid, and 2 if the command line is invalid.
 #[derive(Debug, Parser)]
 #[command(
     name = "reisko",
@@ -89,6 +90,55 @@ pub(crate) enum Command {
     /// ending .work, unless --out names another path.
     #[command(verbatim_doc_comment)]
     Resume(ResumeArgs),
+    /// Check a pack and solve a sample of its flops again
+    ///
+    /// The checks: the structure of the file with the checksum of every
+    /// block and the content hashes of the manifest; the job in the
+    /// manifest; that every flop has the blocks of its decisions in the
+    /// shape of the job; the report next to the pack, if there is one; and
+    /// that no flop is above the target of the job.
+    ///
+    /// Then a sample of the flops is solved again from the job in the
+    /// manifest. The solver is deterministic, so the solve gives the
+    /// numbers that were stored. A flop is accurate if every stored
+    /// frequency and value is within the error of the quantization of the
+    /// solved one, and if the solve reaches the exploitability and takes
+    /// the iterations that the manifest and the report state.
+    ///
+    /// The result is written also for a pack that fails. The exit status is
+    /// 1 if a check finds a problem.
+    #[command(verbatim_doc_comment)]
+    Verify(VerifyArgs),
+    /// Show the manifest of a pack, or a decision on a flop
+    ///
+    /// Without --flop the manifest is shown, with the job that made the
+    /// pack. With --flop a decision of the flop is shown: who acts, the
+    /// actions and where they lead, and the frequency and the value of
+    /// every action for one hand or for every hand of the range.
+    ///
+    /// The decision is the first one of the flop, or the one that --node or
+    /// --line names. A line is the actions from the start of the flop,
+    /// separated by commas, such as check,bet:30. The chips of an action
+    /// are needed only if the decision has more than one action of that
+    /// name.
+    #[command(verbatim_doc_comment)]
+    Inspect(InspectArgs),
+    /// List which flops of a situation are solved and which are missing
+    ///
+    /// The flops of the packs are compared with all 1,755 strategically
+    /// distinct flops, by flop type, and with the flops that the jobs of
+    /// the packs list. Flops above the target of the job are listed. More
+    /// than one pack can be given if they are of the same situation.
+    #[command(verbatim_doc_comment)]
+    Coverage(CoverageArgs),
+    /// Compare two packs
+    ///
+    /// The manifests and the settings of the jobs are compared field by
+    /// field, then the flops that each pack holds, then the frequencies and
+    /// the values of every block that both packs hold. The largest
+    /// differences are listed with their flop, node, hand and action.
+    #[command(verbatim_doc_comment)]
+    Diff(DiffArgs),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -144,6 +194,145 @@ pub(crate) struct OutputArgs {
     pub(crate) pretty: bool,
 }
 
+/// Options for the form of a result that is text or JSON.
+#[derive(Debug, Args)]
+pub(crate) struct ViewArgs {
+    /// Write the result as JSON on one line instead of text
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    /// Write the result as indented JSON
+    #[arg(long)]
+    pub(crate) pretty: bool,
+}
+
+/// The arguments of `verify`.
+#[derive(Debug, Args)]
+pub(crate) struct VerifyArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Number of flops that are solved again
+    ///
+    /// 0 leaves the accuracy check out.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "2",
+        allow_negative_numbers = true,
+        verbatim_doc_comment
+    )]
+    pub(crate) sample: u32,
+
+    /// Solve every flop again
+    #[arg(long, conflicts_with = "sample")]
+    pub(crate) all: bool,
+
+    /// Seed of the sample of flops
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        default_value = "0",
+        allow_negative_numbers = true
+    )]
+    pub(crate) seed: u64,
+
+    /// Number of threads that work on a flop [default: all cores]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Accept flops that are above the target of the job
+    ///
+    /// Without this flag such a flop is a problem.
+    #[arg(long, verbatim_doc_comment)]
+    pub(crate) allow_missed: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `inspect`.
+#[derive(Debug, Args)]
+pub(crate) struct InspectArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Flop of the decision to show, with any suits, such as Ks7d4c
+    #[arg(long, value_name = "CARDS", value_parser = parse::flop)]
+    pub(crate) flop: Option<FlopArg>,
+
+    /// Node number of the decision in the betting tree [default: 0]
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        allow_negative_numbers = true,
+        conflicts_with = "line"
+    )]
+    pub(crate) node: Option<u32>,
+
+    /// Actions that lead to the decision, such as check,bet:30
+    #[arg(long, value_name = "ACTIONS")]
+    pub(crate) line: Option<String>,
+
+    /// Hand to show, two cards with their suits [default: every hand of the range]
+    #[arg(long, value_name = "CARDS", value_parser = parse::hand)]
+    pub(crate) hand: Option<HandArg>,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `coverage`.
+#[derive(Debug, Args)]
+pub(crate) struct CoverageArgs {
+    /// Pack files of one situation
+    #[arg(value_name = "PACK", required = true)]
+    pub(crate) packs: Vec<PathBuf>,
+
+    /// List every missing flop in the text, also if there are many
+    #[arg(long)]
+    pub(crate) list: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `diff`.
+#[derive(Debug, Args)]
+pub(crate) struct DiffArgs {
+    /// First pack file
+    #[arg(value_name = "A")]
+    pub(crate) a: PathBuf,
+
+    /// Second pack file
+    #[arg(value_name = "B")]
+    pub(crate) b: PathBuf,
+
+    /// Number of the largest differences that are listed
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "10",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(0..=1000),
+    )]
+    pub(crate) top: u32,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
 /// The arguments of `estimate`.
 #[derive(Debug, Args)]
 pub(crate) struct EstimateArgs {
@@ -189,6 +378,19 @@ pub(crate) struct EstimateArgs {
         allow_negative_numbers = true
     )]
     pub(crate) seed: u64,
+
+    /// Threads of the timed iterations [default: all cores]
+    ///
+    /// It replaces the number of threads of the job, as it does for
+    /// generate.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+        verbatim_doc_comment,
+    )]
+    pub(crate) threads: Option<u32>,
 
     /// Assumed iterations of the solve of a flop
     ///

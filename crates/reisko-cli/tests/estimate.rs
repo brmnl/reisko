@@ -32,6 +32,10 @@ fn temporary(name: &str, content: &[u8]) -> TestResult<PathBuf> {
 fn run(path: &str, arguments: &str) -> TestResult<Run> {
     let mut all = vec!["estimate", path];
     all.extend(arguments.split_whitespace());
+    // One thread unless a test says otherwise. The default is all cores.
+    if !arguments.contains("--threads") {
+        all.extend(["--threads", "1"]);
+    }
     reisko_args(&all)
 }
 
@@ -318,6 +322,27 @@ fn the_compact_storage_needs_less_memory() -> TestResult {
         result["storage"]["bytes_per_flop"],
         full["storage"]["bytes_per_flop"]
     );
+    Ok(())
+}
+
+#[test]
+fn the_threads_of_the_calibration_can_be_set() -> TestResult {
+    let result = estimate("small", "--threads 3 --calibration-iterations 1")?;
+    assert_eq!(result["time"]["threads"], json!(3));
+    let method = text(&result, "/time/method")?;
+    assert!(method.contains("with 3 threads on all 3 flops"), "{method}");
+    // The job says one thread. The flag replaces it, as it does for
+    // `generate`.
+    assert_eq!(result["job"]["solve"]["threads"], json!(1));
+
+    // Without the flag all cores are used.
+    let cores = std::thread::available_parallelism()?.get();
+    let plain = reisko_args(&["estimate", &job("small"), "--no-calibration"])?;
+    assert_eq!(plain.json()?["time"]["threads"], json!(cores));
+
+    let failed = run(&job("small"), "--threads 0")?;
+    assert_eq!(failed.status, Some(2));
+    assert!(failed.stderr.contains("'--threads <COUNT>'"), "{failed:?}");
     Ok(())
 }
 

@@ -21,6 +21,8 @@ reisko-cfr = { workspace = true }
 reisko-postflop = { workspace = true }
 reisko-pushfold = { workspace = true }
 reisko-ranges = { workspace = true }
+# `inspect`, `coverage` and `diff` look up blocks of packs.
+reisko-reader = { workspace = true }
 # `estimate` computes the size of a pack, and `generate` writes one.
 reisko-store = { workspace = true, features = ["write"] }
 reisko-tree = { workspace = true }
@@ -31,8 +33,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-# A test reads a generated pack back as an application would.
-reisko-reader = { workspace = true }
 
 [lints]
 workspace = true
