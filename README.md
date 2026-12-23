@@ -13,11 +13,15 @@ Pre-release. Nothing is published on crates.io and the API is unstable.
 Crates so far:
 
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
+- `reisko-cfr`: counterfactual regret minimization and exact best response
+  for two-player zero-sum games.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-pushfold`: ICM prize equity (Malmuth-Harville) for 2 to 9 players,
   and the exact preflop all-in equity between the 169 hand classes.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
+- `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
+  stacks and rake.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).
