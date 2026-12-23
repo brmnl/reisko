@@ -10,6 +10,7 @@ with:
 ```sh
 cargo bench -p reisko-postflop --bench targets
 cargo bench -p reisko-pushfold
+cargo bench -p reisko-preflop
 ```
 
 ## Hardware and conditions
@@ -87,6 +88,46 @@ of one iteration and one check from criterion, multiplied by the counts.
 | Value and best response in one walk | A check of the exploitability takes 1.2 s instead of 2.2 s on the turn subgame |
 | Showdowns prepared per board, folds summed per card | 300 river iterations take 0.64 s instead of 1.16 s. Five turn iterations take 4.0 s instead of 6.8 s |
 | Skipping lines without reach of the other player | No gain on this tree. Not merged |
+
+### Compact storage
+
+`Storage::Compact` keeps regrets as 16-bit floats and the average strategy
+as 16-bit shares. Measured by the pull request that added it, on the river
+subgame above with the default tree:
+
+| | Full storage | Compact storage |
+|---|---|---|
+| Iterations to 0.3 percent of the pot | 310 | 320 |
+| Iterations to 0.05 percent of the pot | 940 | 1,020 |
+| Memory of the stored values | 100 percent | 58 percent |
+| Time per iteration | 1 | about 1.8 |
+
+Compact storage trades time for memory. It is meant for subgames that do
+not fit into memory otherwise.
+
+## Preflop solver
+
+The PRD sets no targets for the preflop solver. The numbers are from the
+benchmarks `heads_up` and `multiway` of `reisko-preflop` in quick mode, at
+100 big blinds with the default raise sizes, with showdown equity as the
+value of a flop. The machine was under a load average of 4 to 6.
+
+| Solve | Measured |
+|---|---|
+| Two players, 23 nodes, to 0.001 big blinds on the exact table of hand classes | 0.23 s for 110 iterations |
+| Three players, 153 nodes, 2,000 sampled deals, 10 iterations and one evaluation | 37 ms |
+| Six players, 71,985 nodes, 500 sampled deals, 5 iterations and one evaluation | 5.1 s on one thread, 2.6 s on four threads |
+
+For three or more players the time grows with the number of nodes times the
+number of deals, because in the first iterations most deals reach most
+nodes. A probe outside the benchmarks, six players with 2,000 deals, took
+10.4 s for 10 iterations on one thread and 5.0 s on four. A solve of six
+players with a sample large enough for stable strategies, tens of thousands
+of deals and a few hundred iterations, therefore takes on the order of an
+hour on this machine. This has not been run to the end.
+
+The multiway trees above leave out the all-in as an option at every
+decision. With it the six-player tree has 82,247 nodes.
 
 ## Push/fold solver
 
