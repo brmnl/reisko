@@ -169,6 +169,16 @@ fn bench_isomorphism(c: &mut Criterion) {
         });
     }
 
+    // With isomorphism the branches differ in size, which the threads have
+    // to balance.
+    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(4);
+    group.bench_function("1_iteration/with_isomorphism/4_threads", |b| {
+        b.iter(|| {
+            solver.run(1);
+            black_box(solver.iterations())
+        });
+    });
+
     group.finish();
 }
 

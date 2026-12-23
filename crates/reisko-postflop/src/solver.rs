@@ -1,3 +1,4 @@
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use reisko_cards::Card;
@@ -599,6 +600,11 @@ impl Plan<'_> {
 
     /// Calls `work` with every branch store and its index, on the configured
     /// number of threads. Returns the results in the order of the branches.
+    ///
+    /// The threads take the branches from a shared list, the largest first,
+    /// so that no thread runs out of work while another still has several
+    /// branches to go. Which thread takes which branch does not matter for
+    /// the results: a branch reads and writes only its own store.
     fn fan_out<S: Send, R: Send, W>(&self, branches: &mut [S], work: W) -> Vec<R>
     where
         W: Fn(&mut S, usize) -> R + Sync,
@@ -612,31 +618,40 @@ impl Plan<'_> {
                 .collect();
         }
         let count = branches.len();
-        let size = count.div_ceil(threads);
-        let work = &work;
+        // The size of a branch is its number of boards with two dealt
+        // cards. The list is sorted so that the largest branch is taken
+        // first, and of two equal branches the one with the lower index.
+        let size = |index: usize| self.subgame.rivers.get(index).copied().unwrap_or(0);
+        let mut waiting: Vec<(usize, &mut S)> = branches.iter_mut().enumerate().collect();
+        waiting.sort_by_key(|&(index, _)| (size(index), std::cmp::Reverse(index)));
+        let waiting = Mutex::new(waiting);
+        let take = || waiting.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let (work, take) = (&work, &take);
+        let mut results: Vec<Option<R>> = (0..count).map(|_| None).collect();
         thread::scope(|scope| {
-            let handles: Vec<_> = branches
-                .chunks_mut(size)
-                .enumerate()
-                .map(|(chunk, stores)| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
                     scope.spawn(move || {
-                        stores
-                            .iter_mut()
-                            .enumerate()
-                            .map(|(index, store)| work(store, chunk * size + index))
-                            .collect::<Vec<_>>()
+                        let mut done = Vec::new();
+                        while let Some((index, store)) = take() {
+                            done.push((index, work(store, index)));
+                        }
+                        done
                     })
                 })
                 .collect();
-            let mut results = Vec::with_capacity(count);
             for handle in handles {
                 match handle.join() {
-                    Ok(part) => results.extend(part),
+                    Ok(done) => {
+                        for (index, result) in done {
+                            results[index] = Some(result);
+                        }
+                    }
                     Err(panic) => std::panic::resume_unwind(panic),
                 }
             }
-            results
-        })
+        });
+        results.into_iter().flatten().collect()
     }
 
     /// Adds the values below every next card and scales them by the
