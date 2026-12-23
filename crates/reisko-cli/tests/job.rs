@@ -1,0 +1,647 @@
+//! Tests of job files: valid jobs, their defaults and invalid jobs.
+
+use reisko_cards::Card;
+use reisko_cli::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES};
+use reisko_postflop::Storage;
+use reisko_tree::{Position, Street};
+use serde_json::{Value, json};
+
+/// The result of a test or a helper that can fail in several ways.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// A job with the required fields only.
+const MINIMAL: &str = include_str!("data/jobs/minimal.json");
+
+/// The same job with every default filled in.
+const MINIMAL_RESOLVED: &str = include_str!("data/jobs/minimal.resolved.json");
+
+/// A small job with three flops and a small tree.
+const SMALL: &str = include_str!("data/jobs/small.json");
+
+/// A job for all 1,755 flops.
+const ALL_FLOPS: &str = include_str!("data/jobs/all-flops.json");
+
+/// Returns a job with the value at a JSON pointer replaced or added.
+/// Objects on the way that the job does not have are added.
+fn with(text: &str, pointer: &str, value: Value) -> TestResult<String> {
+    let mut job: Value = serde_json::from_str(text)?;
+    let mut place = &mut job;
+    for key in pointer.split('/').skip(1) {
+        place = match place {
+            Value::Object(fields) => fields.entry(key).or_insert_with(|| json!({})),
+            Value::Array(entries) => {
+                let index: usize = key.parse()?;
+                entries.get_mut(index).ok_or("the entry exists")?
+            }
+            _ => return Err(format!("{pointer} does not lead through objects and lists").into()),
+        };
+    }
+    *place = value;
+    Ok(job.to_string())
+}
+
+/// Returns the small job with one value replaced or added.
+fn small_with(pointer: &str, value: Value) -> TestResult<String> {
+    with(SMALL, pointer, value)
+}
+
+/// Returns the field and the reason of the error of an invalid job.
+fn field_error(json: &str) -> TestResult<(String, String)> {
+    match Job::parse(json) {
+        Err(JobError::Field { field, reason }) => Ok((field, reason)),
+        other => Err(format!("expected an invalid field, got {other:?}").into()),
+    }
+}
+
+/// Returns the message of the error of a text that is not a job file.
+fn syntax_error(json: &str) -> TestResult<String> {
+    match Job::parse(json) {
+        Err(JobError::Syntax(message)) => Ok(message),
+        other => Err(format!("expected a syntax error, got {other:?}").into()),
+    }
+}
+
+/// Parses three cards.
+fn flop(codes: &str) -> TestResult<[Card; 3]> {
+    let cards = Card::parse_list(codes)?;
+    Ok([cards[0], cards[1], cards[2]])
+}
+
+#[test]
+fn a_minimal_job_gets_the_documented_defaults() -> TestResult {
+    let job = Job::parse(MINIMAL)?;
+    // The file pins every default. A change here changes what existing job
+    // files mean and must be stated in the changelog and in docs/CLI.md.
+    assert_eq!(format!("{}\n", job.to_json()), MINIMAL_RESOLVED);
+
+    assert_eq!(JOB_SCHEMA, 1);
+    assert_eq!(job.name(), "minimal");
+    assert_eq!(job.description(), "");
+    assert_eq!(job.flops().len(), 1_755);
+    assert_eq!(job.solve_options().target().to_bits(), 0.003_f64.to_bits());
+    assert_eq!(job.solve_options().max_iterations(), 1_000);
+    assert_eq!(job.storage(), Storage::Full);
+    assert_eq!(job.memory_limit(), 1 << 30);
+    assert_eq!(job.threads(), 1);
+    assert_eq!((job.frequency_bits(), job.value_bits()), (16, 16));
+    assert_eq!(job.license(), "CC-BY-4.0");
+    assert_eq!(job.generated_by(), "Example Lab");
+    assert_eq!(job.range(Position::OutOfPosition).len(), 30 + 8 + 12);
+    assert_eq!(job.tree().config().start_street(), Street::Flop);
+    assert_eq!(job.tree().config().starting_pot(), 550);
+    assert_eq!(job.tree().config().effective_stack(), 9_750);
+    Ok(())
+}
+
+#[test]
+fn the_example_of_the_documentation_is_a_valid_job() -> TestResult {
+    let example = include_str!("data/jobs/example.json");
+    let documentation = include_str!("../../../docs/CLI.md");
+    assert!(documentation.contains(example));
+
+    let job = Job::parse(example)?;
+    assert_eq!(job.name(), "button-vs-big-blind-100bb");
+    let expected = [flop("2c Kd Ah")?, flop("2c 7d 7h")?, flop("8c 9c Tc")?];
+    assert_eq!(job.flops(), expected);
+    assert_eq!(job.storage(), Storage::Compact);
+    assert_eq!(job.memory_limit(), 8 << 30);
+    assert_eq!(job.threads(), 4);
+    assert_eq!((job.frequency_bits(), job.value_bits()), (8, 16));
+    assert_eq!(job.solve_options().max_iterations(), 500);
+    let config = job.tree().config();
+    assert_eq!(config.previous_aggressor(), Some(Position::InPosition));
+    assert_eq!(config.rake().cap(), 300);
+    assert_eq!(
+        config.sizes(Street::River, Position::OutOfPosition).bets(),
+        [0.75]
+    );
+    job.check_memory()?;
+    Ok(())
+}
+
+#[test]
+fn the_full_job_is_a_job_file_that_reads_back_the_same() -> TestResult {
+    for text in [MINIMAL, MINIMAL_RESOLVED, SMALL, ALL_FLOPS] {
+        let job = Job::parse(text)?;
+        let full = job.to_json();
+        let again = Job::parse(&full)?;
+        assert_eq!(again, job);
+        assert_eq!(again.to_json(), full);
+        // The same job as a value and through serde.
+        assert_eq!(serde_json::from_str::<Value>(&full)?, job.to_value());
+        assert_eq!(serde_json::to_value(&job)?, job.to_value());
+    }
+    Ok(())
+}
+
+#[test]
+fn flops_are_held_in_canonical_form() -> TestResult {
+    let job = Job::parse(SMALL)?;
+    // The job file says "Ks 7d 4c", "8h 8d 3c" and "Ts 9s 2s".
+    let expected = [flop("4c 7d Kh")?, flop("3c 8d 8h")?, flop("2c 9c Tc")?];
+    assert_eq!(job.flops(), expected);
+    assert_eq!(
+        job.to_value()["flops"],
+        json!(["4c7dKh", "3c8d8h", "2c9cTc"])
+    );
+    assert!(job.description().starts_with("A small job for tests"));
+
+    // Any order of the cards, any suits and any spacing give the same job.
+    let renamed = small_with("/flops", json!(["4h,Kd,7s", "3s8c8h", " Td 9d 2d "]))?;
+    assert_eq!(Job::parse(&renamed)?, job);
+
+    assert_eq!(Job::parse(ALL_FLOPS)?.flops().len(), 1_755);
+    let written = small_with("/flops", json!("all"))?;
+    assert_eq!(Job::parse(&written)?.to_value()["flops"], json!("all"));
+    Ok(())
+}
+
+#[test]
+fn the_tree_follows_the_sizes_of_every_street() -> TestResult {
+    let job = Job::parse(SMALL)?;
+    let stats = job.tree().stats();
+    // One bet size and the all-in on the flop, and only the all-in on the
+    // turn and the river.
+    assert_eq!(stats.decisions(Street::Flop), 6);
+    assert_eq!(stats.actions(Street::Flop), 14);
+    let config = job.tree().config();
+    assert_eq!(config.max_raises(), 0);
+    assert_eq!(
+        config.sizes(Street::Flop, Position::InPosition).bets(),
+        [0.5]
+    );
+    assert_eq!(
+        config.sizes(Street::Turn, Position::InPosition).bets(),
+        [0.0; 0]
+    );
+
+    // A coarser turn makes a smaller tree than the same sizes everywhere.
+    let finer = small_with(
+        "/tree/sizes/turn",
+        json!({ "out_of_position": { "bets": [0.5], "raises": [] } }),
+    )?;
+    let finer = Job::parse(&finer)?;
+    assert!(finer.tree().len() > job.tree().len());
+    // The player that the job does not name keeps the default sizes.
+    let turn = finer
+        .tree()
+        .config()
+        .sizes(Street::Turn, Position::InPosition);
+    assert_eq!(turn.bets(), [0.33, 0.75]);
+
+    // The other settings of the tree reach the tree.
+    let changed = small_with(
+        "/tree",
+        json!({
+            "max_raises": 2,
+            "all_in": false,
+            "all_in_threshold": 0.5,
+            "min_bet": 2,
+            "donk_bets": true,
+            "previous_aggressor": "in_position"
+        }),
+    )?;
+    let changed = Job::parse(&changed)?;
+    let config = changed.tree().config();
+    assert_eq!(config.max_raises(), 2);
+    assert!(!config.all_in());
+    assert_eq!(config.all_in_threshold().to_bits(), 0.5_f64.to_bits());
+    assert_eq!(config.min_bet(), 2);
+    assert!(config.donk_bets());
+    assert_eq!(config.previous_aggressor(), Some(Position::InPosition));
+
+    let raked = small_with("/rake", json!({ "rate": 0.05, "cap": 3 }))?;
+    let rake = Job::parse(&raked)?.tree().config().rake();
+    assert_eq!((rake.rate().to_bits(), rake.cap()), (0.05_f64.to_bits(), 3));
+    Ok(())
+}
+
+#[test]
+fn the_memory_limit_is_checked_against_the_largest_flop() -> TestResult {
+    let job = Job::parse(SMALL)?;
+    job.check_memory()?;
+
+    // The bound is exact for the flop of three ranks in three suits, which
+    // has no symmetry, and above the exact number for the other two.
+    let [rainbow, paired, monotone] = [flop("4c 7d Kh")?, flop("3c 8d 8h")?, flop("2c 9c Tc")?];
+    let exact = |flop| job.subgame(flop).map(|subgame| subgame.memory_bytes());
+    assert_eq!(job.memory_bound(rainbow), 9_197_776);
+    assert_eq!(exact(rainbow)?, 9_197_776);
+    // With 22 hands for each player: 8 bytes for 14 actions on the flop,
+    // 21 on each of 49 turns and 24 on each of 2,352 turns and rivers.
+    assert_eq!(
+        job.memory_bound(paired),
+        8 * 22 * (14 + 21 * 49 + 24 * 2_352)
+    );
+    assert!(exact(paired)? < job.memory_bound(paired));
+    assert!(exact(monotone)? < job.memory_bound(monotone));
+
+    // The compact storage has 4 bytes for every action and 2 bytes for
+    // every hand of a decision. The bound is again exact without symmetry.
+    let compact = Job::parse(&small_with("/solve/storage", json!("compact"))?)?;
+    assert_eq!(compact.storage(), Storage::Compact);
+    assert_eq!(compact.to_value()["solve"]["storage"], json!("compact"));
+    let decisions = (4 * 14 + 2 * 6) + 49 * (4 * 21 + 2 * 11) + 2_352 * (4 * 24 + 2 * 12);
+    assert_eq!(compact.memory_bound(paired), 22 * decisions);
+    let subgame = compact.subgame(rainbow)?;
+    assert_eq!(subgame.storage(), Storage::Compact);
+    assert_eq!(subgame.memory_bytes(), compact.memory_bound(rainbow));
+    assert!(subgame.memory_bytes() < 9_197_776 * 65 / 100);
+    assert!(compact.subgame(paired)?.memory_bytes() < compact.memory_bound(paired));
+
+    // A limit that the largest flop exceeds is rejected with the flop and
+    // its bytes.
+    let low = Job::parse(&small_with("/solve/memory_limit", json!(9_197_775))?)?;
+    let error = low.check_memory();
+    let expected = JobError::Field {
+        field: String::from("solve.memory_limit"),
+        reason: String::from(
+            "the flop 4c7dKh needs 9197776 bytes, above the limit of 9197775 bytes",
+        ),
+    };
+    assert_eq!(error, Err(expected));
+
+    // The paired flop has a bound above this limit, but needs less.
+    let exact_fit = Job::parse(&small_with("/solve/memory_limit", json!(9_197_776))?)?;
+    assert!(exact_fit.memory_bound(paired) > exact_fit.memory_limit());
+    exact_fit.check_memory()?;
+
+    // The default limit of 1 GiB is too low for the default tree.
+    let (field, reason) = match Job::parse(MINIMAL)?.check_memory() {
+        Err(JobError::Field { field, reason }) => (field, reason),
+        other => return Err(format!("expected a refusal, got {other:?}").into()),
+    };
+    assert_eq!(field, "solve.memory_limit");
+    assert!(
+        reason.ends_with("above the limit of 1073741824 bytes"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// A change to the small job with the field and a part of the reason of
+/// the error that it must give.
+type Case = (&'static str, Value, &'static str, &'static str);
+
+/// Checks that each change to the small job is rejected with its field.
+fn check_rejected(cases: &[Case]) -> TestResult {
+    for (pointer, value, expected_field, expected_reason) in cases {
+        let text = small_with(pointer, value.clone())?;
+        let (field, reason) = field_error(&text).map_err(|error| format!("{pointer}: {error}"))?;
+        assert_eq!(field, *expected_field, "{pointer} = {value}: {reason}");
+        assert!(
+            reason.contains(expected_reason),
+            "{pointer} = {value}: {reason}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_texts_and_ranges_are_rejected_with_their_field() -> TestResult {
+    let long_name = "n".repeat(65);
+    let long_text = "t".repeat(1_001);
+    check_rejected(&[
+        ("/schema", json!(2), "schema", "version 2 is not supported"),
+        ("/schema", json!(0), "schema", "this version reads 1"),
+        ("/name", json!(""), "name", "a name has 1 to 64"),
+        ("/name", json!("../secret"), "name", "a name has 1 to 64"),
+        (
+            "/name",
+            json!(".hidden"),
+            "name",
+            "does not start with a period",
+        ),
+        ("/name", json!("two words"), "name", "a name has 1 to 64"),
+        ("/name", json!(long_name), "name", "a name has 1 to 64"),
+        (
+            "/description",
+            json!(long_text),
+            "description",
+            "more than 1000",
+        ),
+        (
+            "/description",
+            json!("a\u{7}b"),
+            "description",
+            "control character",
+        ),
+        (
+            "/description",
+            json!("  "),
+            "description",
+            "the text is empty",
+        ),
+        (
+            "/data/license",
+            json!(""),
+            "data.license",
+            "the text is empty",
+        ),
+        (
+            "/data/generated_by",
+            json!(" "),
+            "data.generated_by",
+            "the text is empty",
+        ),
+        (
+            "/ranges/out_of_position",
+            json!("QQ+, AKx"),
+            "ranges.out_of_position",
+            "AKx",
+        ),
+        ("/ranges/in_position", json!(""), "ranges.in_position", ""),
+        // A single hand of a class: the suits are not treated alike.
+        (
+            "/ranges/in_position",
+            json!("JJ-99, AsQs"),
+            "ranges.in_position",
+            "must treat all suits alike",
+        ),
+        (
+            "/ranges/out_of_position",
+            json!("QQ+, AKs, AhKh:0.5"),
+            "ranges.out_of_position",
+            "must treat all suits alike",
+        ),
+    ])
+}
+
+#[test]
+fn invalid_chips_and_trees_are_rejected_with_their_field() -> TestResult {
+    check_rejected(&[
+        ("/pot", json!(0), "pot", "at least 1 chip"),
+        (
+            "/stack",
+            json!(4_294_967_295_u32),
+            "stack",
+            "largest supported chip count",
+        ),
+        ("/rake", json!({ "rate": 1.5 }), "rake.rate", "from 0 to 1"),
+        ("/rake", json!({ "rate": -0.1 }), "rake.rate", "from 0 to 1"),
+        (
+            "/rake",
+            json!({ "cap": 5 }),
+            "rake.cap",
+            "a cap needs a rate above 0",
+        ),
+        (
+            "/tree/all_in_threshold",
+            json!(0.0),
+            "tree.all_in_threshold",
+            "above 0 and at most 1",
+        ),
+        ("/tree/min_bet", json!(0), "tree.min_bet", "at least 1 chip"),
+        (
+            "/tree/sizes/turn/in_position/bets",
+            json!([0.5, -1.0]),
+            "tree.sizes.turn.in_position.bets",
+            "above 0 and at most 100 pots",
+        ),
+        (
+            "/tree/sizes/river/out_of_position/raises",
+            json!([101.0]),
+            "tree.sizes.river.out_of_position.raises",
+            "above 0 and at most 100 pots",
+        ),
+    ])
+}
+
+#[test]
+fn invalid_flops_and_limits_are_rejected_with_their_field() -> TestResult {
+    check_rejected(&[
+        ("/flops", json!([]), "flops", "the list is empty"),
+        ("/flops/0", json!("Ks7d"), "flops[0]", "three cards"),
+        ("/flops/1", json!("Ks7d4c3h"), "flops[1]", "three cards"),
+        ("/flops/2", json!("Ks7d4x"), "flops[2]", "4x"),
+        (
+            "/flops/2",
+            json!("Ks 7d Ks"),
+            "flops[2]",
+            "three different cards",
+        ),
+        (
+            "/flops/2",
+            json!("K".repeat(500)),
+            "flops[2]",
+            "three cards",
+        ),
+        // The same flop as the first one with other suits.
+        (
+            "/flops/1",
+            json!("Kh 4s 7c"),
+            "flops[1]",
+            "the same as flops[0] after the suits are renamed: 4c7dKh",
+        ),
+        ("/solve/target", json!(-0.1), "solve.target", "at least 0"),
+        (
+            "/solve/max_iterations",
+            json!(0),
+            "solve.max_iterations",
+            "at least 1",
+        ),
+        (
+            "/solve/memory_limit",
+            json!(0),
+            "solve.memory_limit",
+            "at least 1 byte",
+        ),
+        // The tree of 66 nodes alone needs about 8,448 bytes.
+        (
+            "/solve/memory_limit",
+            json!(8_000),
+            "solve.memory_limit",
+            "the betting tree has 66 nodes and needs about 8448 bytes",
+        ),
+        // With one hand for each player and the most symmetry, the 14
+        // actions of the flop, 21 on 49 turns and 24 on 2,352 turns and
+        // rivers still need 8 * 57,491 / 24 bytes.
+        (
+            "/solve/memory_limit",
+            json!(19_000),
+            "solve.memory_limit",
+            "needs at least 19163 bytes, above the limit of 19000 bytes",
+        ),
+        (
+            "/solve/threads",
+            json!(0),
+            "solve.threads",
+            "from 1 to 1024",
+        ),
+        (
+            "/solve/threads",
+            json!(1_025),
+            "solve.threads",
+            "from 1 to 1024",
+        ),
+        (
+            "/pack/frequency_bits",
+            json!(12),
+            "pack.frequency_bits",
+            "8 or 16 bits",
+        ),
+        (
+            "/pack/value_bits",
+            json!(0),
+            "pack.value_bits",
+            "8 or 16 bits",
+        ),
+    ])
+}
+
+#[test]
+fn ranges_need_hands_on_every_flop() -> TestResult {
+    // Three kings on the flop leave no pair of kings.
+    let text = small_with("/ranges/out_of_position", json!("KK"))?;
+    let text = with(&text, "/flops", json!(["7s 7d 2c", "Ks Kd Kc"]))?;
+    let (field, reason) = field_error(&text)?;
+    assert_eq!(field, "ranges.out_of_position");
+    assert_eq!(
+        reason,
+        "the range has no hands left on the flop KcKdKh (flops[1])"
+    );
+
+    // With all flops the message names the flop without a place in a list.
+    let text = small_with("/ranges/in_position", json!("22"))?;
+    let text = with(&text, "/flops", json!("all"))?;
+    let (field, reason) = field_error(&text)?;
+    assert_eq!(field, "ranges.in_position");
+    assert_eq!(reason, "the range has no hands left on the flop 2c2d2h");
+
+    // Two aces on the flop leave one pair of aces, which both players
+    // cannot hold at once.
+    let text = small_with(
+        "/ranges",
+        json!({ "out_of_position": "AA", "in_position": "AA" }),
+    )?;
+    let text = with(&text, "/flops", json!(["As Ad 2c"]))?;
+    let (field, reason) = field_error(&text)?;
+    assert_eq!(field, "ranges");
+    assert!(reason.starts_with("no hand of one range can be dealt with a hand of the other"));
+    Ok(())
+}
+
+#[test]
+fn a_tree_above_the_node_limit_is_rejected() -> TestResult {
+    // Many sizes, many raises and deep stacks: more than 10,000,000 nodes.
+    let sizes: Vec<f64> = (1..=12).map(|step| f64::from(step) / 4.0).collect();
+    let players = json!({
+        "out_of_position": { "bets": sizes, "raises": sizes },
+        "in_position": { "bets": sizes, "raises": sizes }
+    });
+    let tree = json!({
+        "max_raises": 6,
+        "sizes": { "flop": players, "turn": players, "river": players }
+    });
+    let text = with(&small_with("/tree", tree)?, "/stack", json!(1_000_000))?;
+    let (field, reason) = field_error(&text)?;
+    assert_eq!(field, "tree");
+    assert_eq!(reason, "the tree has more than 10000000 nodes");
+    Ok(())
+}
+
+#[test]
+fn texts_that_are_not_job_files_are_rejected() -> TestResult {
+    for text in ["", "not json", "[]", "null", "{", "{\"schema\": 1"] {
+        assert_ne!(syntax_error(text)?, "", "{text}");
+    }
+
+    // A missing field, an unknown field at each level and a wrong type.
+    let mut without: Value = serde_json::from_str(SMALL)?;
+    without.as_object_mut().ok_or("an object")?.remove("data");
+    assert!(syntax_error(&without.to_string())?.contains("missing field `data`"));
+    for required in ["schema", "name", "ranges", "pot", "stack"] {
+        let mut without: Value = serde_json::from_str(SMALL)?;
+        without.as_object_mut().ok_or("an object")?.remove(required);
+        let message = syntax_error(&without.to_string())?;
+        assert!(
+            message.contains(&format!("missing field `{required}`")),
+            "{message}"
+        );
+    }
+    let unknown = [
+        ("/pott", "unknown field `pott`"),
+        ("/ranges/button", "unknown field `button`"),
+        ("/rake/percent", "unknown field `percent`"),
+        ("/tree/max_bets", "unknown field `max_bets`"),
+        ("/tree/sizes/preflop", "unknown field `preflop`"),
+        ("/tree/sizes/flop/both", "unknown field `both`"),
+        ("/tree/sizes/flop/in_position/bet", "unknown field `bet`"),
+        ("/solve/time_limit", "unknown field `time_limit`"),
+        ("/pack/compression", "unknown field `compression`"),
+        ("/data/author", "unknown field `author`"),
+    ];
+    for (pointer, expected) in unknown {
+        let message = syntax_error(&small_with(pointer, json!(1))?)?;
+        assert!(message.contains(expected), "{pointer}: {message}");
+    }
+    let wrong_types = [
+        ("/schema", json!("1")),
+        ("/pot", json!(100.5)),
+        ("/pot", json!(-1)),
+        ("/stack", json!(4_294_967_296_u64)),
+        ("/ranges", json!("QQ+")),
+        ("/flops", json!("some")),
+        ("/flops", json!([1, 2, 3])),
+        ("/flops", json!({ "list": [] })),
+        ("/tree/all_in", json!("yes")),
+        ("/tree/previous_aggressor", json!("button")),
+        ("/tree/max_raises", json!(256)),
+        ("/solve/target", json!("0.3%")),
+        ("/solve/storage", json!("tiny")),
+        ("/solve/storage", json!(16)),
+        ("/solve/memory_limit", json!("1GiB")),
+        ("/pack/value_bits", json!(16.0)),
+    ];
+    for (pointer, value) in wrong_types {
+        let text = small_with(pointer, value.clone())?;
+        let message = syntax_error(&text).map_err(|error| format!("{pointer}: {error}"))?;
+        assert_ne!(message, "", "{pointer} = {value}");
+    }
+    assert!(syntax_error(&small_with("/flops", json!("some"))?)?.contains("\"all\" or a list"));
+
+    // A field that is written twice.
+    let twice = SMALL.replacen("\"pot\": 100,", "\"pot\": 100, \"pot\": 200,", 1);
+    assert!(syntax_error(&twice)?.contains("duplicate field `pot`"));
+    Ok(())
+}
+
+#[test]
+fn errors_keep_a_bounded_part_of_the_input() -> TestResult {
+    // A long unknown field would be quoted in full by the JSON parser.
+    let text = small_with(&format!("/{}", "x".repeat(10_000)), json!(1))?;
+    let message = syntax_error(&text)?;
+    assert!(message.starts_with("unknown field `xxxx"));
+    assert_eq!(message.chars().count(), 200);
+
+    // A long token of a range is cut by the parser of ranges.
+    let text = small_with("/ranges/in_position", json!("Q".repeat(10_000)))?;
+    let (_, reason) = field_error(&text)?;
+    assert!(reason.len() < 200, "{}", reason.len());
+
+    // A text above the limit is not parsed at all.
+    let long = format!("{}{}", SMALL, " ".repeat(MAX_JOB_BYTES));
+    assert_eq!(Job::parse(&long), Err(JobError::TooLong));
+    let fits = format!("{}{}", SMALL, " ".repeat(MAX_JOB_BYTES - SMALL.len()));
+    assert_eq!(fits.len(), MAX_JOB_BYTES);
+    assert_eq!(Job::parse(&fits)?, Job::parse(SMALL)?);
+    Ok(())
+}
+
+#[test]
+fn errors_have_messages() {
+    let field = JobError::Field {
+        field: String::from("flops[3]"),
+        reason: String::from("a flop has three cards"),
+    };
+    assert_eq!(field.to_string(), "flops[3]: a flop has three cards");
+    let syntax = JobError::Syntax(String::from("expected value at line 1 column 1"));
+    assert_eq!(
+        syntax.to_string(),
+        "the job file cannot be read: expected value at line 1 column 1"
+    );
+    assert_eq!(
+        JobError::TooLong.to_string(),
+        "the job file is longer than 1048576 bytes"
+    );
+}

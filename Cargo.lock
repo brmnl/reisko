@@ -448,11 +448,14 @@ name = "reisko-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "proptest",
  "reisko-cards",
  "reisko-cfr",
  "reisko-postflop",
  "reisko-pushfold",
  "reisko-ranges",
+ "reisko-reader",
+ "reisko-store",
  "reisko-tree",
  "serde",
  "serde_json",

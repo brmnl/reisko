@@ -1,0 +1,410 @@
+//! The work directory of a job that is being generated.
+//!
+//! A work directory holds what a run needs to go on after it stopped, on
+//! this machine or on another:
+//!
+//! - `job.json`: the job with every default filled in.
+//! - `state.json`: the name of the job file, the date of the generation and
+//!   the version of the solver.
+//! - one file `<flop>.part` for every flop that is finished.
+//!
+//! A part is a pack with the blocks of one flop. Its manifest holds what
+//! the solve of the flop reached. So a part is checked like a pack: a part
+//! with a damaged byte does not parse.
+//!
+//! Every file is written under a temporary name and renamed when it is
+//! complete, so a run that is stopped leaves no half-written part.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use reisko_cards::Card;
+use reisko_cli::{Job, MAX_JOB_BYTES};
+use reisko_store::{Key, Pack, PackInfo, PackWriter, crc32};
+use reisko_tree::{NodeKind, Street};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::SCHEMA;
+use crate::error::CliError;
+
+/// The file with the state of a work directory.
+const STATE_FILE: &str = "state.json";
+
+/// The file with the job of a work directory.
+const JOB_FILE: &str = "job.json";
+
+/// The end of the name of the part of a flop.
+const PART_SUFFIX: &str = ".part";
+
+/// The end of the name of a file that is being written.
+const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// The largest state file in bytes that is read.
+const MAX_STATE_BYTES: u64 = 4_096;
+
+/// The version of the solver, which a pack and a work directory record.
+pub(crate) const SOLVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Writes a flop as a job file does, such as `2cKdAh`.
+pub(crate) fn flop_name(flop: [Card; 3]) -> String {
+    let [first, second, third] = flop;
+    format!("{first}{second}{third}")
+}
+
+/// Returns a path as a message shows it.
+pub(crate) fn shown(path: &Path) -> String {
+    path.display().to_string()
+}
+
+/// Writes a file under a temporary name and renames it when all bytes are
+/// on the disk.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let failed = |source| CliError::Write {
+        path: shown(path),
+        source,
+    };
+    let mut name = path.as_os_str().to_owned();
+    name.push(TEMPORARY_SUFFIX);
+    let temporary = PathBuf::from(name);
+    let mut file = File::create(&temporary).map_err(failed)?;
+    file.write_all(bytes).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    fs::rename(&temporary, path).map_err(failed)
+}
+
+/// Reads a file of at most `limit` bytes.
+fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, io::Error> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file is longer than expected",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// What a work directory records besides the job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct State {
+    schema: u32,
+    kind: String,
+    /// The name of the job file without its directories, as the manifest
+    /// of the pack records it.
+    pub(crate) job_file: String,
+    /// The date of the generation: the day of the first start.
+    pub(crate) date: String,
+    /// The version of the solver that wrote the parts.
+    pub(crate) solver_version: String,
+}
+
+/// What the solve of a flop reached.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Outcome {
+    /// The number of iterations that were run.
+    pub(crate) iterations: u64,
+    /// The exploitability as a share of the pot.
+    pub(crate) share: f64,
+    /// Whether the target of the job was reached.
+    pub(crate) converged: bool,
+}
+
+/// The part of a flop as a work directory holds it.
+#[derive(Debug)]
+pub(crate) enum Part {
+    /// The flop is not solved yet.
+    Missing,
+    /// There is a part, but it cannot be used. The text says why.
+    Damaged(String),
+    /// The flop is solved.
+    Valid(Outcome),
+}
+
+/// A work directory that is open.
+#[derive(Debug)]
+pub(crate) struct WorkDir {
+    path: PathBuf,
+    pub(crate) state: State,
+    pub(crate) job: Job,
+    /// A checksum of the full job, which every part records.
+    job_crc: u32,
+}
+
+impl WorkDir {
+    /// Creates the work directory of a job that starts now.
+    ///
+    /// A directory that exists is not touched. If it is the work directory
+    /// of this job, the error says how to go on with it. If it holds
+    /// another job, the error names that job.
+    pub(crate) fn create(
+        path: &Path,
+        job: Job,
+        job_file: &str,
+        date: &str,
+    ) -> Result<WorkDir, CliError> {
+        let refused = |reason: String| CliError::Work {
+            path: shown(path),
+            reason,
+        };
+        if path.exists() {
+            let reason = match WorkDir::open(path) {
+                Ok(existing) if existing.job == job => format!(
+                    "this job was started before; go on with `reisko resume {}`, or remove the \
+                     directory to start again",
+                    shown(path)
+                ),
+                Ok(existing) => format!(
+                    "the directory holds another job, {}; give another directory with --work, \
+                     or remove it",
+                    existing.job.name()
+                ),
+                Err(_) => String::from(
+                    "the path exists and is not a work directory of this version; give another \
+                     directory with --work",
+                ),
+            };
+            return Err(refused(reason));
+        }
+        fs::create_dir_all(path).map_err(|source| CliError::Write {
+            path: shown(path),
+            source,
+        })?;
+        let state = State {
+            schema: SCHEMA,
+            kind: String::from("work"),
+            job_file: job_file.to_owned(),
+            date: date.to_owned(),
+            solver_version: SOLVER_VERSION.to_owned(),
+        };
+        let text =
+            serde_json::to_string_pretty(&state).map_err(|error| refused(error.to_string()))?;
+        write_file(&path.join(JOB_FILE), job.to_json().as_bytes())?;
+        // The state is written last. A directory without it is not a work
+        // directory yet.
+        write_file(&path.join(STATE_FILE), text.as_bytes())?;
+        let job_crc = crc32(job.to_json().as_bytes());
+        Ok(WorkDir {
+            path: path.to_owned(),
+            state,
+            job,
+            job_crc,
+        })
+    }
+
+    /// Opens the work directory of a job that was started before.
+    pub(crate) fn open(path: &Path) -> Result<WorkDir, CliError> {
+        let refused = |reason: String| CliError::Work {
+            path: shown(path),
+            reason,
+        };
+        let read = |name: &str, limit: u64| -> Result<String, CliError> {
+            let file = path.join(name);
+            let bytes = read_file(&file, limit).map_err(|source| CliError::Read {
+                path: shown(&file),
+                source,
+            })?;
+            String::from_utf8(bytes).map_err(|_| refused(format!("{name} is not text")))
+        };
+        let state: State = serde_json::from_str(&read(STATE_FILE, MAX_STATE_BYTES)?)
+            .map_err(|error| refused(format!("{STATE_FILE} cannot be read: {error}")))?;
+        if state.schema != SCHEMA || state.kind != "work" {
+            return Err(refused(format!(
+                "{STATE_FILE} is not the state of a work directory"
+            )));
+        }
+        if state.solver_version != SOLVER_VERSION {
+            return Err(refused(format!(
+                "the directory was written by version {} and this is version {SOLVER_VERSION}; \
+                 a job is finished with the version that started it",
+                state.solver_version
+            )));
+        }
+        crate::date::parse(&state.date)
+            .map_err(|_| refused(format!("{STATE_FILE} has no valid date")))?;
+        let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
+        let job = Job::parse(&read(JOB_FILE, limit)?).map_err(|source| CliError::Job {
+            path: shown(&path.join(JOB_FILE)),
+            source,
+        })?;
+        let job_crc = crc32(job.to_json().as_bytes());
+        Ok(WorkDir {
+            path: path.to_owned(),
+            state,
+            job,
+            job_crc,
+        })
+    }
+
+    /// Returns the path of the directory.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the path of the part of a flop.
+    fn part_path(&self, flop: [Card; 3]) -> PathBuf {
+        self.path.join(format!("{}{PART_SUFFIX}", flop_name(flop)))
+    }
+
+    /// Returns the statement of a pack or a part of this job. The settings
+    /// are still to add.
+    fn info(&self) -> PackInfo {
+        PackInfo::new(SOLVER_VERSION, &self.state.date)
+            .with_license(self.job.license())
+            .with_origin(self.job.generated_by(), &self.state.job_file)
+    }
+
+    /// Returns the number of blocks of one flop: two for every decision of
+    /// the flop.
+    fn blocks_per_flop(&self) -> usize {
+        let decisions = self.job.tree().nodes().iter().filter(|node| {
+            node.street() == Street::Flop && matches!(node.kind(), NodeKind::Decision { .. })
+        });
+        2 * decisions.count()
+    }
+
+    /// Looks at the part of a flop.
+    pub(crate) fn part(&self, flop: [Card; 3]) -> Part {
+        let path = self.part_path(flop);
+        if !path.exists() {
+            return Part::Missing;
+        }
+        // A part is a little larger than the blocks of its flop.
+        match read_file(&path, u64::MAX - 1) {
+            Ok(bytes) => match self.check_part(flop, &bytes) {
+                Ok(outcome) => Part::Valid(outcome),
+                Err(reason) => Part::Damaged(reason),
+            },
+            Err(error) => Part::Damaged(error.to_string()),
+        }
+    }
+
+    /// Checks the bytes of a part: that they are a pack, that the pack is
+    /// of this job and this flop, and that it has all blocks of the flop.
+    fn check_part(&self, flop: [Card; 3], bytes: &[u8]) -> Result<Outcome, String> {
+        let pack = Pack::parse(bytes).map_err(|error| error.to_string())?;
+        let info = pack.manifest().info();
+        let settings = info.settings();
+        let ids = flop.map(Card::id);
+        if settings["kind"] != json!("part") || settings["flop"] != json!(flop_name(flop)) {
+            return Err(String::from("it is not the part of this flop"));
+        }
+        if settings["job_crc"] != json!(self.job_crc) {
+            return Err(String::from("it is the part of another job"));
+        }
+        let complete = pack.entries().len() == self.blocks_per_flop()
+            && pack.entries().iter().all(|entry| entry.key().flop() == ids);
+        if !complete {
+            return Err(String::from("it does not have the blocks of this flop"));
+        }
+        let outcome = (
+            settings["iterations"].as_u64(),
+            info.exploitability(ids),
+            settings["converged"].as_bool(),
+        );
+        let (Some(iterations), Some(share), Some(converged)) = outcome else {
+            return Err(String::from("it does not say what the solve reached"));
+        };
+        Ok(Outcome {
+            iterations,
+            share,
+            converged,
+        })
+    }
+
+    /// Writes the part of a flop from its blocks and what its solve
+    /// reached.
+    pub(crate) fn save_part(
+        &self,
+        flop: [Card; 3],
+        blocks: Vec<(Key, Vec<u8>)>,
+        outcome: Outcome,
+    ) -> Result<(), CliError> {
+        let store = |error: &dyn std::fmt::Display| CliError::Store(error.to_string());
+        let mut writer = PackWriter::new();
+        for (key, block) in blocks {
+            writer.add(key, block).map_err(|error| store(&error))?;
+        }
+        let settings = json!({
+            "kind": "part",
+            "job": self.job.name(),
+            "job_crc": self.job_crc,
+            "flop": flop_name(flop),
+            "iterations": outcome.iterations,
+            "converged": outcome.converged,
+        });
+        let info = self
+            .info()
+            .with_settings(settings)
+            .with_exploitability(flop.map(Card::id), outcome.share);
+        let bytes = writer.finish(&info).map_err(|error| store(&error))?;
+        write_file(&self.part_path(flop), &bytes)
+    }
+
+    /// Puts the parts of all flops together and returns the bytes of the
+    /// pack. Every flop of the job must have a valid part.
+    ///
+    /// The pack depends only on the job, the date and the name of the job
+    /// file of the work directory, and on the blocks of the parts. It does
+    /// not depend on the order or the number of the runs that wrote them.
+    pub(crate) fn assemble(&self) -> Result<Vec<u8>, CliError> {
+        let store = |error: &dyn std::fmt::Display| CliError::Store(error.to_string());
+        let mut writer = PackWriter::new();
+        let mut info = self.info().with_settings(self.job.to_value());
+        for flop in self.job.flops() {
+            let path = self.part_path(*flop);
+            let bytes = read_file(&path, u64::MAX - 1).map_err(|source| CliError::Read {
+                path: shown(&path),
+                source,
+            })?;
+            let outcome = self
+                .check_part(*flop, &bytes)
+                .map_err(|reason| CliError::Work {
+                    path: shown(&path),
+                    reason,
+                })?;
+            let part = Pack::parse(&bytes).map_err(|error| store(&error))?;
+            for (key, block) in part.blocks() {
+                writer
+                    .add(key, block.to_vec())
+                    .map_err(|error| store(&error))?;
+            }
+            info = info.with_exploitability(flop.map(Card::id), outcome.share);
+        }
+        let bytes = writer.finish(&info).map_err(|error| store(&error))?;
+        // The pack is read back before it is written to a file.
+        Pack::parse(&bytes).map_err(|error| store(&error))?;
+        Ok(bytes)
+    }
+
+    /// Removes the files of the work directory and the directory itself.
+    /// Only files that a work directory holds are removed. If something
+    /// else is in the directory, it stays, with the directory.
+    pub(crate) fn remove(&self) -> Result<(), CliError> {
+        let failed = |source| CliError::Write {
+            path: shown(&self.path),
+            source,
+        };
+        for entry in fs::read_dir(&self.path).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let ours = name == STATE_FILE
+                || name == JOB_FILE
+                || name.ends_with(PART_SUFFIX)
+                || name.ends_with(TEMPORARY_SUFFIX);
+            if ours {
+                fs::remove_file(entry.path()).map_err(failed)?;
+            }
+        }
+        // A directory that is not empty stays. That is not an error.
+        let _ = fs::remove_dir(&self.path);
+        Ok(())
+    }
+}

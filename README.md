@@ -16,7 +16,9 @@ Crates so far:
 - `reisko-cfr`: counterfactual regret minimization and exact best response
   for two-player zero-sum games.
 - `reisko-cli`: the command `reisko`, which solves a single push/fold or
-  postflop spot and prints the result as JSON.
+  postflop spot, estimates the memory, the storage and the time of a
+  library job and generates the pack of a job, and the job files that
+  describe such a job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
@@ -107,10 +109,28 @@ target/release/reisko solve postflop --board Ks7d4c3h2s --oop "KK,AQ" \
 
 A result holds the settings, the strategy, the values and the
 exploitability that was reached. A postflop solve checks its memory against
-`--memory-limit` before it starts. `reisko solve pushfold --help` and
-`reisko solve postflop --help` list all arguments. The arguments, the exit
-status and the format of the result are described in
-[docs/CLI.md](docs/CLI.md).
+`--memory-limit` before it starts.
+
+The command `estimate` reads a job file, which describes one situation that
+is solved on a set of flops and stored as one pack. It checks the job and
+predicts its memory, its storage and its time on this machine:
+
+```sh
+target/release/reisko estimate jobs/button-vs-big-blind.json --pretty
+```
+
+The command `generate` solves the flops of a job and writes the pack, with
+progress on standard error. A run that was stopped goes on with `resume` and
+gives the same pack, byte for byte:
+
+```sh
+target/release/reisko generate jobs/button-vs-big-blind.json --out button.pack
+target/release/reisko resume button.pack.work
+```
+
+Every command lists its arguments with `--help`. The arguments, the exit
+status, the format of a job file and the format of the results are described
+in [docs/CLI.md](docs/CLI.md).
 
 ## Minimum supported Rust version
 

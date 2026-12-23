@@ -2,6 +2,7 @@
 
 use std::io;
 
+use reisko_cli::JobError;
 use reisko_postflop::PostflopError;
 use reisko_pushfold::{HeadsUpError, MultiwayError};
 use reisko_tree::TreeError;
@@ -50,6 +51,68 @@ pub(crate) enum CliError {
         needed: u64,
         /// The limit in bytes.
         limit: u64,
+    },
+    /// A file could not be read.
+    #[error("{path}: {source}")]
+    Read {
+        /// The path as it was given.
+        path: String,
+        /// The error of the operating system.
+        source: io::Error,
+    },
+    /// A job file is not valid.
+    #[error("{path}: {source}")]
+    Job {
+        /// The path as it was given.
+        path: String,
+        /// What is wrong with the job.
+        source: JobError,
+    },
+    /// The size of a pack could not be computed, or the pack format does
+    /// not take the data.
+    #[error("the pack cannot be laid out: {0}")]
+    Store(String),
+    /// A file could not be written.
+    #[error("{path}: {source}")]
+    Write {
+        /// The path of the file.
+        path: String,
+        /// The error of the operating system.
+        source: io::Error,
+    },
+    /// A work directory cannot be used.
+    #[error("{path}: {reason}")]
+    Work {
+        /// The path of the work directory or of a file in it.
+        path: String,
+        /// Why it cannot be used.
+        reason: String,
+    },
+    /// The pack exists and may not be replaced.
+    #[error("{0} exists already; give --overwrite to replace it")]
+    Exists(String),
+    /// A flop missed the target in a strict run.
+    #[error(
+        "the flop {flop} reached {reached} of the pot, above the target of {target}; no pack \
+         is written with --strict, and the parts stay in {work}"
+    )]
+    Strict {
+        /// The flop.
+        flop: String,
+        /// The exploitability that was reached, as a percentage.
+        reached: String,
+        /// The target, as a percentage.
+        target: String,
+        /// The path of the work directory.
+        work: String,
+    },
+    /// The solution of a flop cannot be stored.
+    #[error("the flop {flop} cannot be stored: {reason}")]
+    Flop {
+        /// The flop.
+        flop: String,
+        /// Why its solution is not stored.
+        reason: String,
     },
     /// The result could not be written to standard output.
     #[error("cannot write the result: {0}")]
