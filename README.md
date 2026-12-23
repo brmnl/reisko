@@ -1,2 +1,78 @@
-# reisko
-Reisko GTO Solver
+# Reisko GTO Solver
+
+A No-Limit Hold'em poker solver library and command-line tool written in Rust.
+
+Reisko GTO computes game theory optimal (GTO) strategies for study and training
+applications. It solves exactly where the game allows it and reports how far
+every other solution is from equilibrium.
+
+## Status
+
+Pre-release. The repository does not contain crates yet, nothing is published on
+crates.io, and the API is unstable.
+
+The scope, architecture and build order are described in the
+[product requirements document](docs/PRD.md).
+
+## Planned scope
+
+- Cards core: cards, deck with seeded shuffles, hand evaluator, equity, ranges
+  and suit isomorphism.
+- Push/fold solver: all-in or fold equilibria for 2 to 9 players, with chip EV
+  and ICM.
+- Postflop solver: heads-up flop, turn and river subgames with configurable bet
+  trees and rake.
+- Preflop solver: 2, 6 and 9 players with configurable sizings.
+- Library tool: batch generation of strategy libraries in a compact, indexed
+  storage format.
+- Live subgame solving: turn and river re-solves from stored flop solutions
+  within time and memory budgets.
+- Evaluation, study and training APIs: action values, frequencies and EV loss
+  with accuracy metadata, spot sampling, range views and reports.
+
+Every solution states its exploitability, computed by an exact best response.
+
+## Out of scope
+
+- A graphical study application. The project ships a library and command-line
+  tools.
+- Real-time assistance during live play. There are no features for reading
+  poker clients, screen capture, overlays or automated play.
+- Multiway postflop solving (three or more players after the flop).
+- Neural networks, GPUs or machine-learning dependencies in the core.
+- Other poker variants such as Pot-Limit Omaha, short deck or limit games.
+
+## Responsible use
+
+The project is for study and training. Real-time assistance during play
+breaches the rules of virtually all poker sites.
+
+## Quick start
+
+There is nothing to build yet. Build, test and usage instructions are added
+with the first crate.
+
+## Minimum supported Rust version
+
+The minimum supported Rust version (MSRV) is 1.98. It is raised only in a minor
+release, and each change is noted in the changelog.
+
+Linux is the only supported and tested platform. macOS and Windows may work but
+are not tested.
+
+## Documentation
+
+- [Product requirements document](docs/PRD.md)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) or
+<https://www.apache.org/licenses/LICENSE-2.0>.
+
+## Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+licensed as above, without any additional terms or conditions.

@@ -1,0 +1,18 @@
+# Build output
+/target
+
+# Coverage output
+/coverage
+lcov.info
+*.profraw
+*.profdata
+
+# Fuzzing output
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+
+# Local environment files
+.env
+.env.*
