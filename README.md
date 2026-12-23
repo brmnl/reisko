@@ -19,6 +19,8 @@ Crates so far:
   enumeration or seeded Monte Carlo.
 - `reisko-pushfold`: ICM prize equity (Malmuth-Harville) for 2 to 9 players.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
+- `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
+  stacks and rake.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).
