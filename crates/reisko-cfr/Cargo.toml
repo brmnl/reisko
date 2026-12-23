@@ -1,0 +1,32 @@
+[package]
+name = "reisko-cfr"
+description = "Counterfactual regret minimization and best response for the Reisko GTO Solver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+# Benchmarks use criterion, not the built-in harness.
+bench = false
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "kuhn"
+harness = false
+
+[lints]
+workspace = true
