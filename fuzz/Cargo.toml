@@ -1,0 +1,24 @@
+[package]
+name = "reisko-fuzz"
+description = "Fuzz targets for the Reisko GTO Solver"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+reisko-ranges = { path = "../crates/reisko-ranges" }
+
+[[bin]]
+name = "range_notation"
+path = "fuzz_targets/range_notation.rs"
+test = false
+doc = false
+bench = false
+
+# The fuzz targets are not part of the main workspace.
+[workspace]

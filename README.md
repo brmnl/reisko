@@ -14,6 +14,7 @@ Crates so far:
 
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards.
+- `reisko-ranges`: range notation, weights, hand classes and card removal.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).

@@ -37,6 +37,10 @@ typos
 Build with `cargo build --workspace`. The toolchain version is pinned in
 `rust-toolchain.toml`.
 
+The fuzz targets in `fuzz/` form their own workspace and need a nightly
+toolchain and `cargo-fuzz`. Run one with
+`cargo +nightly fuzz run range_notation`.
+
 ## Code conventions
 
 - Rust edition 2024 on the stable toolchain. No `unsafe` code.
