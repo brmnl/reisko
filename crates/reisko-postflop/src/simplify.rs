@@ -1,7 +1,8 @@
 use reisko_cards::Card;
 use reisko_tree::{Action, NodeId, NodeKind};
 
-use crate::solver::{Step, Store, narrow};
+use crate::solver::{Step, narrow};
+use crate::store::{Rounding, Store};
 use crate::{NodeStrategy, Solver, Subgame};
 
 /// A way to make a strategy easier to learn. See [`Solver::simplify`].
@@ -198,7 +199,7 @@ impl Solver {
         let mut solver = self.clone();
         // The copy is only read, so it needs no regrets.
         for store in std::iter::once(&mut solver.root).chain(&mut solver.branches) {
-            store.regrets = Vec::new();
+            store.regrets = store.regrets.none();
         }
         let plan = self.plan();
         let tree = self.subgame.tree();
@@ -229,8 +230,18 @@ impl Solver {
                     None => Some(&mut solver.root),
                 };
                 let range = plan.range(*offset, index, children.len(), hands);
-                if let Some(sums) = store.and_then(|store| store.sums.get_mut(range)) {
-                    simplify_node(sums, actions, hands, simplification);
+                if let Some(store) = store {
+                    let rounding = Rounding {
+                        salt: 0,
+                        hands,
+                        alike: context
+                            .lowest
+                            .as_ref()
+                            .map(|lowest| lowest[player.index()].as_slice()),
+                    };
+                    store.sums.modify(&range, rounding, |sums| {
+                        simplify_node(sums, actions, hands, simplification);
+                    });
                 }
             }
         }

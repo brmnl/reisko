@@ -46,6 +46,8 @@
 //!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
+//! [`Subgame::with_storage`] selects [`Storage::Compact`], which needs a
+//! little more than half the memory and more time per iteration.
 //!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same subgame and settings always give the same result.
@@ -86,6 +88,7 @@ mod hands;
 mod live;
 mod simplify;
 mod solver;
+mod store;
 mod subgame;
 
 pub use control::{SolveOptions, SolveReport};
@@ -93,4 +96,5 @@ pub use error::PostflopError;
 pub use live::LiveKey;
 pub use simplify::{Simplification, SimplifiedStrategy};
 pub use solver::{NodeStrategy, NodeValues, Solver};
+pub use store::Storage;
 pub use subgame::Subgame;

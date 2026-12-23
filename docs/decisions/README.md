@@ -19,6 +19,7 @@ architecture decision records (ADRs) in the
 | [0009](0009-generic-engine-and-postflop-solver.md) | The generic CFR engine and the postflop solver are separate crates | accepted |
 | [0010](0010-pack-format.md) | The pack format, version 1 | accepted |
 | [0011](0011-values-for-safe-re-solving.md) | Packs can hold the values that safe re-solving of the turn needs | accepted |
+| [0012](0012-compact-storage-of-a-solve.md) | Compact storage of a solve uses 16-bit floats and shares per hand | accepted |
 
 ## Adding a record
 
