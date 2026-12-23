@@ -9,9 +9,7 @@ use reisko_cfr::Discount;
 use reisko_eval::WeightedHand;
 use reisko_postflop::{PostflopError, Solver, Subgame};
 use reisko_ranges::HandRange;
-use reisko_tree::{
-    Action, BetSizes, BetTree, NodeKind, Position, Rake, Street, TreeConfig, TreeError,
-};
+use reisko_tree::{Action, BetSizes, BetTree, NodeKind, Position, Street, TreeConfig, TreeError};
 
 const OOP: Position = Position::OutOfPosition;
 const IP: Position = Position::InPosition;
@@ -194,14 +192,6 @@ fn invalid_subgames_are_rejected() {
             expected: 3,
             found: 4
         }
-    );
-    let raked = BetTree::build(
-        &TreeConfig::new(Street::River, 100, 200).with_rake(Rake::new(0.05, 10, false).unwrap()),
-    )
-    .unwrap();
-    assert_eq!(
-        error("Ks 7d 4c 3h 2s", &hands, &other, raked),
-        PostflopError::RakeNotSupported
     );
     // Every hand of the range holds a board card.
     assert_eq!(

@@ -264,6 +264,12 @@ proptest! {
                 prop_assert_eq!(payoffs.is_some(), node.is_terminal());
                 if let Some([first, second]) = payoffs {
                     let rake = tree.rake(id).unwrap();
+                    // Only matched chips are raked.
+                    let matched = node
+                        .invested(Position::OutOfPosition)
+                        .min(node.invested(Position::InPosition));
+                    let raked_pot = config.starting_pot() + 2 * matched;
+                    prop_assert_eq!(rake, config.rake().amount(raked_pot, true));
                     let expected = f64::from(config.starting_pot()) - f64::from(rake);
                     prop_assert!((first + second - expected).abs() < 1e-9);
                     prop_assert!(rake <= 30);
