@@ -5,3 +5,5 @@ extend-exclude = ["LICENSE", "Cargo.lock", "*.snap"]
 
 # Project terms that the checker would otherwise flag are added here.
 [default.extend-words]
+# Range notation for ace-king suited, written in lower or upper case in tests.
+aks = "aks"
