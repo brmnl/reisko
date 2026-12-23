@@ -24,6 +24,7 @@ reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
 reisko-postflop = { version = "0.1.0", path = "crates/reisko-postflop" }
 reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
+reisko-reader = { version = "0.1.0", path = "crates/reisko-reader" }
 reisko-store = { version = "0.1.0", path = "crates/reisko-store" }
 reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
 

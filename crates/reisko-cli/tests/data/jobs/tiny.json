@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "name": "tiny",
+  "description": "A tiny job for the tests of generate: few hands, three flops and one bet size on the flop.",
+  "ranges": {
+    "out_of_position": "KK+, AKs",
+    "in_position": "QQ-JJ, AQs"
+  },
+  "pot": 100,
+  "stack": 150,
+  "rake": { "rate": 0.05, "cap": 4 },
+  "tree": {
+    "max_raises": 0,
+    "all_in": false,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c", "Ts 9s 2s"],
+  "solve": { "target": 0.005, "max_iterations": 200 },
+  "pack": { "frequency_bits": 8, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

@@ -16,8 +16,9 @@ Crates so far:
 - `reisko-cfr`: counterfactual regret minimization and exact best response
   for two-player zero-sum games.
 - `reisko-cli`: the command `reisko`, which solves a single push/fold or
-  postflop spot and estimates the memory, the storage and the time of a
-  library job, and the job files that describe such a job.
+  postflop spot, estimates the memory, the storage and the time of a
+  library job and generates the pack of a job, and the job files that
+  describe such a job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
@@ -113,6 +114,15 @@ predicts its memory, its storage and its time on this machine:
 
 ```sh
 target/release/reisko estimate jobs/button-vs-big-blind.json --pretty
+```
+
+The command `generate` solves the flops of a job and writes the pack, with
+progress on standard error. A run that was stopped goes on with `resume` and
+gives the same pack, byte for byte:
+
+```sh
+target/release/reisko generate jobs/button-vs-big-blind.json --out button.pack
+target/release/reisko resume button.pack.work
 ```
 
 Every command lists its arguments with `--help`. The arguments, the exit

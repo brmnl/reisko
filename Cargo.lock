@@ -454,6 +454,7 @@ dependencies = [
  "reisko-postflop",
  "reisko-pushfold",
  "reisko-ranges",
+ "reisko-reader",
  "reisko-store",
  "reisko-tree",
  "serde",

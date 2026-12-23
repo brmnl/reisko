@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::date;
 use crate::parse::{self, Board, IterationRange, RangeArg, SizeList};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
@@ -16,9 +17,10 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
-/// Results are written to standard output as JSON. Messages are written to
-/// standard error. The exit status is 0 on success, 1 if a spot cannot be
-/// solved as given and 2 if the command line is invalid.
+/// Results are written to standard output as JSON. Messages and progress
+/// are written to standard error. The exit status is 0 on success, 1 if a
+/// spot or a job cannot be solved as given or a file cannot be read or
+/// written, and 2 if the command line is invalid.
 #[derive(Debug, Parser)]
 #[command(
     name = "reisko",
@@ -51,6 +53,42 @@ pub(crate) enum Command {
     /// iterations and gives no time.
     #[command(verbatim_doc_comment)]
     Estimate(EstimateArgs),
+    /// Solve the flops of a job and write a pack
+    ///
+    /// The job file is read and checked in full before anything runs. The
+    /// flops are solved one after another, each with all threads. Every
+    /// finished flop is checked and saved at once as a part in a work
+    /// directory. Its path is that of the pack with .work added, unless
+    /// --work names another one. When every flop is solved, the parts are
+    /// put together to the pack, a report is written next to the pack with
+    /// .report.json added to its name, and the work directory is removed.
+    ///
+    /// A run that was stopped goes on with `reisko resume`. --max-flops
+    /// stops a run after a number of flops, to run a job in slices. A job
+    /// that was stopped and resumed gives the same pack, byte for byte, as
+    /// a job that ran through.
+    ///
+    /// A flop that hits the iteration limit before it reaches the target is
+    /// stored with the exploitability that it reached. The progress lines,
+    /// the summary, the result and the report name every such flop.
+    /// --strict fails the run at the first such flop and writes no pack.
+    ///
+    /// Progress is written to standard error: the exploitability and the
+    /// time of every flop, the worst exploitability so far and the time
+    /// that the rest may take.
+    #[command(verbatim_doc_comment)]
+    Generate(GenerateArgs),
+    /// Go on with a job that was stopped
+    ///
+    /// The work directory holds the job, the date of the generation and the
+    /// part of every flop that is finished. It can be copied to another
+    /// machine. A part that is damaged is solved again. The same version of
+    /// the tool that started a job finishes it.
+    ///
+    /// The pack is written to the path of the work directory without the
+    /// ending .work, unless --out names another path.
+    #[command(verbatim_doc_comment)]
+    Resume(ResumeArgs),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -171,6 +209,98 @@ pub(crate) struct EstimateArgs {
     /// The form of the output.
     #[command(flatten)]
     pub(crate) output: OutputArgs,
+}
+
+/// The arguments that `generate` and `resume` share.
+#[derive(Debug, Args)]
+pub(crate) struct RunArgs {
+    /// Number of threads that work on a flop [default: all cores]
+    ///
+    /// It replaces the number of threads of the job. The pack does not
+    /// depend on it.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+        verbatim_doc_comment,
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Solve at most this number of flops in this run
+    ///
+    /// The run then stops without a pack, and `reisko resume` goes on. This
+    /// runs a job in slices.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) max_flops: Option<u64>,
+
+    /// Fail and write no pack if a flop misses the target
+    ///
+    /// The run stops at the first such flop. The parts stay in the work
+    /// directory, so a run without this flag can go on.
+    #[arg(long, verbatim_doc_comment)]
+    pub(crate) strict: bool,
+
+    /// Replace the pack if it exists
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+
+    /// Keep the work directory after the pack is written
+    #[arg(long)]
+    pub(crate) keep_work: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
+}
+
+/// The arguments of `generate`.
+#[derive(Debug, Args)]
+pub(crate) struct GenerateArgs {
+    /// Job file
+    #[arg(value_name = "JOB")]
+    pub(crate) job: PathBuf,
+
+    /// Path of the pack to write
+    #[arg(long, value_name = "PACK")]
+    pub(crate) out: PathBuf,
+
+    /// Work directory [default: the path of the pack with .work added]
+    #[arg(long, value_name = "DIR")]
+    pub(crate) work: Option<PathBuf>,
+
+    /// Date of the generation as YYYY-MM-DD [default: today in UTC]
+    ///
+    /// The manifest of the pack records it. Give it to get the same pack
+    /// on another day.
+    #[arg(long, value_name = "DATE", value_parser = date::parse, verbatim_doc_comment)]
+    pub(crate) date: Option<String>,
+
+    /// How the run goes.
+    #[command(flatten)]
+    pub(crate) run: RunArgs,
+}
+
+/// The arguments of `resume`.
+#[derive(Debug, Args)]
+pub(crate) struct ResumeArgs {
+    /// Work directory of the job
+    #[arg(value_name = "WORK")]
+    pub(crate) work: PathBuf,
+
+    /// Path of the pack to write [default: the work directory without .work]
+    #[arg(long, value_name = "PACK")]
+    pub(crate) out: Option<PathBuf>,
+
+    /// How the run goes.
+    #[command(flatten)]
+    pub(crate) run: RunArgs,
 }
 
 /// The arguments of `solve pushfold`.

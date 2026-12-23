@@ -24,6 +24,7 @@ use crate::SCHEMA;
 use crate::cli::EstimateArgs;
 use crate::error::CliError;
 use crate::input;
+use crate::work::flop_name;
 
 /// A job with at most this many flops is measured in full.
 const MEASURE_ALL: usize = 10;
@@ -332,9 +333,8 @@ fn measure(
     subgame: Subgame,
     iterations: u64,
 ) -> Result<Measurement, CliError> {
-    let [first, second, third] = flop;
     let mut measurement = Measurement {
-        flop: format!("{first}{second}{third}"),
+        flop: flop_name(flop),
         flop_type: FlopType::of(flop),
         hands: PerPlayer {
             out_of_position: subgame.hands(Position::OutOfPosition).len(),
@@ -469,7 +469,7 @@ fn plural(count: usize, noun: &str) -> String {
 }
 
 /// Returns the precision of a number of bits that a job accepts.
-const fn precision(bits: u8) -> Precision {
+pub(crate) const fn precision(bits: u8) -> Precision {
     if bits == 8 {
         Precision::Bits8
     } else {
