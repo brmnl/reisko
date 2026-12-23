@@ -90,6 +90,31 @@ pub(crate) enum Command {
     /// ending .work, unless --out names another path.
     #[command(verbatim_doc_comment)]
     Resume(ResumeArgs),
+    /// Divide a job into parts that run on their own
+    ///
+    /// Every part is a job file: the job with some of its flops. The flops
+    /// are dealt out in turn, so the parts are of about the same size. A
+    /// part runs with `reisko generate` like every job, on any machine, and
+    /// gives a pack. `reisko merge` puts the packs together.
+    ///
+    /// The files are written to the directory of --out-dir. Their names are
+    /// that of the job file with the number of the part, such as
+    /// button.part-1-of-4.json.
+    #[command(verbatim_doc_comment)]
+    Split(SplitArgs),
+    /// Put the packs of the parts of a job together to one pack
+    ///
+    /// The job file is the one that was split. Every pack must be the pack
+    /// of a part of this job. No flop may be in two packs, and every flop
+    /// of the job must be in one. The packs must come from the same version
+    /// of the solver.
+    ///
+    /// The pack is the same, byte for byte, as the pack of one run of the
+    /// job with the same date. The parts must state one date, or --date
+    /// gives the date of the pack. If every part has its report, the
+    /// reports are put together too.
+    #[command(verbatim_doc_comment)]
+    Merge(MergeArgs),
     /// Check a pack and solve a sample of its flops again
     ///
     /// The checks: the structure of the file with the checksum of every
@@ -204,6 +229,63 @@ pub(crate) struct ViewArgs {
     /// Write the result as indented JSON
     #[arg(long)]
     pub(crate) pretty: bool,
+}
+
+/// The arguments of `split`.
+#[derive(Debug, Args)]
+pub(crate) struct SplitArgs {
+    /// Job file
+    #[arg(value_name = "JOB")]
+    pub(crate) job: PathBuf,
+
+    /// Number of parts, at most the number of flops of the job
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1755),
+    )]
+    pub(crate) parts: u32,
+
+    /// Directory for the job files of the parts
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out_dir: PathBuf,
+
+    /// Replace job files of parts that exist
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
+}
+
+/// The arguments of `merge`.
+#[derive(Debug, Args)]
+pub(crate) struct MergeArgs {
+    /// Job file of the whole job
+    #[arg(value_name = "JOB")]
+    pub(crate) job: PathBuf,
+
+    /// Packs of the parts of the job
+    #[arg(value_name = "PACK", required = true)]
+    pub(crate) parts: Vec<PathBuf>,
+
+    /// Path of the pack to write
+    #[arg(long, value_name = "PACK")]
+    pub(crate) out: PathBuf,
+
+    /// Date of the generation as YYYY-MM-DD [default: the date of the parts]
+    #[arg(long, value_name = "DATE", value_parser = date::parse)]
+    pub(crate) date: Option<String>,
+
+    /// Replace the pack if it exists
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
 }
 
 /// The arguments of `verify`.

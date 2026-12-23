@@ -17,8 +17,9 @@ Crates so far:
   for two-player zero-sum games.
 - `reisko-cli`: the command `reisko`, which solves a single push/fold or
   postflop spot, estimates the memory, the storage and the time of a
-  library job, generates the pack of a job, and checks, shows and compares
-  packs, and the job files that describe such a job.
+  library job, generates the pack of a job in one run or in parts, and
+  checks, shows and compares packs, and the job files that describe such a
+  job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
@@ -135,6 +136,15 @@ gives the same pack, byte for byte:
 ```sh
 target/release/reisko generate jobs/button-vs-big-blind.json --out button.pack
 target/release/reisko resume button.pack.work
+```
+
+A large job can be divided across machines: `split` writes the job files of
+its parts, each part is generated like every job, and `merge` puts their
+packs together to the pack of one run, byte for byte:
+
+```sh
+target/release/reisko split jobs/button-vs-big-blind.json --parts 4 --out-dir parts
+target/release/reisko merge jobs/button-vs-big-blind.json parts/*.pack --out button.pack
 ```
 
 Four commands check and show packs. `verify` checks the structure, the
