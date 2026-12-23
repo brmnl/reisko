@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::reaches;
+use common::{Explicit, deals_of, reaches, transfer};
 use reisko_cards::Card;
-use reisko_cfr::Discount;
+use reisko_cfr::{Discount, GameTree, Limits, Player};
 use reisko_eval::WeightedHand;
-use reisko_postflop::{SolveOptions, Solver, Subgame};
+use reisko_postflop::{PostflopError, SolveOptions, Solver, Subgame};
 use reisko_ranges::HandRange;
 use reisko_tree::{BetSizes, BetTree, NodeId, NodeKind, Position, Rake, Street, TreeConfig};
 
@@ -232,5 +232,343 @@ fn an_equilibrium_of_the_full_game_is_one_below_a_node() {
             (value - expected).abs() < 0.1,
             "{river}: {value} alone, {expected} in the full game"
         );
+    }
+}
+
+/// Sets up a re-solve of the game below a node for one player. With
+/// `safe`, the other player gets every hand of the original range and may
+/// take the best response value of the stored solution instead of playing.
+/// Without it, the other player gets the range of the stored solution and
+/// no fixed values.
+fn re_solve(
+    solver: &Solver,
+    node: NodeId,
+    dealt: &[Card],
+    resolver: Position,
+    safe: bool,
+) -> Result<Subgame, Box<dyn std::error::Error>> {
+    if !safe {
+        return below(solver, node, dealt);
+    }
+    let subgame = solver.subgame();
+    let other = resolver.opponent();
+    let mut board = subgame.board().to_vec();
+    board.extend_from_slice(dealt);
+    let held = |hand: &[Card; 2]| !hand.iter().any(|card| dealt.contains(card));
+
+    let reach = solver.reach_at(node, dealt, resolver).ok_or("no range")?;
+    let own: Vec<WeightedHand> = subgame
+        .hands(resolver)
+        .iter()
+        .zip(reach)
+        .filter(|&(_, weight)| weight > 0.0)
+        .map(|(&hand, weight)| (hand, weight))
+        .collect();
+    // Every hand the other player can hold, with the original weights.
+    let all: Vec<WeightedHand> = subgame
+        .hands(other)
+        .iter()
+        .zip(subgame.weights(other))
+        .filter(|(hand, _)| held(hand))
+        .map(|(&hand, &weight)| (hand, weight))
+        .collect();
+    // The best response values of the stored solution, relative to the
+    // start of the smaller game.
+    let before = f64::from(subgame.tree().node(node).ok_or("no node")?.invested(other));
+    let values: Vec<WeightedHand> = subgame
+        .hands(other)
+        .iter()
+        .zip(
+            solver
+                .best_response_hand_values_at(node, dealt, other)
+                .ok_or("no values")?,
+        )
+        .map(|(&hand, value)| (hand, value + before))
+        .collect();
+    let config = subgame
+        .tree()
+        .config_at(node)
+        .ok_or("no street starts here")?;
+    let tree = BetTree::build(&config)?;
+    let ranges = if resolver == OOP {
+        (own, all)
+    } else {
+        (all, own)
+    };
+    Ok(Subgame::new(&board, &ranges.0, &ranges.1, tree)?.with_fixed_values(other, &values)?)
+}
+
+/// Pairs every node below a node of the full tree with its node in the tree
+/// that was built at that node.
+fn pair_nodes(
+    full: (&BetTree, NodeId),
+    own: (&BetTree, NodeId),
+    pairs: &mut Vec<(NodeId, NodeId)>,
+) {
+    pairs.push((full.1, own.1));
+    match (full.0.nodes()[full.1].kind(), own.0.nodes()[own.1].kind()) {
+        (
+            NodeKind::Decision { children, .. },
+            NodeKind::Decision {
+                children: own_children,
+                ..
+            },
+        ) => {
+            for (&child, &own_child) in children.iter().zip(own_children) {
+                pair_nodes((full.0, child), (own.0, own_child), pairs);
+            }
+        }
+        (NodeKind::Chance { child }, NodeKind::Chance { child: own_child }) => {
+            pair_nodes((full.0, *child), (own.0, *own_child), pairs);
+        }
+        _ => {}
+    }
+}
+
+/// The full game in the generic engine of `reisko-cfr`, with the stored
+/// strategy.
+struct Reference {
+    tree: GameTree,
+    stored: reisko_cfr::Strategy,
+}
+
+impl Reference {
+    fn new(solver: &Solver) -> Result<Reference, reisko_cfr::CfrError> {
+        let explicit = Explicit::new(solver.subgame());
+        let tree = GameTree::build(&explicit, Limits::new().with_max_nodes(30_000_000))?;
+        let stored = transfer(solver, &tree);
+        Ok(Reference { tree, stored })
+    }
+
+    /// Returns what a player wins with a best response against a strategy
+    /// of the full game.
+    fn best_response(
+        &self,
+        strategy: &reisko_cfr::Strategy,
+        player: Position,
+    ) -> Result<f64, reisko_cfr::CfrError> {
+        let player = if player == OOP {
+            Player::First
+        } else {
+            Player::Second
+        };
+        self.tree.best_response_value(strategy, player)
+    }
+
+    /// Returns the stored strategy with the strategy of one player below a
+    /// node replaced by the strategy of a re-solve.
+    fn with_re_solve(
+        &self,
+        solver: &Solver,
+        at: (NodeId, &[Card]),
+        re_solved: &Solver,
+        resolver: Position,
+    ) -> reisko_cfr::Strategy {
+        let (node, dealt) = at;
+        let full = solver.subgame();
+        let smaller = re_solved.subgame();
+        let mut pairs = Vec::new();
+        pair_nodes((full.tree(), node), (smaller.tree(), 0), &mut pairs);
+        let start = smaller.tree().config().start_street();
+        let mut strategy = self.stored.clone();
+        for (full_node, own_node) in pairs {
+            let own = &smaller.tree().nodes()[own_node];
+            if !matches!(own.kind(), NodeKind::Decision { player, .. } if *player == resolver) {
+                continue;
+            }
+            let depth = own.street().index() - start.index();
+            for later in deals_of(smaller.board(), depth) {
+                let Some(found) = re_solved.strategy_at(own_node, &later) else {
+                    continue;
+                };
+                let mut all_dealt = dealt.to_vec();
+                all_dealt.extend_from_slice(&later);
+                for (index, hand) in smaller.hands(resolver).iter().enumerate() {
+                    let (Some(probabilities), Some(full_index)) = (
+                        found.hand(index),
+                        full.hands(resolver).iter().position(|held| held == hand),
+                    ) else {
+                        continue;
+                    };
+                    // A hand that is never dealt on this board has no
+                    // information set in the generic game.
+                    let key = Explicit::key(resolver, full_index, full_node, &all_dealt);
+                    let _ = strategy.set(&key, &probabilities);
+                }
+            }
+        }
+        strategy
+    }
+}
+
+/// Re-solves the game below every first node of the second street of a
+/// game for both players, on each of the given cards, puts each re-solved
+/// strategy in place of the stored one, and returns for each case how much
+/// more the other player wins with a best response than against the stored
+/// strategy.
+fn gains_from_re_solving(
+    solver: &Solver,
+    safe: bool,
+) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    gains_on(solver, &["9h", "Qc", "As", "3d"], safe)
+}
+
+fn gains_on(
+    solver: &Solver,
+    next_cards: &[&str],
+    safe: bool,
+) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let reference = Reference::new(solver)?;
+    let options = SolveOptions::new()
+        .with_target(0.000_01)
+        .with_max_iterations(4_000);
+    let mut changes = Vec::new();
+    let tree = solver.subgame().tree();
+    let second = tree.config().start_street().index() + 1;
+    for node in street_starts(solver.subgame()) {
+        if tree.nodes()[node].street().index() != second {
+            continue;
+        }
+        for card in next_cards {
+            let dealt = cards(card);
+            for resolver in Position::ALL {
+                let other = resolver.opponent();
+                let Ok(game) = re_solve(solver, node, &dealt, resolver, safe) else {
+                    // A player never takes this line, so there is no range.
+                    continue;
+                };
+                let mut re_solved = Solver::new(game, Discount::dcfr());
+                re_solved.solve(&options);
+                let replaced =
+                    reference.with_re_solve(solver, (node, &dealt), &re_solved, resolver);
+                let before = reference.best_response(&reference.stored, other)?;
+                let after = reference.best_response(&replaced, other)?;
+                changes.push(after - before);
+            }
+        }
+    }
+    Ok(changes)
+}
+
+#[test]
+fn a_safe_re_solve_is_not_more_exploitable_than_the_stored_solution() {
+    // The stored solution is rough on purpose: after 40 iterations it is far
+    // from an equilibrium, and its values are what the guarantee is about.
+    for iterations in [40, 400] {
+        let mut solver = Solver::new(turn_game(Rake::NONE).unwrap(), Discount::dcfr());
+        solver.run(iterations);
+        let changes = gains_from_re_solving(&solver, true).unwrap();
+        assert!(changes.len() >= 16);
+        for change in &changes {
+            // The other player gains nothing against the re-solved
+            // strategy, up to the accuracy of the re-solve.
+            assert!(*change <= 1e-4, "the best response gains {change}");
+        }
+        // The re-solve improves the rough solution in some cases.
+        if iterations == 40 {
+            assert!(changes.iter().any(|change| *change < -1e-3));
+        }
+    }
+}
+
+#[test]
+fn a_re_solve_from_the_ranges_alone_can_be_more_exploitable() {
+    // The same games re-solved without fixed values: the other player keeps
+    // the range of the stored solution and cannot take the stored value
+    // instead. Nothing then holds the re-solved strategy to what the stored
+    // solution gave each hand, and in some cases the best response in the
+    // full game gains from it.
+    let mut solver = Solver::new(turn_game(Rake::NONE).unwrap(), Discount::dcfr());
+    solver.run(40);
+    let unsafe_changes = gains_from_re_solving(&solver, false).unwrap();
+    let worse = unsafe_changes
+        .iter()
+        .filter(|change| **change > 2e-3)
+        .count();
+    assert!(worse >= 1, "{unsafe_changes:?}");
+    // With fixed values no case is worse, as the test above shows.
+    let safe_changes = gains_from_re_solving(&solver, true).unwrap();
+    assert_eq!(safe_changes.len(), unsafe_changes.len());
+    assert!(safe_changes.iter().all(|change| *change <= 1e-4));
+}
+
+#[test]
+fn fixed_values_are_validated() {
+    let game = || turn_game(Rake::NONE).unwrap();
+    let hands = game().hands(OOP).to_vec();
+    let values: Vec<WeightedHand> = hands.iter().map(|&hand| (hand, 10.0)).collect();
+    assert_eq!(game().fixed_player(), None);
+
+    let with = game().with_fixed_values(OOP, &values).unwrap();
+    assert_eq!(with.fixed_player(), Some(OOP));
+    // One more decision with two actions per hand, at 8 bytes each.
+    let extra = u64::try_from(2 * hands.len() * 8).unwrap();
+    assert_eq!(with.memory_bytes(), game().memory_bytes() + extra);
+    // Equal values keep the symmetries of the subgame. Different values for
+    // equivalent hands do not.
+    assert_eq!(with.symmetry_count(), game().symmetry_count());
+    let mut uneven = values.clone();
+    let diamonds = cards("Ad Jd");
+    let suited = hands
+        .iter()
+        .position(|hand| hand.as_slice() == diamonds.as_slice())
+        .unwrap();
+    uneven[suited].1 = 11.0;
+    let with = game().with_fixed_values(OOP, &uneven).unwrap();
+    assert!(with.symmetry_count() < game().symmetry_count());
+
+    // The cards of a hand can come in either order, and other hands are
+    // ignored.
+    let mut swapped: Vec<WeightedHand> = values
+        .iter()
+        .map(|&(hand, value)| ([hand[1], hand[0]], value))
+        .collect();
+    swapped.push(([cards("2c")[0], cards("3c")[0]], f64::NAN));
+    assert!(game().with_fixed_values(OOP, &swapped).is_ok());
+
+    let error = |values: &[WeightedHand]| {
+        game()
+            .with_fixed_values(OOP, values)
+            .map(|_| ())
+            .unwrap_err()
+    };
+    assert_eq!(error(&values[1..]), PostflopError::MissingValue(OOP));
+    let mut invalid = values.clone();
+    invalid[3].1 = f64::INFINITY;
+    assert_eq!(error(&invalid), PostflopError::InvalidValue(OOP));
+    assert!(
+        PostflopError::MissingValue(OOP)
+            .to_string()
+            .contains("no fixed value")
+    );
+    assert!(
+        PostflopError::InvalidValue(OOP)
+            .to_string()
+            .contains("not finite")
+    );
+}
+
+#[test]
+fn a_safe_re_solve_of_the_turn_holds_in_a_flop_game() {
+    // A flop game with a short stack: the only bet is the all-in. The game
+    // below a turn card has the river card still to come.
+    let config = TreeConfig::new(Street::Flop, 100, 60).with_sizes(&BetSizes::none());
+    let hand = |codes: &str, weight: f64| -> WeightedHand {
+        let cards = cards(codes);
+        ([cards[0], cards[1]], weight)
+    };
+    let subgame = Subgame::new(
+        &cards("Ks 7d 4c"),
+        &[hand("Kc Kd", 1.0), hand("6h 5h", 1.0), hand("Ah Qh", 0.5)],
+        &[hand("Ad Kh", 1.0), hand("7h 7c", 0.5), hand("Qh Jh", 1.0)],
+        BetTree::build(&config).unwrap(),
+    )
+    .unwrap();
+    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(3);
+    solver.run(12);
+    let changes = gains_on(&solver, &["2s", "9d"], true).unwrap();
+    assert!(changes.len() >= 4);
+    for change in &changes {
+        assert!(*change <= 1e-4, "the best response gains {change}");
     }
 }

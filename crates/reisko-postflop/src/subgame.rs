@@ -17,6 +17,15 @@ pub(crate) struct Symmetry {
     pub(crate) hands: [Vec<usize>; 2],
 }
 
+/// A fixed value for every hand of one player, who may take it instead of
+/// playing the subgame.
+#[derive(Debug, Clone)]
+pub(crate) struct Fixed {
+    pub(crate) player: Position,
+    /// The value of each hand of the player in chips.
+    pub(crate) values: Vec<f64>,
+}
+
 /// A board that the solver works on: the starting board plus the cards
 /// dealt since. With suit isomorphism a board stands for every board that a
 /// symmetry of the subgame maps to it.
@@ -114,6 +123,8 @@ pub struct Subgame {
     /// The sum over all pairs of hands without a shared card of the product
     /// of their weights.
     pub(crate) normalizer: f64,
+    /// The fixed values of a re-solve, if any.
+    pub(crate) fixed: Option<Fixed>,
     /// Whether equivalent cards are solved once.
     isomorphism: bool,
     /// The symmetries in use. The first one is the identity.
@@ -181,6 +192,7 @@ impl Subgame {
             hands: [first, second],
             tree,
             normalizer,
+            fixed: None,
             isomorphism: true,
             symmetries: Vec::new(),
             contexts: Vec::new(),
@@ -189,6 +201,72 @@ impl Subgame {
         };
         subgame.lay_out();
         Ok(subgame)
+    }
+
+    /// Turns the subgame into a safe re-solve for the other player: the
+    /// given player may end the hand for a fixed value instead of playing.
+    ///
+    /// This is the re-solving of Burch, Johanson and Bowling (2014). The
+    /// subgame is the game below a node of a larger game that was solved
+    /// before. `values` holds, for every hand of the given player, the best
+    /// response value that the hand had at that node under the stored
+    /// solution, in chips and relative to the start of this subgame. See
+    /// `Solver::best_response_hand_values_at` and `BetTree::config_at` of
+    /// the `reisko-tree` crate.
+    ///
+    /// Before the subgame starts, the given player chooses for each hand
+    /// between the fixed value and playing. The solver solves this larger
+    /// game. The strategy it finds for the other player is the result: played
+    /// after the stored strategy above the node, it cannot be exploited more
+    /// than the stored solution, up to the accuracy of the solve. The
+    /// strategy of the player with the fixed values is not a result. For that
+    /// one, re-solve again with the roles exchanged.
+    ///
+    /// The range of the other player is the weights with which that player
+    /// comes to the node. The range of the given player holds every hand the
+    /// player can have there, with the weights of the original range, also
+    /// the hands that the stored strategy never brings to the node.
+    ///
+    /// Values for hands that are not in the range are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PostflopError::MissingValue`] if a hand of the range has no
+    /// value, and [`PostflopError::InvalidValue`] if a value is not finite.
+    pub fn with_fixed_values(
+        mut self,
+        player: Position,
+        values: &[WeightedHand],
+    ) -> Result<Subgame, PostflopError> {
+        let hands = &self.hands[player.index()];
+        let mut fixed = Vec::with_capacity(hands.len());
+        for hand in &hands.cards {
+            let found = values.iter().find(|(cards, _)| {
+                (cards[0] == hand[0] && cards[1] == hand[1])
+                    || (cards[0] == hand[1] && cards[1] == hand[0])
+            });
+            let Some(&(_, value)) = found else {
+                return Err(PostflopError::MissingValue(player));
+            };
+            if !value.is_finite() {
+                return Err(PostflopError::InvalidValue(player));
+            }
+            fixed.push(value);
+        }
+        self.fixed = Some(Fixed {
+            player,
+            values: fixed,
+        });
+        // A symmetry must keep the fixed values too.
+        self.lay_out();
+        Ok(self)
+    }
+
+    /// Returns the player who may take a fixed value instead of playing, or
+    /// `None` if the subgame is not a re-solve.
+    #[must_use]
+    pub fn fixed_player(&self) -> Option<Position> {
+        self.fixed.as_ref().map(|fixed| fixed.player)
     }
 
     /// Switches suit isomorphism on or off. It is on by default.
@@ -252,6 +330,17 @@ impl Subgame {
                 ) else {
                     continue;
                 };
+                // Fixed values must be the same for equivalent hands.
+                let keeps_values = self.fixed.as_ref().is_none_or(|fixed| {
+                    let renamed = [&first, &second][fixed.player.index()];
+                    renamed
+                        .iter()
+                        .zip(&fixed.values)
+                        .all(|(&image, value)| fixed.values[image].to_bits() == value.to_bits())
+                });
+                if !keeps_values {
+                    continue;
+                }
                 symmetries.push(Symmetry {
                     permutation,
                     hands: [first, second],
@@ -349,6 +438,8 @@ impl Subgame {
                 _ => 0,
             })
             .fold(0, usize::saturating_add)
+            // The choice between the fixed value and playing, per hand.
+            .saturating_add(self.fixed.as_ref().map_or(0, |fixed| 2 * fixed.values.len()))
     }
 
     /// Returns the memory in bytes that a solver allocates for this subgame:

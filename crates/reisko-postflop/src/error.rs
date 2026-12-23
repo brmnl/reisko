@@ -41,4 +41,10 @@ pub enum PostflopError {
     /// because every pair shares a card.
     #[error("the two ranges have no pair of hands without a shared card")]
     NoCompatibleHands,
+    /// A hand of the range of a player has no fixed value.
+    #[error("a hand of the {0} range has no fixed value")]
+    MissingValue(Position),
+    /// A fixed value is not a finite number.
+    #[error("a fixed value of the {0} range is not finite")]
+    InvalidValue(Position),
 }
