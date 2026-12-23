@@ -227,10 +227,10 @@ fn the_sampler_is_reproducible_and_follows_the_filter() -> TestResult {
         .with_lines(&[vec![Check], vec![Bet(33)]])
         .with_paired(true)
         .with_high_card(Rank::Six, Rank::Nine)
-        .with_gap(0.0, 0.05);
+        .with_gap(0.0, 0.3);
     assert_eq!(filter.position(), Some(Position::InPosition));
     assert_eq!(filter.lines().map(<[Vec<Action>]>::len), Some(2));
-    assert_eq!(filter.gap(), Some((0.0, 0.05)));
+    assert_eq!(filter.gap(), Some((0.0, 0.3)));
     let spots = library.sample(&filter, 60, 1)?;
     assert_ne!(spots, Vec::new());
     for sampled in &spots {
@@ -238,7 +238,7 @@ fn the_sampler_is_reproducible_and_follows_the_filter() -> TestResult {
         assert!(line == [Check] || line == [Bet(33)], "{line:?}");
         assert!(sampled.flop_type().is_paired());
         assert_eq!(sampled.flop_type().high_card(), Rank::Eight);
-        assert!(sampled.gap().is_some_and(|gap| (0.0..=0.05).contains(&gap)));
+        assert!(sampled.gap().is_some_and(|gap| (0.0..=0.3).contains(&gap)));
     }
 
     // Filters that accept nothing give no spots.
