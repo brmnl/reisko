@@ -52,8 +52,10 @@
 
 mod category;
 mod evaluate;
+mod flop_type;
 mod library;
 mod range_view;
+mod report;
 mod translate;
 
 pub use category::{Group, HandCategory, Made, PairKind, StraightDraw};
@@ -61,5 +63,7 @@ pub use evaluate::{
     ActionResult, Evaluated, Evaluation, Loss, NotCovered, OffTree, Reference, ReferenceKind,
     Selected, Spot, Translation,
 };
+pub use flop_type::{FlopType, SuitPattern};
 pub use library::{DecisionPoint, Library, StudyError};
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
+pub use report::{FlopLine, Report, Reported, Totals};
