@@ -8,8 +8,12 @@ every other solution is from equilibrium.
 
 ## Status
 
-Pre-release. Nothing is published on crates.io and the API is unstable. The
-first crate, `reisko-cards`, provides the card, rank and suit types.
+Pre-release. Nothing is published on crates.io and the API is unstable.
+
+Crates so far:
+
+- `reisko-cards`: cards, decks, shuffles and suit isomorphism.
+- `reisko-eval`: the hand evaluator for 5, 6 and 7 cards.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).
