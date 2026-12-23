@@ -1,31 +1,49 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use reisko_cards::Card;
+use reisko_cards::{Card, SuitPermutation};
 use reisko_eval::WeightedHand;
 use reisko_tree::{BetTree, NodeKind, Position, Street};
 
 use crate::PostflopError;
 use crate::hands::{Hands, Ranking, Removal};
 
-/// A board that the subgame can reach: the starting board plus the cards
-/// dealt since.
+/// A renaming of suits that leaves the subgame unchanged: it maps the
+/// starting board to itself and each range to itself, with the same weights.
+#[derive(Debug, Clone)]
+pub(crate) struct Symmetry {
+    pub(crate) permutation: SuitPermutation,
+    /// For each player and hand, the index of the renamed hand.
+    pub(crate) hands: [Vec<usize>; 2],
+}
+
+/// A board that the solver works on: the starting board plus the cards
+/// dealt since. With suit isomorphism a board stands for every board that a
+/// symmetry of the subgame maps to it.
 #[derive(Debug, Clone)]
 pub(crate) struct Context {
     /// The bits of the cards dealt after the start of the subgame.
     pub(crate) dealt: u64,
     /// The number of board cards.
     pub(crate) board_len: usize,
-    /// The index of the first card dealt after the start among the possible
-    /// first cards, or `None` for the starting board. All boards with the
-    /// same first card form one branch.
+    /// The index of the first card dealt after the start among the first
+    /// cards that are solved, or `None` for the starting board. All boards
+    /// with the same first card form one branch.
     pub(crate) branch: Option<usize>,
-    /// The index of the second dealt card among the possible second cards,
-    /// or 0 if fewer than two cards are dealt.
+    /// The index of the second dealt card among the second cards that are
+    /// solved in the branch, or 0 if fewer than two cards are dealt.
     pub(crate) within: usize,
-    /// The contexts after the next card, one per card that is not on the
-    /// board.
+    /// The contexts after the next card, one per group of equivalent cards.
+    /// The context is the one of the card with the lowest identifier.
     pub(crate) children: Vec<usize>,
+    /// For each child, the cards it stands for: the bit of each card and
+    /// the index of a symmetry that maps the card to the card of the child.
+    /// The card of the child comes first, with the identity.
+    pub(crate) members: Vec<Vec<(u64, usize)>>,
+    /// For each player and hand, the lowest index among the hands that a
+    /// symmetry of this board maps the hand to. These hands are in the same
+    /// situation on this board. `None` if only the identity keeps the board.
+    pub(crate) lowest: Option<Arc<[Vec<usize>; 2]>>,
     /// The strength of both players' hands, for a board of five cards. Two
     /// boards with the same cards in a different order share one ranking.
     pub(crate) rankings: Option<Arc<[Ranking; 2]>>,
@@ -44,6 +62,26 @@ pub(crate) struct Context {
 /// the river needs five board cards, a tree that starts on the turn needs
 /// four, and a tree that starts on the flop needs three. Every later board
 /// card that is not on the board is dealt as a chance event.
+///
+/// # Suit isomorphism
+///
+/// A renaming of suits is a symmetry of the subgame if it maps the starting
+/// board to itself and the range of each player to itself, with the same
+/// weights. On a flop of three spades with ranges that treat all suits
+/// alike, any renaming of the other three suits is one. Two next cards that
+/// a symmetry maps to each other lead to the same play with the suits
+/// renamed. The subgame keeps one of them, and the solver solves it once
+/// and counts it for the whole group. This saves time and memory and is on
+/// by default. [`Subgame::with_isomorphism`] switches it off.
+///
+/// The solver reads strategies for every card from the card that was
+/// solved. Hands that a symmetry maps to each other get exactly the same
+/// strategy.
+///
+/// Both ways of solving run the same algorithm on the same game. Their
+/// results can still differ slightly after the same number of iterations,
+/// because rounding can break a tie between two actions differently. Both
+/// converge to an equilibrium, and each reports its own exploitability.
 ///
 /// # Examples
 ///
@@ -75,11 +113,16 @@ pub struct Subgame {
     /// The sum over all pairs of hands without a shared card of the product
     /// of their weights.
     pub(crate) normalizer: f64,
-    /// The boards the subgame can reach. The first one is the starting
-    /// board.
+    /// Whether equivalent cards are solved once.
+    isomorphism: bool,
+    /// The symmetries in use. The first one is the identity.
+    pub(crate) symmetries: Vec<Symmetry>,
+    /// The boards the solver works on. The first one is the starting board.
     pub(crate) contexts: Vec<Context>,
     /// The number of contexts for each number of dealt cards.
     pub(crate) slots: Vec<usize>,
+    /// For each branch, the number of contexts with two dealt cards.
+    pub(crate) rivers: Vec<usize>,
 }
 
 impl Subgame {
@@ -132,25 +175,110 @@ impl Subgame {
             return Err(PostflopError::NoCompatibleHands);
         }
 
-        let hands = [first, second];
-        let mut builder = ContextBuilder {
-            hands: &hands,
+        let mut subgame = Subgame {
+            board: board.to_vec(),
+            hands: [first, second],
+            tree,
+            normalizer,
+            isomorphism: true,
+            symmetries: Vec::new(),
             contexts: Vec::new(),
             slots: Vec::new(),
+            rivers: Vec::new(),
+        };
+        subgame.lay_out();
+        Ok(subgame)
+    }
+
+    /// Switches suit isomorphism on or off. It is on by default.
+    ///
+    /// Without isomorphism every next card is solved on its own, and the
+    /// solve needs more time and memory. See the section on suit isomorphism
+    /// of [`Subgame`].
+    #[must_use]
+    pub fn with_isomorphism(mut self, isomorphism: bool) -> Subgame {
+        if self.isomorphism != isomorphism {
+            self.isomorphism = isomorphism;
+            self.lay_out();
+        }
+        self
+    }
+
+    /// Returns `true` if equivalent cards are solved once.
+    #[must_use]
+    pub const fn isomorphism(&self) -> bool {
+        self.isomorphism
+    }
+
+    /// Returns the number of renamings of suits that leave the subgame
+    /// unchanged and that the solver makes use of. The identity counts, so
+    /// the result is at least 1. It is 1 without isomorphism.
+    #[must_use]
+    pub fn symmetry_count(&self) -> usize {
+        self.symmetries.len()
+    }
+
+    /// Returns the number of boards that are solved with the given number
+    /// of cards dealt after the start: 1 for no card, and one board per
+    /// group of equivalent cards after that.
+    #[must_use]
+    pub fn board_count(&self, dealt: usize) -> usize {
+        self.slots.get(dealt).copied().unwrap_or(0)
+    }
+
+    /// Finds the symmetries and builds the contexts.
+    fn lay_out(&mut self) {
+        let mut symmetries = vec![Symmetry {
+            permutation: SuitPermutation::IDENTITY,
+            hands: [
+                (0..self.hands[0].len()).collect(),
+                (0..self.hands[1].len()).collect(),
+            ],
+        }];
+        // A subgame that starts on the river deals no card.
+        if self.isomorphism && self.board.len() < 5 {
+            for permutation in SuitPermutation::ALL {
+                let keeps_board = self
+                    .board
+                    .iter()
+                    .all(|card| self.board.contains(&permutation.apply(*card)));
+                if permutation == SuitPermutation::IDENTITY || !keeps_board {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (
+                    self.hands[0].renamed(permutation),
+                    self.hands[1].renamed(permutation),
+                ) else {
+                    continue;
+                };
+                symmetries.push(Symmetry {
+                    permutation,
+                    hands: [first, second],
+                });
+            }
+        }
+        let group: Vec<usize> = (0..symmetries.len()).collect();
+        let mut builder = ContextBuilder {
+            hands: &self.hands,
+            symmetries: &symmetries,
+            contexts: Vec::new(),
+            slots: Vec::new(),
+            lowest: BTreeMap::new(),
             rankings: BTreeMap::new(),
         };
-        builder.add(board, 0, 0, None, 0);
+        builder.add(&self.board, 0, &group, None, 0);
         let ContextBuilder {
             contexts, slots, ..
         } = builder;
-        Ok(Subgame {
-            board: board.to_vec(),
-            hands,
-            tree,
-            normalizer,
-            contexts,
-            slots,
-        })
+        self.rivers = contexts.first().map_or_else(Vec::new, |root| {
+            root.children
+                .iter()
+                .map(|&child| contexts[child].children.len())
+                .collect()
+        });
+        self.symmetries = symmetries;
+        self.contexts = contexts;
+        self.slots = slots;
     }
 
     /// Returns the board cards at the start of the subgame.
@@ -186,9 +314,9 @@ impl Subgame {
         f64::from(self.tree.config().starting_pot())
     }
 
-    /// Returns the number of boards on which a node of the tree can be
-    /// reached: 1 on the starting street, and the number of possible cards
-    /// for each street after it.
+    /// Returns the number of boards on which a node of the tree is solved:
+    /// 1 on the starting street, and the number of contexts for each street
+    /// after it.
     pub(crate) fn slots_of(&self, street: Street) -> usize {
         let depth = street
             .index()
@@ -196,22 +324,12 @@ impl Subgame {
         self.slots.get(depth).copied().unwrap_or(0)
     }
 
-    /// Returns the number of boards inside one branch on which a node of the
-    /// given street can be reached. It is 0 for the starting street, which
-    /// belongs to no branch.
-    pub(crate) fn boards_per_branch(&self, street: Street) -> usize {
-        match self.slots.get(1) {
-            Some(&branches) if branches > 0 && street != self.tree.config().start_street() => {
-                self.slots_of(street) / branches
-            }
-            _ => 0,
-        }
-    }
-
-    /// Returns the number of branches: the number of possible first cards
-    /// after the start, or 0 for a river subgame.
-    pub(crate) fn branches(&self) -> usize {
-        self.slots.get(1).copied().unwrap_or(0)
+    /// Returns the number of cards dealt after the start when a node of the
+    /// given street is reached.
+    pub(crate) fn depth_of(&self, street: Street) -> usize {
+        street
+            .index()
+            .saturating_sub(self.tree.config().start_street().index())
     }
 
     /// Returns the number of stored values of a solve: one per action, hand
@@ -234,7 +352,8 @@ impl Subgame {
 
     /// Returns the memory in bytes that a solver allocates for this subgame:
     /// a regret and a strategy sum of 4 bytes each for every action, hand and
-    /// board of every decision node.
+    /// board of every decision node. With suit isomorphism only the boards
+    /// that are solved count.
     ///
     /// The working memory of a visit comes on top. It is small in
     /// comparison.
@@ -249,9 +368,12 @@ impl Subgame {
 /// Builds the contexts of a subgame.
 struct ContextBuilder<'a> {
     hands: &'a [Hands; 2],
+    symmetries: &'a [Symmetry],
     contexts: Vec<Context>,
     /// The number of contexts for each number of dealt cards.
     slots: Vec<usize>,
+    /// The lowest equivalent hands by the list of symmetries of a board.
+    lowest: BTreeMap<Vec<usize>, Arc<[Vec<usize>; 2]>>,
     /// The rankings by the set of dealt cards.
     rankings: BTreeMap<u64, Arc<[Ranking; 2]>>,
 }
@@ -259,14 +381,18 @@ struct ContextBuilder<'a> {
 impl ContextBuilder<'_> {
     /// Adds the context of a board and of every board that follows it.
     /// Returns the index of the context.
+    ///
+    /// `group` lists the symmetries that keep this board, the identity
+    /// first. `branch` and `within` are those of the new context.
     fn add(
         &mut self,
         board: &[Card],
         dealt: u64,
-        depth: usize,
+        group: &[usize],
         branch: Option<usize>,
         within: usize,
     ) -> usize {
+        let depth = dealt.count_ones() as usize;
         if self.slots.len() <= depth {
             self.slots.push(0);
         }
@@ -280,6 +406,21 @@ impl ContextBuilder<'_> {
                 ])
             }))
         });
+        let lowest = (group.len() > 1).then(|| {
+            let (hands, symmetries) = (self.hands, self.symmetries);
+            Arc::clone(self.lowest.entry(group.to_vec()).or_insert_with(|| {
+                Arc::new([0, 1].map(|player| {
+                    (0..hands[player].len())
+                        .map(|hand| {
+                            group
+                                .iter()
+                                .map(|&symmetry| symmetries[symmetry].hands[player][hand])
+                                .fold(hand, usize::min)
+                        })
+                        .collect()
+                }))
+            }))
+        });
         let index = self.contexts.len();
         self.contexts.push(Context {
             dealt,
@@ -287,14 +428,34 @@ impl ContextBuilder<'_> {
             branch,
             within,
             children: Vec::new(),
+            members: Vec::new(),
+            lowest,
             rankings,
         });
         if board.len() < 5 {
             let mut next = board.to_vec();
+            // The cards that already belong to a group.
+            let mut grouped = 0u64;
             let mut position = 0;
             for card in Card::all() {
-                if board.contains(&card) {
+                if board.contains(&card) || grouped & card.mask() != 0 {
                     continue;
+                }
+                // The card has the lowest identifier of a new group. The
+                // group holds every card that a symmetry maps to it. The
+                // symmetries that keep the card keep the next board.
+                let mut members = Vec::new();
+                let mut keeping = Vec::new();
+                for &symmetry in group {
+                    let permutation = self.symmetries[symmetry].permutation;
+                    let member = permutation.inverse().apply(card);
+                    if member == card {
+                        keeping.push(symmetry);
+                    }
+                    if grouped & member.mask() == 0 {
+                        grouped |= member.mask();
+                        members.push((member.mask(), symmetry));
+                    }
                 }
                 next.push(card);
                 // The first dealt card opens a branch. The second one is
@@ -306,11 +467,12 @@ impl ContextBuilder<'_> {
                 let child = self.add(
                     &next,
                     dealt | card.mask(),
-                    depth + 1,
+                    &keeping,
                     child_branch,
                     child_within,
                 );
                 self.contexts[index].children.push(child);
+                self.contexts[index].members.push(members);
                 next.pop();
                 position += 1;
             }

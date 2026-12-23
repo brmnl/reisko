@@ -132,5 +132,51 @@ fn bench_flop(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_river, bench_turn, bench_flop);
+/// A flop of three spades with ranges that treat all suits alike, a pot of
+/// 1,000 chips, 5,000 chips behind, one bet size and no raises.
+fn monotone_flop() -> Option<Subgame> {
+    let board = Card::parse_list("Ks 7s 4s").ok()?;
+    let config = TreeConfig::new(Street::Flop, 1_000, 5_000)
+        .with_sizes(&BetSizes::new(&[0.75], &[]))
+        .with_all_in(false)
+        .with_max_raises(0);
+    let tree = BetTree::build(&config).ok()?;
+    Subgame::new(
+        &board,
+        &range("TT+, AQs+, AKo, KQs, 76s"),
+        &range("JJ-66, AJs+, KQ, QJs, JTs, 65s"),
+        tree,
+    )
+    .ok()
+}
+
+/// One iteration on a monotone flop with and without suit isomorphism.
+fn bench_isomorphism(c: &mut Criterion) {
+    let Some(subgame) = monotone_flop() else {
+        return;
+    };
+    let mut group = c.benchmark_group("flop/monotone_one_size");
+    group.sample_size(10);
+
+    for (name, isomorphism) in [("with_isomorphism", true), ("without_isomorphism", false)] {
+        let subgame = subgame.clone().with_isomorphism(isomorphism);
+        let mut solver = Solver::new(subgame, Discount::dcfr());
+        group.bench_function(format!("1_iteration/{name}"), |b| {
+            b.iter(|| {
+                solver.run(1);
+                black_box(solver.iterations())
+            });
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_river,
+    bench_turn,
+    bench_flop,
+    bench_isomorphism
+);
 criterion_main!(benches);

@@ -13,9 +13,9 @@ enum Step {
     Decision {
         player: Position,
         children: Vec<NodeId>,
-        /// The offset of the node in the store of the starting street, or in
-        /// the store of each branch for a later street.
-        offset: usize,
+        /// Where the node is in the store of the starting street, or in the
+        /// store of each branch for a later street.
+        offset: Offset,
     },
     /// A fold with the payoff of each player.
     Fold([f64; 2]),
@@ -23,6 +23,16 @@ enum Step {
     Showdown([[f64; 3]; 2]),
     /// The next board card is dealt.
     Chance { child: NodeId },
+}
+
+/// The place of a decision node in a store. A branch stores the nodes one
+/// card deep once and the nodes two cards deep once per second card, and the
+/// branches differ in their number of second cards. So the place is
+/// `fixed + scaled * second cards of the branch`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Offset {
+    fixed: usize,
+    scaled: usize,
 }
 
 /// The strategy of one decision node: a probability for every action and
@@ -171,7 +181,8 @@ impl Solver {
         let start = tree.config().start_street();
         let mut steps = Vec::with_capacity(tree.len());
         let mut root_len = 0;
-        let mut branch_len = 0;
+        // The length of a branch store, as an offset behind the last node.
+        let mut branch_len = Offset::default();
         for (id, node) in tree.nodes().iter().enumerate() {
             steps.push(match node.kind() {
                 NodeKind::Decision {
@@ -180,11 +191,18 @@ impl Solver {
                     let size = children.len() * subgame.hands[player.index()].len();
                     let offset = if node.street() == start {
                         root_len += size;
-                        root_len - size
+                        Offset {
+                            fixed: root_len - size,
+                            scaled: 0,
+                        }
                     } else {
-                        let boards = subgame.boards_per_branch(node.street());
-                        branch_len += size * boards;
-                        branch_len - size * boards
+                        let offset = branch_len;
+                        if subgame.depth_of(node.street()) == 1 {
+                            branch_len.fixed += size;
+                        } else {
+                            branch_len.scaled += size;
+                        }
+                        offset
                     };
                     Step::Decision {
                         player: *player,
@@ -206,8 +224,10 @@ impl Solver {
                 NodeKind::Chance { child } => Step::Chance { child: *child },
             });
         }
-        let branches = (0..subgame.branches())
-            .map(|_| Store::zeroed(branch_len))
+        let branches = subgame
+            .rivers
+            .iter()
+            .map(|rivers| Store::zeroed(branch_len.fixed + branch_len.scaled * rivers))
             .collect();
         Solver {
             subgame,
@@ -355,13 +375,32 @@ impl Solver {
         if tree_node.street().index() - start.index() != dealt.len() {
             return None;
         }
+        // With suit isomorphism the board that was solved can differ from
+        // the board that was dealt by a renaming of suits. The renamings are
+        // collected on the way and applied to the next cards and the hands.
+        let symmetries = &self.subgame.symmetries;
         let mut context = 0;
+        let mut renamings: Vec<usize> = Vec::new();
         for card in dealt {
-            let wanted = self.subgame.contexts[context].dealt | card.mask();
-            context = *self.subgame.contexts[context]
-                .children
-                .iter()
-                .find(|&&child| self.subgame.contexts[child].dealt == wanted)?;
+            let card = renamings.iter().fold(*card, |card, &symmetry| {
+                symmetries[symmetry].permutation.apply(card)
+            });
+            let current = &self.subgame.contexts[context];
+            let (child, symmetry) =
+                current
+                    .children
+                    .iter()
+                    .zip(&current.members)
+                    .find_map(|(&child, members)| {
+                        members
+                            .iter()
+                            .find(|(mask, _)| *mask == card.mask())
+                            .map(|&(_, symmetry)| (child, symmetry))
+                    })?;
+            context = child;
+            if symmetry != 0 {
+                renamings.push(symmetry);
+            }
         }
         let hands = self.subgame.hands[player.index()].len();
         let store = match self.subgame.contexts[context].branch {
@@ -369,11 +408,26 @@ impl Solver {
             None => &self.root,
         };
         let range = self.plan().range(*offset, context, children.len(), hands);
+        let solved = normalized(&store.sums[range], children.len(), hands);
+        let probabilities = if renamings.is_empty() {
+            solved
+        } else {
+            let mut probabilities = Vec::with_capacity(solved.len());
+            for action in 0..children.len() {
+                for hand in 0..hands {
+                    let image = renamings.iter().fold(hand, |hand, &symmetry| {
+                        symmetries[symmetry].hands[player.index()][hand]
+                    });
+                    probabilities.push(solved[action * hands + image]);
+                }
+            }
+            probabilities
+        };
         Some(NodeStrategy {
             player: *player,
             actions: actions.clone(),
             hands,
-            probabilities: normalized(&store.sums[range], children.len(), hands),
+            probabilities,
         })
     }
 
@@ -494,12 +548,18 @@ impl Plan<'_> {
     /// store.
     fn range(
         &self,
-        offset: usize,
+        offset: Offset,
         context: usize,
         actions: usize,
         hands: usize,
     ) -> std::ops::Range<usize> {
-        let start = offset + self.subgame.contexts[context].within * actions * hands;
+        let context = &self.subgame.contexts[context];
+        let rivers = context
+            .branch
+            .and_then(|branch| self.subgame.rivers.get(branch))
+            .copied()
+            .unwrap_or(0);
+        let start = offset.fixed + offset.scaled * rivers + context.within * actions * hands;
         start..start + actions * hands
     }
 
@@ -560,14 +620,41 @@ impl Plan<'_> {
     }
 
     /// Adds the values below every next card and scales them by the
-    /// probability of a card.
-    fn merge(&self, context: usize, own: &Hands, below: &[Vec<f64>]) -> Vec<f64> {
+    /// probability of a card. `below` holds the values of a player for every
+    /// next card that is solved.
+    ///
+    /// A card that is not solved has the values of the card that stands for
+    /// it, with the hands renamed by the symmetry between the two. This
+    /// holds because the reach of both players is symmetric too: the
+    /// strategies start symmetric and every update keeps them so. See
+    /// [`Plan::even_out`].
+    fn merge(&self, context: usize, player: Position, mut below: Vec<Vec<f64>>) -> Vec<f64> {
+        let own = &self.subgame.hands[player.index()];
+        let current = &self.subgame.contexts[context];
         let mut values = vec![0.0; own.len()];
-        for (&next, below) in self.subgame.contexts[context].children.iter().zip(below) {
+        for ((&next, below), members) in current
+            .children
+            .iter()
+            .zip(&mut below)
+            .zip(&current.members)
+        {
+            // A hand that holds the card is not dealt on this board.
             let card = self.dealt_card(context, next);
-            for ((value, below), &mask) in values.iter_mut().zip(below).zip(&own.masks) {
-                if mask & card == 0 {
-                    *value += below;
+            for (below, &mask) in below.iter_mut().zip(&own.masks) {
+                if mask & card != 0 {
+                    *below = 0.0;
+                }
+            }
+            for &(_, symmetry) in members {
+                if symmetry == 0 {
+                    for (value, below) in values.iter_mut().zip(below.iter()) {
+                        *value += below;
+                    }
+                } else {
+                    let renamed = &self.subgame.symmetries[symmetry].hands[player.index()];
+                    for (value, &image) in values.iter_mut().zip(renamed) {
+                        *value += below[image];
+                    }
                 }
             }
         }
@@ -608,7 +695,7 @@ impl Plan<'_> {
                 self.showdown(next, player, payoffs, &without(reach_other, other, card))
             })
             .collect();
-        self.merge(context, own, &below)
+        self.merge(context, player, below)
     }
 
     /// Returns the value of a terminal node for every hand of a player, or
@@ -641,6 +728,56 @@ impl Plan<'_> {
         }
     }
 
+    /// Gives every hand the value of the lowest hand among the hands that
+    /// a symmetry of the board maps it to.
+    ///
+    /// These hands are in the same situation, so their values are equal up
+    /// to rounding. Making them equal bit for bit keeps regrets, strategies
+    /// and reach exactly symmetric. Without this, rounding could break a tie
+    /// between two actions differently for two such hands, and the values
+    /// that a card takes over from an equivalent card would no longer fit.
+    fn even_out(&self, context: usize, player: Position, values: &mut [f64]) {
+        if let Some(lowest) = &self.subgame.contexts[context].lowest {
+            for (hand, &low) in lowest[player.index()].iter().enumerate() {
+                if low != hand {
+                    values[hand] = values[low];
+                }
+            }
+        }
+    }
+
+    /// One CFR update of a player below a node on a board. See
+    /// [`Plan::update_node`].
+    fn update(
+        &self,
+        store: &mut Store,
+        branches: Option<&mut [Store]>,
+        at: (NodeId, usize),
+        player: Position,
+        reach_own: &[f64],
+        reach_other: &[f64],
+    ) -> Vec<f64> {
+        let mut values = self.update_node(store, branches, at, player, reach_own, reach_other);
+        self.even_out(at.1, player, &mut values);
+        values
+    }
+
+    /// Returns the value of every hand of a player below a node on a board.
+    /// See [`Plan::walk_node`].
+    fn walk(
+        &self,
+        store: &Store,
+        branches: Option<&[Store]>,
+        at: (NodeId, usize),
+        player: Position,
+        reach_other: &[f64],
+        best_response: bool,
+    ) -> Vec<f64> {
+        let mut values = self.walk_node(store, branches, at, player, reach_other, best_response);
+        self.even_out(at.1, player, &mut values);
+        values
+    }
+
     /// One CFR update of a player below a node on a board.
     ///
     /// `at` is the node and the board context. `store` holds the values of
@@ -651,7 +788,7 @@ impl Plan<'_> {
     /// the probability that the player's own actions lead to the node. Hands
     /// that contain a dealt card have a reach of 0. Returns the
     /// counterfactual value of every hand of the player.
-    fn update(
+    fn update_node(
         &self,
         store: &mut Store,
         mut branches: Option<&mut [Store]>,
@@ -692,7 +829,7 @@ impl Plan<'_> {
                     // A later card: all cards share the store of the branch.
                     None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
                 };
-                return self.merge(context, own_hands, &below);
+                return self.merge(context, player, below);
             }
             Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
         };
@@ -765,8 +902,8 @@ impl Plan<'_> {
     /// node on a board when the other player follows the average strategy.
     /// The player follows the average strategy too, or a best response.
     ///
-    /// `at`, `store` and `branches` are as in [`Plan::update`].
-    fn walk(
+    /// `at`, `store` and `branches` are as in [`Plan::update_node`].
+    fn walk_node(
         &self,
         store: &Store,
         branches: Option<&[Store]>,
@@ -808,7 +945,7 @@ impl Plan<'_> {
                     }
                     None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
                 };
-                return self.merge(context, own, &below);
+                return self.merge(context, player, below);
             }
             Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
         };
@@ -933,4 +1070,51 @@ fn proportional(
         }
     }
     strategy
+}
+
+#[cfg(test)]
+mod tests {
+    use reisko_tree::{BetTree, Street, TreeConfig};
+
+    use super::*;
+
+    #[test]
+    fn evening_out_gives_equivalent_hands_the_same_value() {
+        let hand = |codes: &str| {
+            let cards = Card::parse_list(codes).unwrap();
+            ([cards[0], cards[1]], 1.0)
+        };
+        // Three spades on the board, so diamonds, clubs and hearts are
+        // alike. The hands in canonical order: the ace and queen of spades,
+        // then queen-jack of hearts, of diamonds and of clubs.
+        let subgame = Subgame::new(
+            &Card::parse_list("Ks 7s 4s").unwrap(),
+            &[hand("As Qs"), hand("Qd Jd"), hand("Qc Jc"), hand("Qh Jh")],
+            &[hand("Td Tc"), hand("Td Th"), hand("Tc Th")],
+            BetTree::build(&TreeConfig::new(Street::Flop, 100, 200)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(subgame.symmetry_count(), 6);
+        let solver = Solver::new(subgame, Discount::dcfr());
+        let plan = solver.plan();
+        let evened = |context: usize| {
+            let mut values = [1.0, 2.0, 3.0, 4.0];
+            plan.even_out(context, Position::OutOfPosition, &mut values);
+            values
+        };
+
+        // On the flop the three suited hands are in the same situation.
+        assert_eq!(evened(0), [1.0, 2.0, 2.0, 2.0]);
+        // The first turn card is the two of clubs. Only diamonds and hearts
+        // are alike after it.
+        let turn = solver.subgame.contexts[0].children[0];
+        assert_eq!(evened(turn), [1.0, 2.0, 2.0, 4.0]);
+        // After the two of diamonds on the river no two suits are alike.
+        let river = solver.subgame.contexts[turn].children[0];
+        assert_eq!(evened(river), [1.0, 2.0, 3.0, 4.0]);
+        // The other player's three hands are alike on the flop.
+        let mut values = [1.0, 2.0, 3.0];
+        plan.even_out(0, Position::InPosition, &mut values);
+        assert_eq!(values, [1.0, 1.0, 1.0]);
+    }
 }
