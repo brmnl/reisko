@@ -19,10 +19,12 @@ Crates so far:
   enumeration or seeded Monte Carlo.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
-- `reisko-pushfold`: the heads-up push/fold solver with chip or ICM values,
-  ICM prize equity (Malmuth-Harville) for 2 to 9 players, and the exact
-  preflop all-in equity between the 169 hand classes.
+- `reisko-pushfold`: push/fold solvers for heads-up and for 3 to 9 players
+  with chip or ICM values, ICM prize equity (Malmuth-Harville) for 2 to 9
+  players, and the exact preflop all-in equity between the 169 hand classes.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
+- `reisko-store`: the storage of strategy data. So far the quantization of
+  frequencies and values to 8 or 16 bits with stated error bounds.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
 

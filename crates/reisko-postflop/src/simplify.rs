@@ -234,8 +234,7 @@ impl Solver {
                 }
             }
         }
-        let values = solver.values();
-        let best_response_values = solver.best_response_values();
+        let (values, best_response_values) = solver.outcomes();
         SimplifiedStrategy {
             simplification,
             solver,

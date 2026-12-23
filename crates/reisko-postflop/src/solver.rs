@@ -83,6 +83,62 @@ impl NodeStrategy {
     }
 }
 
+/// The value of every action of one decision node for every hand of the
+/// acting player. See [`Solver::action_values_at`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeValues {
+    player: Position,
+    actions: Vec<Action>,
+    hands: usize,
+    /// Values by action, then by hand.
+    values: Vec<f64>,
+}
+
+impl NodeValues {
+    /// Returns the player who acts at the node.
+    #[must_use]
+    pub const fn player(&self) -> Position {
+        self.player
+    }
+
+    /// Returns the actions of the node, in the order of the tree.
+    #[must_use]
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
+    }
+
+    /// Returns the value in chips of the action with the given index for
+    /// each hand. The hands are in the order of [`Subgame::hands`].
+    ///
+    /// Returns `None` if the node has no action with this index.
+    #[must_use]
+    pub fn action(&self, index: usize) -> Option<&[f64]> {
+        (index < self.actions.len())
+            .then(|| &self.values[index * self.hands..(index + 1) * self.hands])
+    }
+
+    /// Returns the values in chips of all actions for the hand with the
+    /// given index, in the order of [`NodeValues::actions`].
+    ///
+    /// Returns `None` if the acting player has no hand with this index.
+    #[must_use]
+    pub fn hand(&self, index: usize) -> Option<Vec<f64>> {
+        (index < self.hands).then(|| {
+            (0..self.actions.len())
+                .map(|action| self.values[action * self.hands + index])
+                .collect()
+        })
+    }
+}
+
+/// A board as the solver holds it: the contexts from the starting board to
+/// the board, and the renamings of suits between the cards that were dealt
+/// and the cards that were solved.
+struct Located {
+    contexts: Vec<usize>,
+    renamings: Vec<usize>,
+}
+
 /// The stored values of the starting street or of one branch: accumulated
 /// regrets and sums of the average strategy, by node, board, action and hand.
 #[derive(Debug, Clone, Default)]
@@ -371,21 +427,47 @@ impl Solver {
         let NodeKind::Decision { actions, .. } = tree_node.kind() else {
             return None;
         };
-        let start = self.subgame.tree().config().start_street();
-        if tree_node.street().index() - start.index() != dealt.len() {
+        let Located {
+            contexts,
+            renamings,
+        } = self.locate(tree_node.street(), dealt)?;
+        let context = contexts.last().copied()?;
+        let hands = self.subgame.hands[player.index()].len();
+        let store = self.store_of(context)?;
+        let range = self.plan().range(*offset, context, children.len(), hands);
+        let solved = normalized(&store.sums[range], children.len(), hands);
+        let probabilities = if renamings.is_empty() {
+            solved
+        } else {
+            self.renamed(*player, &renamings, &solved)
+        };
+        Some(NodeStrategy {
+            player: *player,
+            actions: actions.clone(),
+            hands,
+            probabilities,
+        })
+    }
+
+    /// Finds the board that the solver holds for the cards dealt on the way
+    /// to a node of the given street. Returns `None` if the number of cards
+    /// does not fit the street or if a card is on the board already.
+    ///
+    /// With suit isomorphism the board that was solved can differ from the
+    /// board that was dealt by a renaming of suits. The renamings are
+    /// collected on the way and applied to the next cards.
+    fn locate(&self, street: reisko_tree::Street, dealt: &[Card]) -> Option<Located> {
+        if self.subgame.depth_of(street) != dealt.len() {
             return None;
         }
-        // With suit isomorphism the board that was solved can differ from
-        // the board that was dealt by a renaming of suits. The renamings are
-        // collected on the way and applied to the next cards and the hands.
         let symmetries = &self.subgame.symmetries;
-        let mut context = 0;
+        let mut contexts = vec![0];
         let mut renamings: Vec<usize> = Vec::new();
         for card in dealt {
             let card = renamings.iter().fold(*card, |card, &symmetry| {
                 symmetries[symmetry].permutation.apply(card)
             });
-            let current = &self.subgame.contexts[context];
+            let current = &self.subgame.contexts[*contexts.last()?];
             let (child, symmetry) =
                 current
                     .children
@@ -397,38 +479,174 @@ impl Solver {
                             .find(|(mask, _)| *mask == card.mask())
                             .map(|&(_, symmetry)| (child, symmetry))
                     })?;
-            context = child;
+            contexts.push(child);
             if symmetry != 0 {
                 renamings.push(symmetry);
             }
         }
-        let hands = self.subgame.hands[player.index()].len();
-        let store = match self.subgame.contexts[context].branch {
-            Some(branch) => self.branches.get(branch)?,
-            None => &self.root,
-        };
-        let range = self.plan().range(*offset, context, children.len(), hands);
-        let solved = normalized(&store.sums[range], children.len(), hands);
-        let probabilities = if renamings.is_empty() {
-            solved
-        } else {
-            let mut probabilities = Vec::with_capacity(solved.len());
-            for action in 0..children.len() {
-                for hand in 0..hands {
-                    let image = renamings.iter().fold(hand, |hand, &symmetry| {
-                        symmetries[symmetry].hands[player.index()][hand]
-                    });
-                    probabilities.push(solved[action * hands + image]);
-                }
-            }
-            probabilities
-        };
-        Some(NodeStrategy {
-            player: *player,
-            actions: actions.clone(),
-            hands,
-            probabilities,
+        Some(Located {
+            contexts,
+            renamings,
         })
+    }
+
+    /// Returns numbers by action and hand for the hands as they were dealt,
+    /// from numbers for the hands as they were solved.
+    fn renamed(&self, player: Position, renamings: &[usize], solved: &[f64]) -> Vec<f64> {
+        let hands = self.subgame.hands[player.index()].len();
+        let symmetries = &self.subgame.symmetries;
+        let mut numbers = Vec::with_capacity(solved.len());
+        for row in solved.chunks_exact(hands) {
+            for hand in 0..hands {
+                let image = renamings.iter().fold(hand, |hand, &symmetry| {
+                    symmetries[symmetry].hands[player.index()][hand]
+                });
+                numbers.push(row[image]);
+            }
+        }
+        numbers
+    }
+
+    /// Returns the value of every action of a decision node on the starting
+    /// street for every hand of the acting player, or `None` if the node is
+    /// not such a decision. See [`Solver::action_values_at`].
+    #[must_use]
+    pub fn action_values(&self, node: NodeId) -> Option<NodeValues> {
+        self.action_values_at(node, &[])
+    }
+
+    /// Returns the value of every action of a decision node on a given
+    /// board for every hand of the acting player.
+    ///
+    /// The value of an action for a hand is the expected result in chips of
+    /// the player who holds the hand at the node, takes the action and
+    /// follows the average strategy afterward, while the other player
+    /// follows the average strategy throughout. Like [`Solver::values`] it
+    /// is relative to the start of the subgame and includes the starting
+    /// pot. The value of the hand at the node is the sum of the action
+    /// values weighted with [`Solver::strategy_at`].
+    ///
+    /// The expectation runs over the hands with which the other player
+    /// reaches the node and that share no card with the hand or the board,
+    /// and over the cards still to come. If the other player reaches the
+    /// node with no such hand, the values are 0. Hands that contain a dealt
+    /// card cannot be held on this board. Their values are 0.
+    ///
+    /// `dealt` is as in [`Solver::strategy_at`]. Returns `None` in the same
+    /// cases.
+    #[must_use]
+    pub fn action_values_at(&self, node: NodeId, dealt: &[Card]) -> Option<NodeValues> {
+        let Step::Decision {
+            player, children, ..
+        } = self.steps.get(node)?
+        else {
+            return None;
+        };
+        let player = *player;
+        let tree_node = self.subgame.tree().node(node)?;
+        let NodeKind::Decision { actions, .. } = tree_node.kind() else {
+            return None;
+        };
+        let Located {
+            contexts,
+            renamings,
+        } = self.locate(tree_node.street(), dealt)?;
+        let context = contexts.last().copied()?;
+        let own = &self.subgame.hands[player.index()];
+        let other = &self.subgame.hands[player.opponent().index()];
+
+        // The reach of the other player at the node: the range weights times
+        // the probabilities of the other player's actions on the way.
+        let plan = self.plan();
+        let mut reach = other.weights.clone();
+        let mut depth = 0;
+        for (ancestor, taken) in self.path(node)? {
+            match &self.steps[ancestor] {
+                Step::Decision {
+                    player: acting,
+                    children,
+                    offset,
+                } if *acting != player => {
+                    let at = *contexts.get(depth)?;
+                    let range = plan.range(*offset, at, children.len(), other.len());
+                    let strategy =
+                        normalized(&self.store_of(at)?.sums[range], children.len(), other.len());
+                    let probabilities = strategy.chunks_exact(other.len()).nth(taken)?;
+                    for (reach, probability) in reach.iter_mut().zip(probabilities) {
+                        *reach *= probability;
+                    }
+                }
+                Step::Chance { .. } => {
+                    let next = *contexts.get(depth + 1)?;
+                    let card = plan.dealt_card(*contexts.get(depth)?, next);
+                    reach = without(&reach, other, card);
+                    depth += 1;
+                }
+                Step::Decision { .. } | Step::Fold(_) | Step::Showdown(_) => {}
+            }
+        }
+
+        let branches = (depth == 0).then_some(self.branches.as_slice());
+        let store = self.store_of(context)?;
+        let removal = Removal::new(other, &reach);
+        let board = self.subgame.contexts[context].dealt;
+        let mut solved = Vec::with_capacity(children.len() * own.len());
+        for &child in children {
+            let below = plan.walk(store, branches, (child, context), player, &reach);
+            for (hand, value) in below.average.iter().enumerate() {
+                let weight = removal.compatible(own, hand, &reach);
+                let held = own.masks[hand] & board == 0;
+                solved.push(if held && weight > 0.0 {
+                    value / weight
+                } else {
+                    0.0
+                });
+            }
+        }
+        Some(NodeValues {
+            player,
+            actions: actions.clone(),
+            hands: own.len(),
+            values: self.renamed(player, &renamings, &solved),
+        })
+    }
+
+    /// Returns the store that holds the values of a board.
+    fn store_of(&self, context: usize) -> Option<&Store> {
+        match self.subgame.contexts[context].branch {
+            Some(branch) => self.branches.get(branch),
+            None => Some(&self.root),
+        }
+    }
+
+    /// Returns the way from the root to a node: every node before it with
+    /// the index of the action or card taken there.
+    fn path(&self, node: NodeId) -> Option<Vec<(NodeId, usize)>> {
+        fn search(
+            steps: &[Step],
+            at: NodeId,
+            target: NodeId,
+            path: &mut Vec<(NodeId, usize)>,
+        ) -> bool {
+            if at == target {
+                return true;
+            }
+            let children: &[NodeId] = match &steps[at] {
+                Step::Decision { children, .. } => children,
+                Step::Chance { child } => std::slice::from_ref(child),
+                Step::Fold(_) | Step::Showdown(_) => &[],
+            };
+            for (index, &child) in children.iter().enumerate() {
+                path.push((at, index));
+                if search(steps, child, target, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut path = Vec::new();
+        search(&self.steps, 0, node, &mut path).then_some(path)
     }
 
     /// Returns the expected result of each player in chips when both follow
@@ -438,7 +656,7 @@ impl Solver {
     /// starting pot, so without rake they sum to the starting pot.
     #[must_use]
     pub fn values(&self) -> [f64; 2] {
-        Position::ALL.map(|player| self.evaluate(player, false))
+        self.outcomes().0
     }
 
     /// Returns the expected result of each player in chips when that player
@@ -446,7 +664,32 @@ impl Solver {
     /// strategy.
     #[must_use]
     pub fn best_response_values(&self) -> [f64; 2] {
-        Position::ALL.map(|player| self.evaluate(player, true))
+        self.outcomes().1
+    }
+
+    /// Returns the values and the best response values of both players.
+    ///
+    /// One walk of the tree per player gives both numbers of that player:
+    /// the two share every node of the other player and every terminal
+    /// node.
+    pub(crate) fn outcomes(&self) -> ([f64; 2], [f64; 2]) {
+        let mut values = [0.0; 2];
+        let mut best = [0.0; 2];
+        for player in Position::ALL {
+            let own = &self.subgame.hands[player.index()];
+            let pair = self.root_values(player);
+            let weighted = |values: &[f64]| -> f64 {
+                let total: f64 = values
+                    .iter()
+                    .zip(&own.weights)
+                    .map(|(value, weight)| value * weight)
+                    .sum();
+                total / self.subgame.normalizer
+            };
+            values[player.index()] = weighted(&pair.average);
+            best[player.index()] = weighted(&pair.best);
+        }
+        (values, best)
     }
 
     /// Returns what each player gains in chips by switching to a best
@@ -454,8 +697,7 @@ impl Solver {
     /// of position first. A gain is never negative.
     #[must_use]
     pub fn gains(&self) -> [f64; 2] {
-        let values = self.values();
-        let best = self.best_response_values();
+        let (values, best) = self.outcomes();
         [best[0] - values[0], best[1] - values[1]]
     }
 
@@ -496,7 +738,7 @@ impl Solver {
     pub fn hand_values(&self, player: Position) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        let values = self.root_values(player, false);
+        let values = self.root_values(player).average;
         let removal = Removal::new(other, &other.weights);
         values
             .iter()
@@ -508,9 +750,9 @@ impl Solver {
             .collect()
     }
 
-    /// Returns the counterfactual value of every hand of a player at the
+    /// Returns the counterfactual values of every hand of a player at the
     /// root.
-    fn root_values(&self, player: Position, best_response: bool) -> Vec<f64> {
+    fn root_values(&self, player: Position) -> Pair {
         let other = &self.subgame.hands[player.opponent().index()];
         self.plan().walk(
             &self.root,
@@ -518,21 +760,17 @@ impl Solver {
             (0, 0),
             player,
             &other.weights,
-            best_response,
         )
     }
+}
 
-    /// Returns the value of the game for a player, averaged over both ranges.
-    fn evaluate(&self, player: Position, best_response: bool) -> f64 {
-        let own = &self.subgame.hands[player.index()];
-        let total: f64 = self
-            .root_values(player, best_response)
-            .iter()
-            .zip(&own.weights)
-            .map(|(value, weight)| value * weight)
-            .sum();
-        total / self.subgame.normalizer
-    }
+/// The counterfactual values of every hand of a player when the other
+/// player follows the average strategy.
+struct Pair {
+    /// The values when the player follows the average strategy too.
+    average: Vec<f64>,
+    /// The values when the player follows a best response.
+    best: Vec<f64>,
 }
 
 /// The parts of a solver that a visit only reads. The stores are passed
@@ -579,9 +817,9 @@ impl Plan<'_> {
 
     /// Calls `work` with every branch store and its index, on the configured
     /// number of threads. Returns the results in the order of the branches.
-    fn fan_out<S: Send, W>(&self, branches: &mut [S], work: W) -> Vec<Vec<f64>>
+    fn fan_out<S: Send, R: Send, W>(&self, branches: &mut [S], work: W) -> Vec<R>
     where
-        W: Fn(&mut S, usize) -> Vec<f64> + Sync,
+        W: Fn(&mut S, usize) -> R + Sync,
     {
         let threads = self.threads.min(branches.len()).max(1);
         if threads == 1 {
@@ -676,15 +914,9 @@ impl Plan<'_> {
     ) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        if let Some(rankings) = &self.subgame.contexts[context].rankings {
+        if let Some(sweeps) = &self.subgame.contexts[context].sweeps {
             let mut values = vec![0.0; own.len()];
-            showdown_values(
-                payoffs,
-                (own, &rankings[player.index()]),
-                (other, &rankings[player.opponent().index()]),
-                reach_other,
-                &mut values,
-            );
+            showdown_values(payoffs, &sweeps[player.index()], reach_other, &mut values);
             return values;
         }
         let below: Vec<Vec<f64>> = self.subgame.contexts[context]
@@ -762,7 +994,7 @@ impl Plan<'_> {
         values
     }
 
-    /// Returns the value of every hand of a player below a node on a board.
+    /// Returns the values of every hand of a player below a node on a board.
     /// See [`Plan::walk_node`].
     fn walk(
         &self,
@@ -771,11 +1003,11 @@ impl Plan<'_> {
         at: (NodeId, usize),
         player: Position,
         reach_other: &[f64],
-        best_response: bool,
-    ) -> Vec<f64> {
-        let mut values = self.walk_node(store, branches, at, player, reach_other, best_response);
-        self.even_out(at.1, player, &mut values);
-        values
+    ) -> Pair {
+        let mut pair = self.walk_node(store, branches, at, player, reach_other);
+        self.even_out(at.1, player, &mut pair.average);
+        self.even_out(at.1, player, &mut pair.best);
+        pair
     }
 
     /// One CFR update of a player below a node on a board.
@@ -885,22 +1117,31 @@ impl Plan<'_> {
             }
             action_values.push(below);
         }
-        for (action, below) in action_values.iter().enumerate() {
-            let start = range.start + action * hands;
-            let probabilities = &strategy[action * hands..(action + 1) * hands];
-            for hand in 0..hands {
-                let regret = &mut store.regrets[start + hand];
-                *regret = narrow(f64::from(*regret) + below[hand] - values[hand]);
-                let sum = &mut store.sums[start + hand];
-                *sum = narrow(f64::from(*sum) + reach_own[hand] * probabilities[hand]);
+        // Plain loops over the hands of one action, so that the compiler
+        // can work on several hands at once.
+        let regrets = store.regrets[range.clone()].chunks_exact_mut(hands);
+        for (regrets, below) in regrets.zip(&action_values) {
+            for ((regret, below), value) in regrets.iter_mut().zip(below).zip(&values) {
+                *regret = narrow(f64::from(*regret) + below - value);
+            }
+        }
+        let sums = store.sums[range].chunks_exact_mut(hands);
+        for (sums, probabilities) in sums.zip(strategy.chunks_exact(hands)) {
+            for ((sum, reach), probability) in sums.iter_mut().zip(reach_own).zip(probabilities) {
+                *sum = narrow(f64::from(*sum) + reach * probability);
             }
         }
         values
     }
 
-    /// Returns the counterfactual value of every hand of a player below a
-    /// node on a board when the other player follows the average strategy.
-    /// The player follows the average strategy too, or a best response.
+    /// Returns the counterfactual values of every hand of a player below a
+    /// node on a board when the other player follows the average strategy:
+    /// the values when the player follows the average strategy too, and the
+    /// values when the player follows a best response.
+    ///
+    /// Both sets of values see the same reach of the other player, so they
+    /// are equal at terminal nodes and differ only through the player's own
+    /// decisions.
     ///
     /// `at`, `store` and `branches` are as in [`Plan::update_node`].
     fn walk_node(
@@ -910,11 +1151,13 @@ impl Plan<'_> {
         at: (NodeId, usize),
         player: Position,
         reach_other: &[f64],
-        best_response: bool,
-    ) -> Vec<f64> {
+    ) -> Pair {
         let (node, context) = at;
         if let Some(values) = self.terminal(node, context, player, reach_other) {
-            return values;
+            return Pair {
+                best: values.clone(),
+                average: values,
+            };
         }
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
@@ -935,19 +1178,30 @@ impl Plan<'_> {
                         (*child, next),
                         player,
                         &without(reach_other, other, card),
-                        best_response,
                     )
                 };
-                let below = match branches {
+                let below: Vec<Pair> = match branches {
                     Some(branches) => {
                         let mut stores: Vec<&Store> = branches.iter().collect();
                         self.fan_out(&mut stores, |store, index| visit(store, index))
                     }
                     None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
                 };
-                return self.merge(context, player, below);
+                let (average, best) = below
+                    .into_iter()
+                    .map(|pair| (pair.average, pair.best))
+                    .unzip();
+                return Pair {
+                    average: self.merge(context, player, average),
+                    best: self.merge(context, player, best),
+                };
             }
-            Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
+            Step::Fold(_) | Step::Showdown(_) => {
+                return Pair {
+                    average: Vec::new(),
+                    best: Vec::new(),
+                };
+            }
         };
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
@@ -958,7 +1212,10 @@ impl Plan<'_> {
         );
 
         if acting != player {
-            let mut values = vec![0.0; own.len()];
+            let mut pair = Pair {
+                average: vec![0.0; own.len()],
+                best: vec![0.0; own.len()],
+            };
             for (action, &child) in children.iter().enumerate() {
                 let probabilities = &strategy[action * hands..(action + 1) * hands];
                 let reach: Vec<f64> = reach_other
@@ -966,50 +1223,39 @@ impl Plan<'_> {
                     .zip(probabilities)
                     .map(|(reach, probability)| reach * probability)
                     .collect();
-                let below = self.walk(
-                    store,
-                    branches,
-                    (child, context),
-                    player,
-                    &reach,
-                    best_response,
-                );
-                for (value, below) in values.iter_mut().zip(below) {
+                let below = self.walk(store, branches, (child, context), player, &reach);
+                for (value, below) in pair.average.iter_mut().zip(below.average) {
+                    *value += below;
+                }
+                for (value, below) in pair.best.iter_mut().zip(below.best) {
                     *value += below;
                 }
             }
-            return values;
+            return pair;
         }
 
-        let mut values = vec![
-            if best_response {
-                f64::NEG_INFINITY
-            } else {
-                0.0
-            };
-            hands
-        ];
+        let mut pair = Pair {
+            average: vec![0.0; hands],
+            best: vec![f64::NEG_INFINITY; hands],
+        };
         for (action, &child) in children.iter().enumerate() {
-            let below = self.walk(
-                store,
-                branches,
-                (child, context),
-                player,
-                reach_other,
-                best_response,
-            );
+            let below = self.walk(store, branches, (child, context), player, reach_other);
             let probabilities = &strategy[action * hands..(action + 1) * hands];
-            for ((value, below), probability) in values.iter_mut().zip(below).zip(probabilities) {
-                if best_response {
-                    // A hand on a board is an information set of its own, so
-                    // the best response picks the best action hand by hand.
-                    *value = value.max(below);
-                } else {
-                    *value += below * probability;
-                }
+            for ((value, below), probability) in pair
+                .average
+                .iter_mut()
+                .zip(below.average)
+                .zip(probabilities)
+            {
+                *value += below * probability;
+            }
+            // A hand on a board is an information set of its own, so the
+            // best response picks the best action hand by hand.
+            for (value, below) in pair.best.iter_mut().zip(below.best) {
+                *value = value.max(below);
             }
         }
-        values
+        pair
     }
 }
 
@@ -1055,19 +1301,27 @@ fn proportional(
         uniform += 1.0;
     }
     let uniform = 1.0 / uniform;
-    let mut strategy = vec![0.0; actions * hands];
-    for hand in 0..hands {
-        let total: f64 = (0..actions)
-            .map(|action| weight(stored[action * hands + hand]))
-            .sum();
-        for action in 0..actions {
-            let index = action * hands + hand;
-            strategy[index] = if total > 0.0 {
-                weight(stored[index]) / total
+    // Plain loops over the hands of one action, so that the compiler can
+    // work on several hands at once.
+    let mut totals = vec![0.0; hands];
+    for row in stored.chunks_exact(hands) {
+        for (total, &value) in totals.iter_mut().zip(row) {
+            *total += weight(value);
+        }
+    }
+    // One division per hand instead of one per hand and action.
+    for total in &mut totals {
+        *total = if *total > 0.0 { 1.0 / *total } else { 0.0 };
+    }
+    let mut strategy = Vec::with_capacity(actions * hands);
+    for row in stored.chunks_exact(hands) {
+        strategy.extend(row.iter().zip(&totals).map(|(&value, &inverse)| {
+            if inverse > 0.0 {
+                weight(value) * inverse
             } else {
                 uniform
-            };
-        }
+            }
+        }));
     }
     strategy
 }

@@ -23,6 +23,9 @@
 //! version of the strategy with one bet size per decision, with pure
 //! actions or with both, and states its accuracy loss.
 //!
+//! [`Solver::strategy_at`] returns the strategy of a decision on any board,
+//! and [`Solver::action_values_at`] the value of each action for each hand.
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
@@ -69,5 +72,5 @@ mod subgame;
 pub use control::{SolveOptions, SolveReport};
 pub use error::PostflopError;
 pub use simplify::{Simplification, SimplifiedStrategy};
-pub use solver::{NodeStrategy, Solver};
+pub use solver::{NodeStrategy, NodeValues, Solver};
 pub use subgame::Subgame;
