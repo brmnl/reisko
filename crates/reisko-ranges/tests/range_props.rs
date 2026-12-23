@@ -38,6 +38,59 @@ fn notation_like() -> impl Strategy<Value = String> {
     "[2-9TJQKAtjqkaSOCDHsocdh+:., -]{0,24}|(random|any|[2-9TJQKA]{2}[so]?[+]?(:0\\.[0-9]{1,4})?|, ){0,6}"
 }
 
+/// Checks that the notation of whatever a text parses to reads back as the
+/// same range, as far as the notation promises.
+fn round_trip(text: &str) -> Result<(), TestCaseError> {
+    if let Ok(range) = text.parse::<HandRange>() {
+        prop_assert!(range.len() <= 1326);
+        // The notation writes weights with four decimals and leaves out
+        // hands whose weight rounds to 0. A parsed weight can be finer.
+        let expected: Vec<_> = range
+            .iter()
+            .map(|(combo, weight)| (combo, (weight * 10_000.0).round() / 10_000.0))
+            .filter(|&(_, weight)| weight > 0.0)
+            .collect();
+        let notation = range.to_string();
+        if expected.is_empty() {
+            prop_assert_eq!(notation, "", "{}", text);
+        } else {
+            let parsed: HandRange = notation
+                .parse()
+                .map_err(|_| TestCaseError::fail(format!("{text} -> {notation} does not parse")))?;
+            prop_assert_eq!(parsed.len(), expected.len(), "{} -> {}", text, notation);
+            for ((combo, weight), (expected_combo, expected_weight)) in parsed.iter().zip(expected)
+            {
+                prop_assert_eq!(combo, expected_combo, "{} -> {}", text, notation);
+                prop_assert!(
+                    (weight - expected_weight).abs() < 1e-9,
+                    "{} -> {}",
+                    text,
+                    notation
+                );
+            }
+            // Writing the range again gives the same text.
+            prop_assert_eq!(parsed.to_string(), notation);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn weights_finer_than_the_notation_are_rounded() {
+    // Four decimals are written. The fifth is rounded away.
+    let range: HandRange = "2A:0.00022".parse().unwrap();
+    assert!(!range.is_empty());
+    assert!(range.to_string().ends_with(":0.0002"), "{range}");
+    round_trip("2A:0.00022").unwrap();
+    round_trip("AKs:0.12345, 77:0.99999").unwrap();
+    // A weight that rounds to 0 is left out.
+    let tiny: HandRange = "2A:0.00004".parse().unwrap();
+    assert!(!tiny.is_empty());
+    assert_eq!(tiny.to_string(), "");
+    round_trip("2A:0.00004").unwrap();
+    round_trip("2A:0.00004, KK").unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -102,16 +155,6 @@ proptest! {
 
     #[test]
     fn whatever_parses_round_trips_through_the_canonical_notation(text in notation_like()) {
-        if let Ok(range) = text.parse::<HandRange>() {
-            prop_assert!(range.len() <= 1326);
-            let notation = range.to_string();
-            if !range.is_empty() {
-                let parsed: HandRange = notation.parse().unwrap();
-                prop_assert_eq!(parsed.combos(), range.combos(), "{} -> {}", text, notation);
-                for (a, b) in parsed.weights().iter().zip(range.weights()) {
-                    prop_assert!((a - b).abs() < 1e-9, "{} -> {}", text, notation);
-                }
-            }
-        }
+        round_trip(&text)?;
     }
 }
