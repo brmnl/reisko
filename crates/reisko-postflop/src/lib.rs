@@ -5,8 +5,10 @@
 //! strategy for it with Discounted CFR and measures how far the strategy is
 //! from equilibrium with an exact best response.
 //!
-//! This version solves subgames that start on the turn or on the river. In a
-//! turn subgame every river card is dealt as a chance event.
+//! A subgame starts on the flop, the turn or the river, as its betting tree
+//! says. Every later board card is dealt as a chance event.
+//! [`Solver::with_threads`] spreads the work below the first dealt card over
+//! several threads without changing the result.
 //!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.

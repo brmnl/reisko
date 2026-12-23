@@ -1,4 +1,4 @@
-//! Benchmarks for river and turn subgames.
+//! Benchmarks for river, turn and flop subgames.
 //!
 //! Run with `cargo bench -p reisko-postflop`.
 
@@ -94,5 +94,43 @@ fn bench_turn(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_river, bench_turn);
+/// A flop subgame with a strong range against a medium range, a pot of
+/// 1,000 chips, 5,000 chips behind, two bet sizes and no raises.
+fn flop_ranges() -> Option<Subgame> {
+    let board = Card::parse_list("Ks 7d 4c").ok()?;
+    let config = TreeConfig::new(Street::Flop, 1_000, 5_000)
+        .with_sizes(&BetSizes::new(&[0.33, 0.75], &[]))
+        .with_all_in(false)
+        .with_max_raises(0);
+    let tree = BetTree::build(&config).ok()?;
+    Subgame::new(
+        &board,
+        &range("TT+, AQs+, AKo, KQs, 76s"),
+        &range("JJ-66, AJs+, KQ, QJs, JTs, 65s"),
+        tree,
+    )
+    .ok()
+}
+
+fn bench_flop(c: &mut Criterion) {
+    let Some(subgame) = flop_ranges() else {
+        return;
+    };
+    let mut group = c.benchmark_group("flop/narrow_ranges_two_sizes");
+    group.sample_size(10);
+
+    for threads in [1, 4] {
+        let mut solver = Solver::new(subgame.clone(), Discount::dcfr()).with_threads(threads);
+        group.bench_function(format!("1_iteration/{threads}_threads"), |b| {
+            b.iter(|| {
+                solver.run(1);
+                black_box(solver.iterations())
+            });
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_river, bench_turn, bench_flop);
 criterion_main!(benches);
