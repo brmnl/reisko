@@ -313,3 +313,83 @@ pub(crate) fn range(hands: &[(&str, f64)]) -> Vec<WeightedHand> {
         })
         .collect()
 }
+
+/// Returns the way from the root to a node of the betting tree: every node
+/// before it with the index of the action or card taken there.
+pub(crate) fn path(subgame: &Subgame, target: NodeId) -> Vec<(NodeId, usize)> {
+    fn search(
+        subgame: &Subgame,
+        at: NodeId,
+        target: NodeId,
+        path: &mut Vec<(NodeId, usize)>,
+    ) -> bool {
+        if at == target {
+            return true;
+        }
+        let children: Vec<NodeId> = match subgame.tree().nodes()[at].kind() {
+            NodeKind::Decision { children, .. } => children.clone(),
+            NodeKind::Chance { child } => vec![*child],
+            NodeKind::Fold { .. } | NodeKind::Showdown => Vec::new(),
+        };
+        for (index, child) in children.into_iter().enumerate() {
+            path.push((at, index));
+            if search(subgame, child, target, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut found = Vec::new();
+    search(subgame, 0, target, &mut found);
+    found
+}
+
+/// The reach of both players and the probability of the dealt cards.
+pub(crate) type Reach = ([Vec<f64>; 2], f64);
+
+/// Returns the reach of both players at a node on a board, rebuilt from the
+/// strategies on the way, and the probability of the dealt cards.
+pub(crate) fn reaches(
+    solver: &Solver,
+    node: NodeId,
+    dealt: &[Card],
+) -> Result<Reach, Box<dyn std::error::Error>> {
+    let subgame = solver.subgame();
+    let mut reach = Position::ALL.map(|position| subgame.weights(position).to_vec());
+    let mut depth = 0;
+    let mut deal = 1.0;
+    let mut board_len = subgame.board().len();
+    for (ancestor, taken) in path(subgame, node) {
+        match subgame.tree().nodes()[ancestor].kind() {
+            NodeKind::Decision { player: acting, .. } => {
+                let ancestor = solver
+                    .strategy_at(ancestor, &dealt[..depth])
+                    .ok_or("no strategy on the way")?;
+                let probabilities = ancestor.action(taken).ok_or("no such action")?;
+                for (reach, probability) in reach[acting.index()].iter_mut().zip(probabilities) {
+                    *reach *= probability;
+                }
+            }
+            NodeKind::Chance { .. } => {
+                for position in Position::ALL {
+                    for (reach, hand) in reach[position.index()]
+                        .iter_mut()
+                        .zip(subgame.hands(position))
+                    {
+                        if hand.contains(&dealt[depth]) {
+                            *reach = 0.0;
+                        }
+                    }
+                }
+                // Both players hold two cards, so the card comes from the
+                // deck without the board and four more cards.
+                deal /= f64::from(u32::try_from(48 - board_len)?);
+                board_len += 1;
+                depth += 1;
+            }
+            NodeKind::Fold { .. } | NodeKind::Showdown => {}
+        }
+    }
+    Ok((reach, deal))
+}

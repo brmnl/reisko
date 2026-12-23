@@ -609,6 +609,61 @@ impl Solver {
         Some(self.renamed(player, &located.renamings, &solved))
     }
 
+    /// Returns the weight of every hand with which a player comes to a node
+    /// on a given board.
+    ///
+    /// It is the weight of the hand in the range times the probabilities of
+    /// the player's own actions on the way, under the average strategy.
+    /// Hands that contain a dealt card have the weight 0. These weights are
+    /// the range of the player in the game below the node.
+    ///
+    /// `dealt` is as in [`Solver::strategy_at`]. Returns `None` in the same
+    /// cases as [`Solver::hand_values_at`].
+    #[must_use]
+    pub fn reach_at(&self, node: NodeId, dealt: &[Card], player: Position) -> Option<Vec<f64>> {
+        let tree_node = self.subgame.tree().node(node)?;
+        let located = self.locate(tree_node.street(), dealt)?;
+        let solved = self.reach_to(node, &located.contexts, player)?;
+        Some(self.renamed(player, &located.renamings, &solved))
+    }
+
+    /// Returns the weight of every hand with which a player comes to a node,
+    /// for the hands as they were solved: the range weights times the
+    /// probabilities of the player's own actions on the way, and 0 for the
+    /// hands that contain a dealt card. `contexts` are the boards on the way.
+    fn reach_to(&self, node: NodeId, contexts: &[usize], player: Position) -> Option<Vec<f64>> {
+        let hands = &self.subgame.hands[player.index()];
+        let plan = self.plan();
+        let mut reach = hands.weights.clone();
+        let mut depth = 0;
+        for (ancestor, taken) in self.path(node)? {
+            match &self.steps[ancestor] {
+                Step::Decision {
+                    player: acting,
+                    children,
+                    offset,
+                } if *acting == player => {
+                    let at = *contexts.get(depth)?;
+                    let range = plan.range(*offset, at, children.len(), hands.len());
+                    let strategy =
+                        normalized(&self.store_of(at)?.sums[range], children.len(), hands.len());
+                    let probabilities = strategy.chunks_exact(hands.len()).nth(taken)?;
+                    for (reach, probability) in reach.iter_mut().zip(probabilities) {
+                        *reach *= probability;
+                    }
+                }
+                Step::Chance { .. } => {
+                    let next = *contexts.get(depth + 1)?;
+                    let card = plan.dealt_card(*contexts.get(depth)?, next);
+                    reach = without(&reach, hands, card);
+                    depth += 1;
+                }
+                Step::Decision { .. } | Step::Fold(_) | Step::Showdown(_) => {}
+            }
+        }
+        Some(reach)
+    }
+
     /// Returns the value of every hand of a player from each of the given
     /// nodes on, target by target, for the hands as they were solved. The
     /// targets are `node` itself or its children, and the other player
@@ -626,37 +681,9 @@ impl Solver {
         let context = contexts.last().copied()?;
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-
-        // The reach of the other player at the node: the range weights times
-        // the probabilities of the other player's actions on the way.
         let plan = self.plan();
-        let mut reach = other.weights.clone();
-        let mut depth = 0;
-        for (ancestor, taken) in self.path(node)? {
-            match &self.steps[ancestor] {
-                Step::Decision {
-                    player: acting,
-                    children,
-                    offset,
-                } if *acting != player => {
-                    let at = *contexts.get(depth)?;
-                    let range = plan.range(*offset, at, children.len(), other.len());
-                    let strategy =
-                        normalized(&self.store_of(at)?.sums[range], children.len(), other.len());
-                    let probabilities = strategy.chunks_exact(other.len()).nth(taken)?;
-                    for (reach, probability) in reach.iter_mut().zip(probabilities) {
-                        *reach *= probability;
-                    }
-                }
-                Step::Chance { .. } => {
-                    let next = *contexts.get(depth + 1)?;
-                    let card = plan.dealt_card(*contexts.get(depth)?, next);
-                    reach = without(&reach, other, card);
-                    depth += 1;
-                }
-                Step::Decision { .. } | Step::Fold(_) | Step::Showdown(_) => {}
-            }
-        }
+        let reach = self.reach_to(node, contexts, player.opponent())?;
+        let depth = contexts.len() - 1;
 
         let branches = (depth == 0).then_some(self.branches.as_slice());
         let store = self.store_of(context)?;

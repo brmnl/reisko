@@ -79,6 +79,66 @@ fn order(action: Action) -> (u8, u32) {
     }
 }
 
+/// Checks that a tree built on its own equals the part of a larger tree
+/// below a node. `before` is what each player had put in before that node.
+fn same_below(
+    full: (&BetTree, NodeId),
+    own: (&BetTree, NodeId),
+    before: u32,
+) -> Result<(), TestCaseError> {
+    let (full_tree, full_id) = full;
+    let (own_tree, own_id) = own;
+    let (a, b) = (&full_tree.nodes()[full_id], &own_tree.nodes()[own_id]);
+    prop_assert_eq!(a.street(), b.street());
+    prop_assert_eq!(a.pot(), b.pot());
+    for position in Position::ALL {
+        prop_assert_eq!(a.invested(position), b.invested(position) + before);
+    }
+    prop_assert_eq!(full_tree.rake(full_id), own_tree.rake(own_id));
+    // A payoff in the larger tree also counts the chips from before.
+    let same_payoffs = |winner: Option<Position>| {
+        let shifted = own_tree
+            .payoffs(own_id, winner)
+            .map(|payoffs| payoffs.map(|payoff| payoff - f64::from(before)));
+        full_tree.payoffs(full_id, winner) == shifted
+    };
+    match (a.kind(), b.kind()) {
+        (
+            NodeKind::Decision {
+                player,
+                actions,
+                children,
+            },
+            NodeKind::Decision {
+                player: own_player,
+                actions: own_actions,
+                children: own_children,
+            },
+        ) => {
+            prop_assert_eq!(player, own_player);
+            prop_assert_eq!(actions, own_actions);
+            prop_assert_eq!(children.len(), own_children.len());
+            for (&child, &own_child) in children.iter().zip(own_children) {
+                same_below((full_tree, child), (own_tree, own_child), before)?;
+            }
+        }
+        (NodeKind::Chance { child }, NodeKind::Chance { child: own_child }) => {
+            same_below((full_tree, *child), (own_tree, *own_child), before)?;
+        }
+        (NodeKind::Fold { folder }, NodeKind::Fold { folder: own_folder }) => {
+            prop_assert_eq!(folder, own_folder);
+            prop_assert!(same_payoffs(None));
+        }
+        (NodeKind::Showdown, NodeKind::Showdown) => {
+            prop_assert!(same_payoffs(None));
+            prop_assert!(same_payoffs(Some(Position::OutOfPosition)));
+            prop_assert!(same_payoffs(Some(Position::InPosition)));
+        }
+        (kind, own_kind) => prop_assert!(false, "{:?} and {:?}", kind, own_kind),
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -275,6 +335,39 @@ proptest! {
                     prop_assert!(rake <= 30);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_tree_at_a_street_start_equals_the_part_below_it(config in config()) {
+        let Some(tree) = build(&config)? else { return Ok(()); };
+        prop_assert_eq!(tree.config_at(0), Some(config));
+        prop_assert_eq!(tree.config_at(tree.len()), None);
+        let mut starts = vec![0];
+        for node in tree.nodes() {
+            if let NodeKind::Chance { child } = node.kind() {
+                starts.push(*child);
+            }
+        }
+        for id in 0..tree.len() {
+            let found = tree.config_at(id);
+            if !starts.contains(&id) {
+                // Only the root and the first node of a street start a tree.
+                prop_assert_eq!(found, None);
+                continue;
+            }
+            let Some(found) = found else {
+                return Err(TestCaseError::fail("no configuration at a street start"));
+            };
+            let node = &tree.nodes()[id];
+            let before = node.invested(Position::OutOfPosition);
+            prop_assert_eq!(before, node.invested(Position::InPosition));
+            prop_assert_eq!(found.start_street(), node.street());
+            prop_assert_eq!(found.starting_pot(), node.pot());
+            prop_assert_eq!(found.effective_stack() + before, tree.config().effective_stack());
+            let own = BetTree::build(&found)
+                .map_err(|error| TestCaseError::fail(error.to_string()))?;
+            same_below((&tree, id), (&own, 0), before)?;
         }
     }
 }
