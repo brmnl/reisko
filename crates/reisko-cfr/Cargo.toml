@@ -23,9 +23,11 @@ thiserror = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
+reisko-cards = { workspace = true }
+reisko-eval = { workspace = true }
 
 [[bench]]
-name = "kuhn"
+name = "games"
 harness = false
 
 [lints]
