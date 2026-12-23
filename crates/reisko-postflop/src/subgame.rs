@@ -7,6 +7,7 @@ use reisko_tree::{BetTree, NodeKind, Position, Street};
 
 use crate::PostflopError;
 use crate::hands::{Hands, Ranking, Removal, Sweep};
+use crate::store::Storage;
 
 /// A renaming of suits that leaves the subgame unchanged: it maps the
 /// starting board to itself and each range to itself, with the same weights.
@@ -125,6 +126,8 @@ pub struct Subgame {
     pub(crate) normalizer: f64,
     /// The fixed values of a re-solve, if any.
     pub(crate) fixed: Option<Fixed>,
+    /// How a solver stores its numbers.
+    storage: Storage,
     /// Whether equivalent cards are solved once.
     isomorphism: bool,
     /// The symmetries in use. The first one is the identity.
@@ -193,6 +196,7 @@ impl Subgame {
             tree,
             normalizer,
             fixed: None,
+            storage: Storage::Full,
             isomorphism: true,
             symmetries: Vec::new(),
             contexts: Vec::new(),
@@ -267,6 +271,20 @@ impl Subgame {
     #[must_use]
     pub fn fixed_player(&self) -> Option<Position> {
         self.fixed.as_ref().map(|fixed| fixed.player)
+    }
+
+    /// Sets how a solver stores its numbers. The default is
+    /// [`Storage::Full`]. [`Storage::Compact`] needs half the memory.
+    #[must_use]
+    pub fn with_storage(mut self, storage: Storage) -> Subgame {
+        self.storage = storage;
+        self
+    }
+
+    /// Returns how a solver stores its numbers.
+    #[must_use]
+    pub const fn storage(&self) -> Storage {
+        self.storage
     }
 
     /// Switches suit isomorphism on or off. It is on by default.
@@ -422,38 +440,56 @@ impl Subgame {
             .saturating_sub(self.tree.config().start_street().index())
     }
 
-    /// Returns the number of stored values of a solve: one per action, hand
-    /// and board of every decision node.
-    pub(crate) fn entries(&self) -> usize {
-        self.tree
-            .nodes()
-            .iter()
-            .map(|node| match node.kind() {
-                NodeKind::Decision {
-                    player, children, ..
-                } => children
-                    .len()
-                    .saturating_mul(self.hands[player.index()].len())
-                    .saturating_mul(self.slots_of(node.street())),
-                _ => 0,
-            })
-            .fold(0, usize::saturating_add)
-            // The choice between the fixed value and playing, per hand.
-            .saturating_add(self.fixed.as_ref().map_or(0, |fixed| 2 * fixed.values.len()))
+    /// Returns two counts over every decision node and board: the actions
+    /// times the hands, and the hands. The choice of a re-solve counts as a
+    /// decision with two actions.
+    pub(crate) fn entries(&self) -> (usize, usize) {
+        let mut numbers = 0_usize;
+        let mut hands = 0_usize;
+        for node in self.tree.nodes() {
+            if let NodeKind::Decision {
+                player, children, ..
+            } = node.kind()
+            {
+                let boards = self.slots_of(node.street());
+                let per_board = self.hands[player.index()].len();
+                hands = hands.saturating_add(per_board.saturating_mul(boards));
+                numbers = numbers.saturating_add(
+                    children
+                        .len()
+                        .saturating_mul(per_board)
+                        .saturating_mul(boards),
+                );
+            }
+        }
+        if let Some(fixed) = &self.fixed {
+            hands = hands.saturating_add(fixed.values.len());
+            numbers = numbers.saturating_add(2 * fixed.values.len());
+        }
+        (numbers, hands)
     }
 
     /// Returns the memory in bytes that a solver allocates for this subgame:
-    /// a regret and a strategy sum of 4 bytes each for every action, hand and
-    /// board of every decision node. With suit isomorphism only the boards
-    /// that are solved count.
+    /// a regret and a part of the average strategy for every action, hand
+    /// and board of every decision node. With suit isomorphism only the
+    /// boards that are solved count.
+    ///
+    /// With [`Storage::Full`] that is 8 bytes per action, hand and board.
+    /// With [`Storage::Compact`] it is 4 bytes, plus 2 bytes per hand and
+    /// board for the weight of the hand.
     ///
     /// The working memory of a visit comes on top. It is small in
     /// comparison.
     #[must_use]
     pub fn memory_bytes(&self) -> u64 {
-        u64::try_from(self.entries())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(8)
+        let (numbers, hands) = self.entries();
+        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        match self.storage {
+            Storage::Full => count(numbers).saturating_mul(8),
+            Storage::Compact => count(numbers)
+                .saturating_mul(4)
+                .saturating_add(count(hands).saturating_mul(2)),
+        }
     }
 }
 
