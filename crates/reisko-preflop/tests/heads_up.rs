@@ -6,7 +6,9 @@ use reisko_preflop::{
     HeadsUpSolution, PreflopAction, PreflopConfig, PreflopError, PreflopNode, PreflopNodeKind,
     PreflopTree, RaiseSizes, SolveOptions, solve_heads_up,
 };
-use reisko_pushfold::{HeadsUpGame, HeadsUpStrategy, StackValue, hand_pairs, preflop_equity};
+use reisko_pushfold::{
+    HeadsUpGame, HeadsUpStrategy, IcmError, StackValue, hand_pairs, icm, preflop_equity,
+};
 use reisko_ranges::HandClass;
 use reisko_values::{
     Edge, EdgeValues, EquityModel, PositionValues, ValueError, ValueKind, class_index,
@@ -514,6 +516,149 @@ fn a_position_edge_moves_value_to_the_small_blind() -> TestResult {
     // The small blind has position after the flop.
     let slack = 2.0 * (even.exploitability() + edge.exploitability());
     assert!(edge.values()[0] > even.values()[0] + slack);
+    Ok(())
+}
+
+#[test]
+fn a_tournament_of_all_in_or_fold_matches_the_push_fold_solver_with_icm() -> TestResult {
+    // The stacks, the ante, the other stacks and the prizes.
+    type Case<'a> = ([u32; 2], u32, &'a [f64], &'a [f64]);
+    let cases: [Case<'_>; 3] = [
+        ([1_000, 1_000], 0, &[1_000.0], &[50.0, 30.0, 20.0]),
+        ([1_500, 800], 0, &[400.0, 2_500.0], &[50.0, 30.0, 20.0]),
+        ([700, 1_800], 10, &[], &[65.0, 35.0]),
+    ];
+    for (stacks, ante, others, payouts) in cases {
+        let tournament = StackValue::Icm {
+            other_stacks: others.to_vec(),
+            payouts: payouts.to_vec(),
+        };
+        let tree = all_in_or_fold(stacks, ante)?;
+        let options = iterations(60).with_stack_value(tournament.clone());
+        assert_eq!(options.stack_value(), &tournament);
+        let solution = solve_heads_up(&tree, &EquityModel::new(), &options)?;
+        assert!(solution.is_prize_equity());
+
+        let game = HeadsUpGame::new(
+            stacks.map(f64::from),
+            50.0,
+            100.0,
+            f64::from(ante),
+            tournament,
+        )?;
+        let all_in = PreflopAction::AllIn(stacks[0] - ante);
+        let calls = child(&tree, 0, all_in).ok_or("the all-in leads to a decision")?;
+        let strategy = HeadsUpStrategy::new(
+            frequencies(&solution, 0, all_in)?,
+            frequencies(&solution, calls, PreflopAction::Call)?,
+        )?;
+        let evaluation = game.evaluate(&strategy);
+        // The push/fold game states the prize equity after the hand. The
+        // solution states the change against the stacks before the hand.
+        let mut all: Vec<f64> = stacks.iter().map(|&stack| f64::from(stack)).collect();
+        all.extend_from_slice(others);
+        let before = icm(&all, payouts)?;
+        for (seat, before) in before.iter().take(2).enumerate() {
+            let change = evaluation.values()[seat] - before;
+            let found = solution.values()[seat];
+            assert!(
+                (change - found).abs() < 1e-9,
+                "{stacks:?} seat {seat}: {found} {change}"
+            );
+            let gain = evaluation.best_response_gains()[seat];
+            let found = solution.gains()[seat];
+            assert!(
+                (gain - found).abs() < 1e-9,
+                "{stacks:?} seat {seat}: {found} {gain}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_prize_for_the_winner_is_the_game_for_chips() -> TestResult {
+    // With a single prize and no other players, prize equity is the share
+    // of the chips: a prize of 68 for 3,400 chips makes a chip worth 0.02.
+    // The strategy is the one before the first iteration.
+    let config = table([2_500, 900])?.with_limp(true).with_ante(10)?;
+    let tree = PreflopTree::build(&config)?;
+    let model = EquityModel::new().with_position_edge(0.1)?;
+    let chips = solve_heads_up(&tree, &model, &iterations(0))?;
+    assert!(!chips.is_prize_equity());
+    let tournament = StackValue::Icm {
+        other_stacks: Vec::new(),
+        payouts: vec![68.0],
+    };
+    let prizes = solve_heads_up(&tree, &model, &iterations(0).with_stack_value(tournament))?;
+    assert!(prizes.leaves().modeled > 0);
+    for seat in 0..2 {
+        assert!((prizes.values()[seat] - chips.values()[seat] * 0.02).abs() < 1e-9);
+        assert!((prizes.gains()[seat] - chips.gains()[seat] * 0.02).abs() < 1e-9);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tournament_makes_the_call_of_an_all_in_tighter() -> TestResult {
+    // Two seats with 10 big blinds and a third player with a short stack.
+    // Second place pays, so the seat that loses an all-in loses more than
+    // the other one wins.
+    let tree = all_in_or_fold([1_000, 1_000], 0)?;
+    let tournament = StackValue::Icm {
+        other_stacks: vec![300.0],
+        payouts: vec![60.0, 40.0],
+    };
+    let chips = solve_heads_up(&tree, &EquityModel::new(), &iterations(300))?;
+    let options = iterations(300).with_stack_value(tournament);
+    let prizes = solve_heads_up(&tree, &EquityModel::new(), &options)?;
+    // Both are close to an equilibrium: no seat gains more than a
+    // thousandth of a big blind, or of its share of the prizes.
+    assert!(
+        chips.gains().iter().all(|gain| *gain < 0.1),
+        "{:?}",
+        chips.gains()
+    );
+    let unit = 100.0 * 100.0 / 2_300.0;
+    assert!(
+        prizes.gains().iter().all(|gain| *gain < 0.001 * unit),
+        "{:?}",
+        prizes.gains()
+    );
+    let calls = child(&tree, 0, PreflopAction::AllIn(1_000)).ok_or("the all-in")?;
+    let share = |solution: &HeadsUpSolution| -> Result<f64, Box<dyn std::error::Error>> {
+        let hands = HandClass::all();
+        let weighted = hands
+            .iter()
+            .zip(frequencies(solution, calls, PreflopAction::Call)?)
+            .map(|(class, frequency)| {
+                f64::from(u8::try_from(class.combos().len()).unwrap_or(0)) * frequency
+            });
+        Ok(weighted.sum::<f64>() / 1_326.0)
+    };
+    let (for_chips, for_prizes) = (share(&chips)?, share(&prizes)?);
+    assert!(
+        for_prizes < for_chips - 0.05,
+        "{for_prizes} against {for_chips}"
+    );
+    // Aces still call.
+    let aces = class("AA")?;
+    assert!(frequencies(&prizes, calls, PreflopAction::Call)?[aces] > 0.99);
+    assert!(for_prizes > 0.0, "{for_prizes}");
+
+    // An invalid tournament is rejected.
+    let negative = StackValue::Icm {
+        other_stacks: Vec::new(),
+        payouts: vec![10.0, -1.0],
+    };
+    assert_eq!(
+        solve_heads_up(
+            &tree,
+            &EquityModel::new(),
+            &iterations(1).with_stack_value(negative)
+        ),
+        Err(PreflopError::Icm(IcmError::InvalidPayout(1)))
+    );
     Ok(())
 }
 

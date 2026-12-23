@@ -1,7 +1,7 @@
 //! Tests of job files: valid jobs, their defaults and invalid jobs.
 
 use reisko_cards::Card;
-use reisko_cli::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES};
+use reisko_job::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES};
 use reisko_postflop::Storage;
 use reisko_tree::{Position, Street};
 use serde_json::{Value, json};
