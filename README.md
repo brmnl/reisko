@@ -15,6 +15,8 @@ Crates so far:
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
 - `reisko-cfr`: counterfactual regret minimization and exact best response
   for two-player zero-sum games.
+- `reisko-cli`: the command `reisko`, which solves a single push/fold or
+  postflop spot and prints the result as JSON.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
@@ -77,8 +79,30 @@ cargo build --workspace
 cargo test --workspace --all-features
 ```
 
-There is no command-line tool yet. The check commands for contributors are
-listed in [AGENTS.md](AGENTS.md).
+The check commands for contributors are listed in [AGENTS.md](AGENTS.md).
+
+## Command-line tool
+
+The crate `reisko-cli` builds the command `reisko`. Its command `solve`
+solves a single spot and prints the result as JSON:
+
+```sh
+cargo build --release -p reisko-cli
+
+# An all-in or fold game: two players with 10 big blinds each.
+target/release/reisko solve pushfold --stacks 10,10
+
+# A river subgame with a pot of 100 chips and 200 chips behind.
+target/release/reisko solve postflop --board Ks7d4c3h2s --oop "KK,AQ" \
+    --ip "AK,QQ" --pot 100 --stack 200
+```
+
+A result holds the settings, the strategy, the values and the
+exploitability that was reached. A postflop solve checks its memory against
+`--memory-limit` before it starts. `reisko solve pushfold --help` and
+`reisko solve postflop --help` list all arguments. The arguments, the exit
+status and the format of the result are described in
+[docs/CLI.md](docs/CLI.md).
 
 ## Minimum supported Rust version
 
@@ -93,6 +117,7 @@ are not tested.
 - [Product requirements document](docs/PRD.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Command-line tool](docs/CLI.md)
 - [Decision records](docs/decisions/README.md)
 - [Releasing](docs/RELEASING.md)
 - [Changelog](CHANGELOG.md)

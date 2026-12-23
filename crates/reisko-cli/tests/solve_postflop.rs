@@ -1,0 +1,428 @@
+//! Tests of `reisko solve postflop`. They run the built command.
+
+mod common;
+
+use common::{TestResult, list, number, numbers, reisko, reisko_args, shape, solve, text};
+use serde_json::{Value, json};
+
+/// A river subgame with an empty range, a pot and a stack still to add.
+const RIVER: &str = "solve postflop --board Ks7d4c3h2s";
+
+/// A small turn subgame with one bet size and one raise size.
+const TURN: &str = "postflop --board Ks7d4c3h --oop KK,77,AK,QJs --ip AA,44,KQ,T9s --pot 60 \
+                    --stack 180 --bet-sizes 0.5 --raise-sizes 1 --max-raises 1";
+
+/// Returns the arguments of a river subgame in which only the player out of
+/// position can bet, with one size and no raises: the half-street game.
+fn half_street(range: &str, pot: &str, bet: &str) -> String {
+    format!(
+        "postflop --board Ks7d4c3h2s --oop {range} --ip AhKh --pot {pot} --stack 100000 \
+         --oop-bet-sizes {bet} --ip-bet-sizes none --raise-sizes none --max-raises 0 --no-all-in"
+    )
+}
+
+/// Returns the index of the hand of a player that holds the given card.
+fn hand_with(result: &Value, player: &str, card: &str) -> TestResult<usize> {
+    list(result, &format!("/hands/{player}"))?
+        .iter()
+        .position(|hand| {
+            hand["hand"]
+                .as_str()
+                .is_some_and(|name| name.contains(card))
+        })
+        .ok_or_else(|| format!("no hand with {card}").into())
+}
+
+/// Returns the decision that is reached by the given actions.
+fn decision<'a>(result: &'a Value, path: &Value) -> TestResult<&'a Value> {
+    list(result, "/decisions")?
+        .iter()
+        .find(|decision| decision["path"] == *path)
+        .ok_or_else(|| format!("no decision after {path}").into())
+}
+
+#[test]
+fn the_half_street_game_matches_its_closed_form() -> TestResult {
+    // The player out of position holds three kings with probability q and
+    // queen high otherwise. The player in position holds top pair. With pot
+    // P and bet B the closed form is: bluff with probability
+    // q / (1 - q) * B / (P + B), call with probability P / (P + B), and the
+    // bettor wins q * P + q * P * B / (P + B) on average.
+    let cases = [
+        ("KcKd:0.5,QhJh:0.5", "100", "1", 0.5),
+        ("KcKd:0.5,QhJh:0.5", "100", "0.5", 0.5),
+        ("KcKd:0.25,QhJh:0.75", "300", "2", 0.25),
+        ("KcKd:0.4,QhJh:0.6", "90", "0.33", 0.4),
+    ];
+    for (range, pot_text, bet_text, nuts) in cases {
+        let line = half_street(range, pot_text, bet_text);
+        let result = solve(&format!("{line} --target 0.0001 --max-iterations 4000"))?;
+        assert_eq!(result["kind"], json!("postflop"), "{range}");
+        assert_eq!(result["settings"]["street"], json!("river"));
+        assert_eq!(result["report"]["converged"], json!(true), "{range}");
+        assert!(number(&result, "/report/exploitability_share")? <= 1e-4);
+
+        let root = decision(&result, &json!([]))?;
+        assert_eq!(root["node"], json!(0));
+        assert_eq!(root["player"], json!("out_of_position"));
+        assert_eq!(root["actions"][0]["action"], json!("check"));
+        assert_eq!(root["actions"][0]["amount"], Value::Null);
+        assert_eq!(root["actions"][1]["action"], json!("bet"));
+        assert_eq!(list(root, "/actions")?.len(), 2);
+
+        let pot = number(&result, "/settings/pot")?;
+        let bet = number(root, "/actions/1/amount")?;
+        let bluff = nuts / (1.0 - nuts) * bet / (pot + bet);
+        let call = pot / (pot + bet);
+        let value = nuts * pot + nuts * pot * bet / (pot + bet);
+
+        let tolerance = 5e-3;
+        let kings = hand_with(&result, "out_of_position", "Kc")?;
+        let queen_high = hand_with(&result, "out_of_position", "Qh")?;
+        let bets = numbers(root, "/actions/1/frequencies")?;
+        assert!(bets[kings] > 1.0 - tolerance, "{range}: {bets:?}");
+        assert!(
+            (bets[queen_high] - bluff).abs() < tolerance,
+            "{range}: {bets:?}"
+        );
+
+        let path = json!([{ "action": "bet", "amount": root["actions"][1]["amount"] }]);
+        let facing_bet = decision(&result, &path)?;
+        assert_eq!(facing_bet["player"], json!("in_position"));
+        assert_eq!(facing_bet["actions"][0]["action"], json!("fold"));
+        assert_eq!(facing_bet["actions"][1]["action"], json!("call"));
+        let calls = number(facing_bet, "/actions/1/frequencies/0")?;
+        assert!((calls - call).abs() < tolerance, "{range}: {calls}");
+
+        let reached = number(&result, "/report/values/out_of_position")?;
+        assert!(
+            (reached - value).abs() < tolerance * pot,
+            "{range}: {reached}"
+        );
+        let other = number(&result, "/report/values/in_position")?;
+        assert!((reached + other - pot).abs() < 1e-6, "{range}");
+
+        // The value of the range is the mean of the values of its hands.
+        let hands = list(&result, "/hands/out_of_position")?;
+        let mean = number(&hands[kings], "/value")? * nuts
+            + number(&hands[queen_high], "/value")? * (1.0 - nuts);
+        assert!((mean - reached).abs() < 1e-6, "{range}: {mean}");
+        assert_eq!(hands[kings]["weight"], json!(nuts));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_subgame_lists_every_decision_of_the_turn() -> TestResult {
+    let run = reisko(&format!("solve {TURN}"))?;
+    let result = run.json()?;
+    assert_eq!(result["settings"]["street"], json!("turn"));
+    assert_eq!(result["settings"]["board"], json!(["Ks", "7d", "4c", "3h"]));
+    let ranges = json!({ "out_of_position": "KK,77,AK,QJs", "in_position": "AA,44,KQ,T9s" });
+    assert_eq!(result["settings"]["ranges"], ranges);
+    assert_eq!(result["report"]["converged"], json!(true));
+    assert!(number(&result, "/report/exploitability_share")? <= 0.003);
+
+    // Hands that hold a board card are left out. Three of the six pairs of
+    // kings are left, three pairs of sevens, twelve of the sixteen hands of
+    // ace-king and four of queen-jack suited.
+    let first = list(&result, "/hands/out_of_position")?;
+    assert_eq!(first.len(), 3 + 3 + 12 + 4);
+
+    // Without rake the two values sum to the starting pot.
+    let values = [
+        number(&result, "/report/values/out_of_position")?,
+        number(&result, "/report/values/in_position")?,
+    ];
+    assert!((values[0] + values[1] - 60.0).abs() < 1e-6);
+    assert!(number(&result, "/report/memory_bytes")? > 0.0);
+
+    // Every decision has a frequency and a value for every hand of the
+    // player who acts, and the frequencies of a hand sum to one.
+    let decisions = list(&result, "/decisions")?;
+    let mut last_node = None;
+    let mut paths = Vec::new();
+    for decision in decisions {
+        let player = text(decision, "/player")?;
+        let hands = list(&result, &format!("/hands/{player}"))?.len();
+        let mut sums = vec![0.0; hands];
+        for action in list(decision, "/actions")? {
+            let frequencies = numbers(action, "/frequencies")?;
+            assert_eq!(frequencies.len(), hands);
+            assert_eq!(numbers(action, "/values")?.len(), hands);
+            for (sum, frequency) in sums.iter_mut().zip(frequencies) {
+                assert!((0.0..=1.0).contains(&frequency));
+                *sum += frequency;
+            }
+        }
+        assert!(sums.iter().all(|sum| (sum - 1.0).abs() < 1e-6), "{sums:?}");
+
+        // The decisions are in the order of the tree, and the players
+        // alternate along a path.
+        let node = decision["node"].as_u64();
+        assert!(node > last_node);
+        last_node = node;
+        let path: Vec<&str> = list(decision, "/path")?
+            .iter()
+            .map(|step| step["action"].as_str().unwrap_or("?"))
+            .collect();
+        let acts_first = path.len().is_multiple_of(2);
+        assert_eq!(player == "out_of_position", acts_first, "{path:?}");
+        paths.push(path.join(" "));
+    }
+
+    // A bet is half the pot, 30 chips. A raise of the pot would put in 150
+    // of the 180 chips, which is above the all-in threshold of the tree, so
+    // the only raise is the all-in. The decisions of the river are not
+    // listed.
+    let expected = [
+        "",
+        "check",
+        "check bet",
+        "check bet all_in",
+        "check all_in",
+        "bet",
+        "bet all_in",
+        "all_in",
+    ];
+    assert_eq!(paths, expected);
+
+    // `--root-only` prints the first decision and nothing else changes.
+    let root_only = solve(&format!("{TURN} --root-only"))?;
+    assert_eq!(list(&root_only, "/decisions")?, &decisions[..1]);
+    assert_eq!(root_only["report"], result["report"]);
+    assert_eq!(root_only["hands"], result["hands"]);
+    assert_eq!(root_only["settings"], result["settings"]);
+
+    // The same arguments give the same bytes, with any number of threads.
+    assert_eq!(reisko(&format!("solve {TURN}"))?.stdout, run.stdout);
+    let threaded = reisko(&format!("solve {TURN} --threads 3"))?;
+    assert_eq!(threaded.status, Some(0));
+    assert_eq!(threaded.stdout, run.stdout);
+    Ok(())
+}
+
+#[test]
+fn rake_is_taken_from_the_pot() -> TestResult {
+    // Without bets the hands are shown down for the pot of 100 chips. A
+    // rake of 5 percent takes 5 chips, and a cap of 3 chips takes 3.
+    let base = "postflop --board Ks7d4c3h2s --oop AA --ip QQ --pot 100 --stack 200 \
+                --bet-sizes none --raise-sizes none --no-all-in";
+    for (rake, paid) in [
+        ("", 0.0),
+        ("--rake 0.05", 5.0),
+        ("--rake 0.05 --rake-cap 3", 3.0),
+    ] {
+        let result = solve(&format!("{base} {rake}"))?;
+        let winner = number(&result, "/report/values/out_of_position")?;
+        let loser = number(&result, "/report/values/in_position")?;
+        assert!((winner - (100.0 - paid)).abs() < 1e-9, "{rake}: {winner}");
+        assert!(loser.abs() < 1e-9, "{rake}: {loser}");
+        assert_eq!(result["report"]["exploitability"], json!(0.0));
+        assert_eq!(result["settings"]["all_in"], json!(false));
+    }
+    let capped = solve(&format!("{base} --rake 0.05 --rake-cap 3"))?;
+    assert_eq!(capped["settings"]["rake"], json!(0.05));
+    assert_eq!(capped["settings"]["rake_cap"], json!(3));
+    let uncapped = solve(&format!("{base} --rake 0.05"))?;
+    assert_eq!(uncapped["settings"]["rake_cap"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn the_shape_of_the_result_is_pinned() -> TestResult {
+    // The target of 0 is never reached, so the solve runs all iterations.
+    let game = half_street("KcKd:0.5,QhJh:0.5", "100", "0.75");
+    let line = format!("solve {game} --target 0 --max-iterations 100");
+    let pretty = reisko(&format!("{line} --pretty"))?;
+    pretty.json()?;
+    let expected = include_str!("data/solve_postflop.json");
+    assert_eq!(shape(&pretty.stdout), expected);
+
+    // Without `--pretty` the same result is written on one line.
+    let compact = reisko(&line)?;
+    assert_eq!(compact.stdout.lines().count(), 1);
+    assert_eq!(compact.json()?, pretty.json()?);
+    Ok(())
+}
+
+#[test]
+fn a_solve_above_the_memory_limit_is_refused() -> TestResult {
+    let solved = solve(TURN)?;
+    let needed = solved["report"]["memory_bytes"].as_u64().ok_or("memory")?;
+    assert!(needed > 100_000);
+
+    // One byte less than needed: refused with the needed bytes, before the
+    // solve allocates.
+    let below = needed - 1;
+    let run = reisko(&format!("solve {TURN} --memory-limit {below}"))?;
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.stdout, "");
+    let message = format!(
+        "error: the solve needs {needed} bytes, above the memory limit of {below} bytes; raise \
+         --memory-limit or use fewer sizes, fewer raises or narrower ranges\n"
+    );
+    assert_eq!(run.stderr, message);
+
+    // Exactly the needed bytes are enough.
+    let run = reisko(&format!("solve {TURN} --memory-limit {needed}"))?;
+    assert_eq!(run.json()?, solved);
+
+    // A limit below the size of the betting tree is refused before the
+    // tree is built.
+    let run = reisko(&format!("solve {TURN} --memory-limit 2kB"))?;
+    assert_eq!(run.status, Some(1));
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr.starts_with("error: the betting tree has "),
+        "{run:?}"
+    );
+    assert!(
+        run.stderr.contains("above the memory limit of 2000 bytes"),
+        "{run:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_spots_are_rejected() -> TestResult {
+    let cases = [
+        // Every hand of a range holds a board card.
+        (
+            "--oop KsKd --ip AK --pot 100 --stack 200",
+            "the OOP range has no hands left after removing the board cards",
+        ),
+        (
+            "--oop AK --ip 7d7h,7d7c --pot 100 --stack 200",
+            "the IP range has no hands left after removing the board cards",
+        ),
+        // Both players hold the same two cards.
+        (
+            "--oop AhAd --ip AhAd --pot 100 --stack 200",
+            "the two ranges have no pair of hands without a shared card",
+        ),
+        (
+            "--oop AA --ip QQ --pot 0 --stack 200",
+            "the betting tree is invalid: the starting pot must be at least 1 chip",
+        ),
+        (
+            "--oop AA --ip QQ --pot 100 --stack 200 --rake 1.5",
+            "the betting tree is invalid: the rake rate must be from 0 to 1",
+        ),
+        (
+            "--oop AA --ip QQ --pot 100 --stack 200 --rake -0.1",
+            "the betting tree is invalid: the rake rate must be from 0 to 1",
+        ),
+        (
+            "--oop AA --ip QQ --pot 100 --stack 200 --bet-sizes 101",
+            "a bet or raise size must be a positive number of at most 100 pots",
+        ),
+        (
+            "--oop AA --ip QQ --pot 4000000000 --stack 4000000000",
+            "the pot and the stacks exceed the largest supported chip count",
+        ),
+    ];
+    for (line, message) in cases {
+        let run = reisko(&format!("{RIVER} {line}"))?;
+        assert_eq!(run.status, Some(1), "{line}: {run:?}");
+        assert_eq!(run.stdout, "", "{line}");
+        assert!(run.stderr.starts_with("error: "), "{line}: {run:?}");
+        assert!(run.stderr.contains(message), "{line}: {run:?}");
+        assert_eq!(run.stderr.lines().count(), 1, "{line}: {run:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_command_lines_are_rejected() -> TestResult {
+    let spot = "--oop AA --ip QQ --pot 100 --stack 200";
+    let cases = [
+        // A card that does not exist.
+        (
+            format!("--board Ks7d4x {spot}"),
+            "invalid value 'Ks7d4x' for '--board <CARDS>'",
+        ),
+        // Boards that fit no street.
+        (
+            format!("--board Ks7d {spot}"),
+            "a board has 3 cards for a flop, 4 for a turn or 5 for a river, got 2",
+        ),
+        (format!("--board Ks7d4c3h2s2d {spot}"), "got 6"),
+        (
+            format!("--board Ks7d4cKs {spot}"),
+            "the card Ks is on the board twice",
+        ),
+        // Ranges that are not range notation.
+        (
+            "--board Ks7d4c --oop AA,AKx --ip QQ --pot 100 --stack 200".to_owned(),
+            "invalid value 'AA,AKx' for '--oop <RANGE>'",
+        ),
+        (
+            "--board Ks7d4c --oop AA --ip QQ:2 --pot 100 --stack 200".to_owned(),
+            "invalid value 'QQ:2' for '--ip <RANGE>'",
+        ),
+        // Numbers that are out of range or not numbers.
+        (
+            "--board Ks7d4c --oop AA --ip QQ --pot -5 --stack 200".to_owned(),
+            "--pot",
+        ),
+        (
+            "--board Ks7d4c --oop AA --ip QQ --pot 100 --stack 1.5".to_owned(),
+            "invalid value '1.5' for '--stack <CHIPS>'",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --bet-sizes 0.5,-1"),
+            "expected sizes above 0",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --ip-raise-sizes 0"),
+            "invalid value '0' for '--ip-raise-sizes <LIST>'",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --target -1"),
+            "expected a number of at least 0",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --max-raises 256"),
+            "invalid value '256' for '--max-raises <COUNT>'",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --threads 0"),
+            "invalid value '0' for '--threads <COUNT>'",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --memory-limit 1TB"),
+            "expected a number of bytes with an optional unit",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --rake-cap 5"),
+            "--rake <RATE>",
+        ),
+        // Missing and unknown arguments.
+        (
+            "--board Ks7d4c --oop AA --ip QQ --pot 100".to_owned(),
+            "--stack <CHIPS>",
+        ),
+        (
+            format!("--board Ks7d4c {spot} --depth 3"),
+            "unexpected argument '--depth'",
+        ),
+    ];
+    for (line, message) in &cases {
+        let run = reisko(&format!("solve postflop {line}"))?;
+        assert_eq!(run.status, Some(2), "{line}: {run:?}");
+        assert_eq!(run.stdout, "", "{line}");
+        assert!(run.stderr.starts_with("error: "), "{line}: {run:?}");
+        assert!(run.stderr.contains(message), "{line}: {run:?}");
+    }
+
+    // An empty range.
+    let run = reisko_args(&[
+        "solve", "postflop", "--board", "Ks7d4c", "--oop", "", "--ip", "QQ", "--pot", "100",
+        "--stack", "200",
+    ])?;
+    assert_eq!(run.status, Some(2), "{run:?}");
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("for '--oop <RANGE>'"), "{run:?}");
+    Ok(())
+}
