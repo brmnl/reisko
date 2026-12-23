@@ -17,7 +17,8 @@ Crates so far:
   for two-player zero-sum games.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
-- `reisko-pushfold`: ICM prize equity (Malmuth-Harville) for 2 to 9 players.
+- `reisko-pushfold`: ICM prize equity (Malmuth-Harville) for 2 to 9 players,
+  and the exact preflop all-in equity between the 169 hand classes.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
