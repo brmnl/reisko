@@ -1,0 +1,25 @@
+[package]
+name = "reisko-values"
+description = "Position values for the Reisko GTO Solver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+reisko-pushfold = { workspace = true }
+reisko-ranges = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true
