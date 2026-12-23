@@ -389,6 +389,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-pushfold"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-ranges"
 version = "0.1.0"
 dependencies = [
