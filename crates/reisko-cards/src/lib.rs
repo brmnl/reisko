@@ -9,6 +9,10 @@
 //! the ten of diamonds. A [`Deck`] is an ordered sequence of distinct cards
 //! with reproducible and secure shuffles.
 //!
+//! Suits have no strength in Hold'em. [`canonicalize`] maps boards and hands
+//! that differ only by a renaming of suits to one canonical form, and
+//! [`canonical_flops`] lists the 1,755 strategically distinct flops.
+//!
 //! # Examples
 //!
 //! ```
@@ -36,10 +40,14 @@
 
 mod card;
 mod deck;
+mod isomorphism;
 mod rank;
 mod suit;
 
 pub use card::{Card, ParseCardError};
 pub use deck::{Deck, DeckError, DrawError};
+pub use isomorphism::{
+    CanonicalFlop, SuitPermutation, canonical_flop, canonical_flops, canonicalize,
+};
 pub use rank::Rank;
 pub use suit::Suit;

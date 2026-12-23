@@ -1,6 +1,6 @@
 [package]
 name = "reisko-cards"
-description = "Cards, ranks, suits and decks for the Reisko GTO Solver"
+description = "Cards, decks, shuffles and suit isomorphism for the Reisko GTO Solver"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
