@@ -30,7 +30,7 @@ proptest = { workspace = true }
 reisko-ranges = { workspace = true }
 
 [[bench]]
-name = "river"
+name = "subgames"
 harness = false
 
 [lints]

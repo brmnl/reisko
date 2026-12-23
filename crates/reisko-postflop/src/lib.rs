@@ -5,7 +5,13 @@
 //! strategy for it with Discounted CFR and measures how far the strategy is
 //! from equilibrium with an exact best response.
 //!
-//! This version solves subgames that start on the river.
+//! A subgame starts on the flop, the turn or the river, as its betting tree
+//! says. Every later board card is dealt as a chance event.
+//! [`Solver::with_threads`] spreads the work below the first dealt card over
+//! several threads without changing the result.
+//!
+//! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
+//! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same subgame and settings always give the same result.

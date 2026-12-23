@@ -17,9 +17,6 @@ pub enum PostflopError {
     /// A card occurs more than once on the board.
     #[error("duplicate card on the board: {0}")]
     DuplicateCard(Card),
-    /// The betting tree starts on a street this solver does not support yet.
-    #[error("subgames that start on the {0} are not supported yet")]
-    UnsupportedStreet(reisko_tree::Street),
     /// The betting tree has rake, which this solver does not support yet.
     #[error("betting trees with rake are not supported yet")]
     RakeNotSupported,
@@ -35,6 +32,14 @@ pub enum PostflopError {
     /// A player has no hands left after removing the board cards.
     #[error("the {0} range has no hands left after removing the board cards")]
     EmptyRange(Position),
+    /// The solver would need more memory than the given limit.
+    #[error("the solve needs {needed} bytes, above the limit of {limit} bytes")]
+    MemoryLimit {
+        /// The number of bytes the solver would allocate.
+        needed: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
     /// No hand of one player can be dealt together with a hand of the other,
     /// because every pair shares a card.
     #[error("the two ranges have no pair of hands without a shared card")]

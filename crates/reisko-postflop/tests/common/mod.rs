@@ -6,15 +6,17 @@
 use reisko_cards::Card;
 use reisko_cfr::{Game, Player, StateKind};
 use reisko_eval::{WeightedHand, evaluate_unchecked};
-use reisko_postflop::Subgame;
+use reisko_postflop::{Solver, Subgame};
 use reisko_tree::{NodeId, NodeKind, Position};
 
-/// A river subgame written out as a game of the generic CFR engine.
+/// A subgame written out as a game of the generic CFR engine.
 ///
 /// Chance deals one hand to each player, in proportion to the product of the
 /// range weights, among the pairs of hands without a shared card. The betting
-/// follows the tree of the subgame. A player's information set is their hand
-/// and the node of the tree.
+/// follows the tree of the subgame. Between the streets chance deals the next
+/// board card from the cards that are neither on the board nor in a hand. A
+/// player's information set is their hand, the node of the tree and the
+/// cards dealt so far.
 ///
 /// The generic engine needs a zero-sum game. The payoffs of the subgame sum
 /// to the starting pot, so the utility is the payoff of the player out of
@@ -24,6 +26,17 @@ pub(crate) struct Explicit<'a> {
     /// The pairs of hand indices that can be dealt, with their
     /// probabilities.
     deals: Vec<([usize; 2], f64)>,
+}
+
+/// A state of the explicit game.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExplicitState {
+    /// The index of the deal, once the hands are dealt.
+    deal: Option<usize>,
+    /// The node of the betting tree.
+    node: NodeId,
+    /// The board cards dealt after the start of the subgame, in order.
+    dealt: [Option<Card>; 2],
 }
 
 impl<'a> Explicit<'a> {
@@ -49,16 +62,45 @@ impl<'a> Explicit<'a> {
         Explicit { subgame, deals }
     }
 
-    /// Returns the key of the information set of a hand at a node.
-    pub(crate) fn key(position: Position, hand: usize, node: NodeId) -> String {
-        format!("{position}:{hand}:{node}")
+    /// Returns the key of the information set of a hand at a node, after the
+    /// given dealt cards.
+    pub(crate) fn key(position: Position, hand: usize, node: NodeId, dealt: &[Card]) -> String {
+        let cards: String = dealt.iter().map(ToString::to_string).collect();
+        format!("{position}:{hand}:{node}:{cards}")
+    }
+
+    /// Returns the cards of both hands of a deal.
+    fn held(&self, deal: [usize; 2]) -> Vec<Card> {
+        Position::ALL
+            .iter()
+            .flat_map(|&position| self.subgame.hands(position)[deal[position.index()]])
+            .collect()
+    }
+
+    /// Returns the cards that can come next for a deal after the given
+    /// cards.
+    fn next_cards(&self, deal: [usize; 2], dealt: &[Card]) -> Vec<Card> {
+        let held = self.held(deal);
+        Card::all()
+            .filter(|card| {
+                !self.subgame.board().contains(card)
+                    && !held.contains(card)
+                    && !dealt.contains(card)
+            })
+            .collect()
+    }
+
+    /// Returns `true` if all five board cards are known.
+    fn board_complete(&self, dealt: &[Card]) -> bool {
+        self.subgame.board().len() + dealt.len() == 5
     }
 
     /// Returns the winner of a showdown between two hands, or `None` for a
     /// split pot.
-    fn winner(&self, deal: [usize; 2]) -> Option<Position> {
+    fn winner(&self, deal: [usize; 2], dealt: &[Card]) -> Option<Position> {
         let strength = |position: Position| {
             let mut cards = self.subgame.board().to_vec();
+            cards.extend_from_slice(dealt);
             cards.extend_from_slice(&self.subgame.hands(position)[deal[position.index()]]);
             evaluate_unchecked(&cards)
         };
@@ -68,18 +110,32 @@ impl<'a> Explicit<'a> {
             std::cmp::Ordering::Equal => None,
         }
     }
+
+    fn card_chance(&self, deal: [usize; 2], dealt: &[Card]) -> StateKind {
+        let count = self.next_cards(deal, dealt).len();
+        let mut share = 0.0;
+        for _ in 0..count {
+            share += 1.0;
+        }
+        StateKind::Chance {
+            probabilities: vec![1.0 / share; count],
+        }
+    }
 }
 
 impl Game for Explicit<'_> {
-    /// The index of the deal, if the hands are dealt, and the tree node.
-    type State = (Option<usize>, NodeId);
+    type State = ExplicitState;
 
-    fn initial_state(&self) -> Self::State {
-        (None, 0)
+    fn initial_state(&self) -> ExplicitState {
+        ExplicitState {
+            deal: None,
+            node: 0,
+            dealt: [None, None],
+        }
     }
 
-    fn kind(&self, state: &Self::State) -> StateKind {
-        let &(Some(deal), node) = state else {
+    fn kind(&self, state: &ExplicitState) -> StateKind {
+        let Some(deal) = state.deal else {
             return StateKind::Chance {
                 probabilities: self
                     .deals
@@ -89,8 +145,15 @@ impl Game for Explicit<'_> {
             };
         };
         let hands = self.deals[deal].0;
+        let dealt: Vec<Card> = state.dealt.iter().flatten().copied().collect();
         let tree = self.subgame.tree();
-        match tree.nodes()[node].kind() {
+        let terminal = |winner| {
+            let payoffs = tree.payoffs(state.node, winner).unwrap_or([f64::NAN; 2]);
+            StateKind::Terminal {
+                utility: payoffs[0] - self.subgame.starting_pot() / 2.0,
+            }
+        };
+        match tree.nodes()[state.node].kind() {
             NodeKind::Decision {
                 player, actions, ..
             } => StateKind::Decision {
@@ -99,30 +162,105 @@ impl Game for Explicit<'_> {
                     Position::InPosition => Player::Second,
                 },
                 actions: actions.len(),
-                info_set: Explicit::key(*player, hands[player.index()], node),
+                info_set: Explicit::key(*player, hands[player.index()], state.node, &dealt),
             },
-            NodeKind::Fold { .. } | NodeKind::Showdown => {
-                let payoffs = tree
-                    .payoffs(node, self.winner(hands))
-                    .unwrap_or([f64::NAN; 2]);
-                StateKind::Terminal {
-                    utility: payoffs[0] - self.subgame.starting_pot() / 2.0,
-                }
+            NodeKind::Fold { .. } => terminal(None),
+            NodeKind::Showdown if self.board_complete(&dealt) => {
+                terminal(self.winner(hands, &dealt))
             }
-            // A river tree has no chance nodes.
-            NodeKind::Chance { .. } => StateKind::Terminal { utility: f64::NAN },
+            // The players are all-in before the river, or the betting of a
+            // street is over: the next card is dealt.
+            NodeKind::Showdown | NodeKind::Chance { .. } => self.card_chance(hands, &dealt),
         }
     }
 
-    fn next_state(&self, state: &Self::State, index: usize) -> Self::State {
-        let &(Some(deal), node) = state else {
-            return (Some(index), 0);
+    fn next_state(&self, state: &ExplicitState, index: usize) -> ExplicitState {
+        let Some(deal) = state.deal else {
+            return ExplicitState {
+                deal: Some(index),
+                ..*state
+            };
         };
-        match self.subgame.tree().nodes()[node].kind() {
-            NodeKind::Decision { children, .. } => (Some(deal), children[index]),
-            _ => *state,
+        let hands = self.deals[deal].0;
+        let dealt: Vec<Card> = state.dealt.iter().flatten().copied().collect();
+        // The state after the next card is dealt.
+        let with_card = || {
+            let mut next = state.dealt;
+            if let Some(slot) = next.iter_mut().find(|slot| slot.is_none()) {
+                *slot = self.next_cards(hands, &dealt).get(index).copied();
+            }
+            next
+        };
+        match self.subgame.tree().nodes()[state.node].kind() {
+            NodeKind::Decision { children, .. } => ExplicitState {
+                node: children[index],
+                ..*state
+            },
+            NodeKind::Chance { child } => ExplicitState {
+                node: *child,
+                dealt: with_card(),
+                ..*state
+            },
+            NodeKind::Showdown => ExplicitState {
+                dealt: with_card(),
+                ..*state
+            },
+            NodeKind::Fold { .. } => *state,
         }
     }
+}
+
+/// Returns every ordered list of `count` different cards that are not on the
+/// board.
+fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
+    let mut lists: Vec<Vec<Card>> = vec![Vec::new()];
+    for _ in 0..count {
+        lists = lists
+            .into_iter()
+            .flat_map(|list| {
+                Card::all()
+                    .filter(|card| !board.contains(card) && !list.contains(card))
+                    .map(|card| {
+                        let mut longer = list.clone();
+                        longer.push(card);
+                        longer
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    lists
+}
+
+/// Loads the average strategy of the vector solver into a strategy of the
+/// generic tree of the same subgame.
+pub(crate) fn transfer(solver: &Solver, tree: &reisko_cfr::GameTree) -> reisko_cfr::Strategy {
+    let mut strategy = tree.uniform_strategy();
+    let subgame = solver.subgame();
+    let start = subgame.tree().config().start_street();
+    for (node, tree_node) in subgame.tree().nodes().iter().enumerate() {
+        let NodeKind::Decision { player, .. } = tree_node.kind() else {
+            continue;
+        };
+        // A node is reached once for every list of cards dealt since the
+        // start of the subgame.
+        let depth = tree_node.street().index() - start.index();
+        for dealt in deals_of(subgame.board(), depth) {
+            let Some(node_strategy) = solver.strategy_at(node, &dealt) else {
+                continue;
+            };
+            for hand in 0..subgame.hands(*player).len() {
+                let Some(probabilities) = node_strategy.hand(hand) else {
+                    continue;
+                };
+                // A hand that is never dealt on this board has no information
+                // set in the generic game: it is blocked by a dealt card or
+                // by every hand of the other player.
+                let _ = strategy.set(&Explicit::key(*player, hand, node, &dealt), &probabilities);
+            }
+        }
+    }
+    strategy
 }
 
 /// Parses a list of hands with weights, such as `[("Kc Kd", 1.0)]`. A hand
