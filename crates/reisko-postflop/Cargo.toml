@@ -33,5 +33,9 @@ reisko-ranges = { workspace = true }
 name = "subgames"
 harness = false
 
+[[bench]]
+name = "targets"
+harness = false
+
 [lints]
 workspace = true

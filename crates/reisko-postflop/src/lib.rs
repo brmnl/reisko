@@ -25,6 +25,9 @@
 //!
 //! [`Solver::strategy_at`] returns the strategy of a decision on any board,
 //! and [`Solver::action_values_at`] the value of each action for each hand.
+//! [`Solver::hand_values_at`] and [`Solver::best_response_hand_values_at`]
+//! return the value of each hand at any node, which a later re-solve of the
+//! game below that node starts from.
 //!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
