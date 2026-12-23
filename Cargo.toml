@@ -58,3 +58,6 @@ opt-level = 3
 
 [profile.dev.package.reisko-postflop]
 opt-level = 3
+
+[profile.dev.package.reisko-pushfold]
+opt-level = 3
