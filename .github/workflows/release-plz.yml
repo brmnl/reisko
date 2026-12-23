@@ -20,7 +20,7 @@ jobs:
   # workflows. Close and reopen the release pull request to run CI on it.
   release-pr:
     name: Release pull request
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       pull-requests: write
@@ -60,7 +60,7 @@ jobs:
   release:
     name: Release
     if: vars.RELEASE_ENABLED == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: release
     permissions:
       contents: write

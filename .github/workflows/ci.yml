@@ -24,7 +24,7 @@ jobs:
   # first crate is added.
   workspace:
     name: Workspace
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       has-crates: ${{ steps.members.outputs.has-crates }}
     steps:
@@ -48,7 +48,7 @@ jobs:
     name: Format
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +62,7 @@ jobs:
     name: Clippy
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,7 +76,7 @@ jobs:
     name: Test
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,7 +96,7 @@ jobs:
     name: MSRV
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,7 +120,7 @@ jobs:
     name: Docs
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
@@ -136,7 +136,7 @@ jobs:
     name: cargo-deny
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,7 +154,7 @@ jobs:
     name: Coverage
     needs: workspace
     if: needs.workspace.outputs.has-crates == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -178,7 +178,7 @@ jobs:
 
   typos:
     name: Typos
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,7 +192,7 @@ jobs:
 
   zizmor:
     name: Workflow audit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -223,7 +223,7 @@ jobs:
       - coverage
       - typos
       - zizmor
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Check job results
         env:
