@@ -19,7 +19,7 @@ use reisko_cli::Job;
 use reisko_postflop::Solver;
 use reisko_store::{BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, ValueBlock, hand_index};
 use reisko_tree::{NodeKind, Street};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::SCHEMA;
 use crate::cli::{GenerateArgs, ResumeArgs, RunArgs};
@@ -82,25 +82,41 @@ struct Shares {
 
 /// The report of a pack: what the solve of every flop reached. It is
 /// written next to the pack.
-#[derive(Debug, Serialize)]
-struct Report<'a> {
-    schema: u32,
-    kind: &'static str,
-    job: &'a str,
-    generated: &'a str,
-    solver_version: &'a str,
-    target: f64,
-    max_iterations: u64,
-    flops: Vec<FlopReport>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Report {
+    pub(crate) schema: u32,
+    pub(crate) kind: String,
+    pub(crate) job: String,
+    pub(crate) generated: String,
+    pub(crate) solver_version: String,
+    pub(crate) target: f64,
+    pub(crate) max_iterations: u64,
+    pub(crate) flops: Vec<FlopReport>,
 }
 
 /// What the solve of one flop reached.
-#[derive(Debug, Serialize)]
-struct FlopReport {
-    flop: String,
-    iterations: u64,
-    exploitability_share: f64,
-    converged: bool,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FlopReport {
+    pub(crate) flop: String,
+    pub(crate) iterations: u64,
+    pub(crate) exploitability_share: f64,
+    pub(crate) converged: bool,
+}
+
+/// The frequencies and the values of the actions of one decision of a flop
+/// for all 1,176 hands, hand by hand in the order of a block.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Table {
+    /// The number of the decision node in the betting tree.
+    pub(crate) node: u32,
+    /// The number of actions of the decision.
+    pub(crate) actions: usize,
+    /// One frequency for every hand and action.
+    pub(crate) frequencies: Vec<f64>,
+    /// One value for every hand and action.
+    pub(crate) values: Vec<f64>,
 }
 
 /// Starts a job: checks it, creates its work directory and runs it.
@@ -166,10 +182,7 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
     let job = &work.job;
     let flops = job.flops();
     let target = job.solve_options().target();
-    let threads = match args.threads {
-        Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
-        None => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
-    };
+    let threads = threads(args.threads);
     let mut log = Log::new();
 
     let mut outcomes = parts(work, &mut log);
@@ -368,8 +381,17 @@ fn solve_missing(
     Ok(solved_now)
 }
 
+/// Returns the number of threads of a run: the number that was given, or
+/// the number of cores of the machine.
+pub(crate) fn threads(given: Option<u32>) -> usize {
+    match given {
+        Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
+        None => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+    }
+}
+
 /// Returns the path of the report of a pack.
-fn report_path(pack: &Path) -> PathBuf {
+pub(crate) fn report_path(pack: &Path) -> PathBuf {
     let mut name = pack.as_os_str().to_owned();
     name.push(REPORT_SUFFIX);
     PathBuf::from(name)
@@ -381,10 +403,10 @@ fn report_text(work: &WorkDir, solved: &[([Card; 3], Outcome)]) -> Result<String
     let options = work.job.solve_options();
     let report = Report {
         schema: SCHEMA,
-        kind: "report",
-        job: work.job.name(),
-        generated: &work.state.date,
-        solver_version: SOLVER_VERSION,
+        kind: String::from("report"),
+        job: work.job.name().to_owned(),
+        generated: work.state.date.clone(),
+        solver_version: SOLVER_VERSION.to_owned(),
         target: options.target(),
         max_iterations: options.max_iterations(),
         flops: solved
@@ -405,6 +427,25 @@ fn report_text(work: &WorkDir, solved: &[([Card; 3], Outcome)]) -> Result<String
 
 /// Solves one flop and returns its blocks and what the solve reached.
 fn solve_flop(job: &Job, flop: [Card; 3], threads: usize) -> Result<(Blocks, Outcome), CliError> {
+    let (tables, outcome) = solve_tables(job, flop, threads)?;
+    let blocks = encode(job, flop, &tables).map_err(|reason| CliError::Flop {
+        flop: flop_name(flop),
+        reason,
+    })?;
+    Ok((blocks, outcome))
+}
+
+/// Solves one flop as a job says and returns the strategy of every decision
+/// of the flop and what the solve reached.
+///
+/// The solver uses no clock and no randomness, and its result does not
+/// depend on the number of threads. So the same job and flop give the same
+/// numbers on every machine.
+pub(crate) fn solve_tables(
+    job: &Job,
+    flop: [Card; 3],
+    threads: usize,
+) -> Result<(Vec<Table>, Outcome), CliError> {
     let invalid = |reason: String| CliError::Flop {
         flop: flop_name(flop),
         reason,
@@ -421,29 +462,29 @@ fn solve_flop(job: &Job, flop: [Card; 3], threads: usize) -> Result<(Blocks, Out
             "the exploitability is not a number of at least 0",
         )));
     }
-    let blocks = blocks(job, &solver, flop).map_err(invalid)?;
+    let tables = tables(&solver, flop).map_err(invalid)?;
     let outcome = Outcome {
         iterations: report.iterations(),
         share,
         converged: report.converged(),
     };
-    Ok((blocks, outcome))
+    Ok((tables, outcome))
 }
 
-/// Returns the blocks of a solved flop: for every decision of the flop, the
-/// frequencies and the values of the actions for all 1,176 hands.
+/// Returns the strategy of a solved flop: for every decision of the flop,
+/// the frequencies and the values of the actions for all 1,176 hands.
 ///
 /// A hand of the range of the acting player gets what the solver holds for
 /// it. A hand that is not in the range gets the same frequency for every
 /// action and the value 0, which is also what the solver gives a hand that
 /// never reaches a decision.
 ///
-/// The strategy is checked before it is stored: every frequency is from 0
-/// to 1, the frequencies of a hand sum to one, and every value is finite.
-fn blocks(job: &Job, solver: &Solver, flop: [Card; 3]) -> Result<Blocks, String> {
+/// The strategy is checked: every frequency is from 0 to 1, the
+/// frequencies of a hand sum to one, and every value is finite.
+fn tables(solver: &Solver, flop: [Card; 3]) -> Result<Vec<Table>, String> {
     let ids = flop.map(Card::id);
     let subgame = solver.subgame();
-    let mut blocks = Vec::new();
+    let mut tables = Vec::new();
     for (id, node) in subgame.tree().nodes().iter().enumerate() {
         let NodeKind::Decision {
             player, children, ..
@@ -484,20 +525,38 @@ fn blocks(job: &Job, solver: &Solver, flop: [Card; 3]) -> Result<Blocks, String>
             frequencies[place * actions..][..actions].copy_from_slice(&of_hand);
             values[place * actions..][..actions].copy_from_slice(&worth);
         }
-        let node = u32::try_from(id).map_err(|_| String::from("the tree has too many nodes"))?;
+        tables.push(Table {
+            node: u32::try_from(id).map_err(|_| String::from("the tree has too many nodes"))?,
+            actions,
+            frequencies,
+            values,
+        });
+    }
+    Ok(tables)
+}
+
+/// Returns the blocks of a flop from the strategy of its decisions, with
+/// the precision of the job.
+fn encode(job: &Job, flop: [Card; 3], tables: &[Table]) -> Result<Blocks, String> {
+    let ids = flop.map(Card::id);
+    let mut blocks = Vec::with_capacity(2 * tables.len());
+    for table in tables {
         let stored = |kind: BlockKind, block: Result<Vec<u8>, reisko_store::BlockError>| {
-            let key = Key::new(ids, node, kind).map_err(|error| error.to_string())?;
+            let key = Key::new(ids, table.node, kind).map_err(|error| error.to_string())?;
             let block = block.map_err(|error| error.to_string())?;
             Ok::<_, String>((key, block))
         };
-        let frequency_bits = precision(job.frequency_bits());
         blocks.push(stored(
             BlockKind::FREQUENCIES,
-            FrequencyBlock::encode(&frequencies, actions, frequency_bits),
+            FrequencyBlock::encode(
+                &table.frequencies,
+                table.actions,
+                precision(job.frequency_bits()),
+            ),
         )?);
         blocks.push(stored(
             BlockKind::VALUES,
-            ValueBlock::encode(&values, actions, precision(job.value_bits())),
+            ValueBlock::encode(&table.values, table.actions, precision(job.value_bits())),
         )?);
     }
     Ok(blocks)

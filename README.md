@@ -17,8 +17,8 @@ Crates so far:
   for two-player zero-sum games.
 - `reisko-cli`: the command `reisko`, which solves a single push/fold or
   postflop spot, estimates the memory, the storage and the time of a
-  library job and generates the pack of a job, and the job files that
-  describe such a job.
+  library job, generates the pack of a job, and checks, shows and compares
+  packs, and the job files that describe such a job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
@@ -125,6 +125,18 @@ gives the same pack, byte for byte:
 ```sh
 target/release/reisko generate jobs/button-vs-big-blind.json --out button.pack
 target/release/reisko resume button.pack.work
+```
+
+Four commands check and show packs. `verify` checks the structure, the
+hashes and the manifest of a pack and solves a sample of its flops again.
+`inspect` shows the manifest or a decision on a flop, `coverage` lists the
+flops that are solved and missing, and `diff` compares two packs:
+
+```sh
+target/release/reisko verify button.pack
+target/release/reisko inspect button.pack --flop Ks7d4c --line check,bet
+target/release/reisko coverage button.pack
+target/release/reisko diff button-v1.pack button-v2.pack
 ```
 
 Every command lists its arguments with `--help`. The arguments, the exit

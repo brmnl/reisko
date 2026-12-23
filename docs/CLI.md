@@ -2,7 +2,7 @@
 
 The crate `reisko-cli` builds the command `reisko`. This page describes its
 commands, its exit status, the format of job files, the work directory of a
-job and the format of its results.
+job, the checks of a pack and the format of its results.
 
 ```sh
 cargo build --release -p reisko-cli
@@ -16,14 +16,17 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
+- `verify`, `inspect`, `coverage` and `diff` write text for people. With
+  `--json` or `--pretty` they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
-  standard output.
+  standard output. The one exception is `verify`: its result says what is
+  wrong with a pack, so it is written also when the pack fails.
 - If the reader closes standard output early, the command ends quietly.
 
 | Exit status | Meaning |
 |---|---|
 | 0 | Success. Also for `--help` and `--version`. |
-| 1 | The spot or the job cannot be solved as given, a file cannot be read or written, a flop missed the target in a strict run, or the result could not be written. The message starts with `error:` and has one line. |
+| 1 | The spot or the job cannot be solved as given, a file cannot be read or written, a flop missed the target in a strict run, a pack is not valid, or the result could not be written. The message starts with `error:` and has one line. |
 | 2 | The command line is invalid: an unknown or missing argument, or a value that cannot be read. The message names the argument. |
 
 The same arguments give the same output on every run of `solve`. It reads
@@ -237,7 +240,7 @@ every level.
 | `solve.max_iterations` | `1000` | Largest number of iterations of a flop. |
 | `solve.storage` | `"full"` | How the solver stores its numbers: `"full"`, or `"compact"` with about 55 to 65 percent of the memory and more time per iteration. |
 | `solve.memory_limit` | `1073741824` | Largest memory of the solve of one flop in bytes. The default is 1 GiB. |
-| `solve.threads` | `1` | Number of threads that work on a flop, from 1 to 1,024. `estimate` times its iterations with it. `generate` and `resume` use all cores or their `--threads` instead. The result of a solve does not depend on it. |
+| `solve.threads` | `1` | Number of threads that work on a flop, from 1 to 1,024. The commands use all cores or their `--threads` instead. The result of a solve does not depend on it. |
 | `pack.frequency_bits` | `16` | Bits of a stored action frequency: 8 or 16. |
 | `pack.value_bits` | `16` | Bits of a stored action value: 8 or 16. |
 | `data.license` | required | The license of the data of the pack. |
@@ -333,6 +336,7 @@ reisko estimate jobs/button.json --no-calibration
 | `--calibration-iterations <COUNT>` | 2 | Iterations that are timed on each measured flop, from 1 to 1,000. |
 | `--sample <COUNT>` | 2 | Flops of each flop type that are measured. |
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
+| `--threads <COUNT>` | all cores | Number of threads of the timed iterations. It replaces `solve.threads` of the job, as it does for `generate`, so the estimate is for the same number of threads. |
 | `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. |
 | `--pretty` | off | Indent the JSON. |
 
@@ -356,7 +360,8 @@ The job is read and checked as described above. Then:
   length of the manifest is computed from the job with placeholders for the
   numbers that only a run knows, so it is close but not exact.
 - **Time.** On each measured flop the given number of iterations and one
-  check of the exploitability are timed, with the threads of the job. The
+  check of the exploitability are timed, with all cores or the number of
+  `--threads`. The
   time of a flop is then the iterations times the time of one, plus a check
   at the start and after every tenth iteration. How many iterations a
   target needs is not known before a solve, so the time is a range for the
@@ -521,6 +526,241 @@ stopped starts again.
 A job is finished by the same version of the tool that started it. A work
 directory of another version is refused, because another version of the
 solver could give other numbers.
+
+## `reisko verify`
+
+Checks a pack and solves a sample of its flops again.
+
+```sh
+reisko verify packs/button.pack
+reisko verify packs/button.pack --sample 10 --seed 7 --json
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--sample <COUNT>` | 2 | Number of flops that are solved again. 0 leaves the accuracy check out. |
+| `--all` | off | Solve every flop again. |
+| `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
+| `--threads <COUNT>` | all cores | Number of threads that work on a flop. |
+| `--allow-missed` | off | Accept flops that are above the target of the job. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The checks, in this order:
+
+1. **Structure.** The header, the index, the checksum of every block, the
+   manifest and the two content hashes of the manifest. A changed byte
+   anywhere in the file fails here, and the checks stop.
+2. **Manifest.** The settings of the manifest are a valid job. Without the
+   job the checks stop.
+3. **Blocks.** Every flop of the pack is a flop of the job, and every flop
+   of the job is in the pack. Every flop has a block of frequencies and a
+   block of values for every decision of the flop street of the betting
+   tree of the job, with the number of actions of the decision, 1,176
+   hands and the precision of the job. Every block decodes. The manifest
+   states an exploitability for every flop.
+4. **Report.** If `<PACK>.report.json` exists, it is of the same job, it
+   lists the flops of the pack, and it states the exploitability of the
+   manifest for each of them. A pack without a report passes.
+5. **Target.** No flop is above the target exploitability of the job.
+   `generate` stores such a flop and names it. `--allow-missed` accepts
+   it.
+6. **Accuracy.** A sample of the flops is solved again from the job in the
+   manifest, with the solver of this version.
+
+### What accurate means
+
+The solver is deterministic: the same job and flop give the same numbers on
+every machine and with every number of threads. So a new solve gives the
+numbers that `generate` stored. A flop is accurate if:
+
+- every stored frequency is within the error of the quantization of the
+  frequency that the solve gives: a part of a step of 1/256 or 1/65,536,
+  depending on the number of actions;
+- every stored value is within half a step of the range of the values of
+  its block of the value that the solve gives;
+- the solve reaches exactly the exploitability that the manifest states;
+- the solve takes the iterations that the report states, if there is a
+  report.
+
+This shows that the pack holds what the job computes, and it catches a pack
+whose numbers were changed while its checksums and hashes were kept valid.
+The exploitability that is checked is that of the solved strategy before it
+is stored with 8 or 16 bits. `verify` does not compute the exploitability
+of the stored strategy itself. That would need a solver that takes the
+strategy of the flop from the pack and solves only the later streets, which
+the postflop solver does not offer yet.
+
+A pack of another version of the tool cannot be solved again, because
+another version of the solver may give other numbers. The accuracy check
+then fails with a message that says so. `--sample 0` checks the rest.
+
+### Result and exit status
+
+The result is written to standard output also for a pack that fails,
+because it says what is wrong. The exit status is 1 if a check finds a
+problem, and one line on standard error names the first one:
+
+```text
+error: packs/button.pack: the pack is not valid: flop 4c7dKh, node 0: the stored frequency of the hand KdAd for the action 1 is 0.25, and the solve gives 0.9907257206536688; the difference of 0.7407257206536688 is above the error of 0.001953125001 that the quantization allows
+```
+
+As text:
+
+```text
+pack: packs/tiny.pack
+structure: 87321 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
+job: tiny
+report: packs/tiny.pack.report.json
+target: 0.500 percent of the pot; worst flop 0.104 percent, mean 0.073 percent; 0 above the target
+accuracy: 2 of 3 flops solved again, picked with the seed 0
+  2c9cTc: 0.035 percent after 10 iterations; largest difference of a frequency 0.001591 (allowed 0.001953), of a value 0.001257 chips (allowed 0.001375): as stored
+  3c8d8h: 0.079 percent after 10 iterations; largest difference of a frequency 0.001816 (allowed 0.001953), of a value 0.000959 chips (allowed 0.001002): as stored
+result: valid
+```
+
+While flops are solved again, one line per flop is written to standard
+error.
+
+## `reisko inspect`
+
+Shows the manifest of a pack, or a decision on a flop.
+
+```sh
+# The manifest with the job that made the pack.
+reisko inspect packs/button.pack
+
+# The first decision on a flop, for every hand of the range.
+reisko inspect packs/button.pack --flop Ks7d4c
+
+# The decision after a check and a bet, for one hand.
+reisko inspect packs/button.pack --flop Ks7d4c --line check,bet:50 --hand KhKd
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--flop <CARDS>` | none | The flop of the decision to show, with any suits. Without it the manifest is shown. |
+| `--node <NUMBER>` | 0 | The node number of the decision in the betting tree. |
+| `--line <ACTIONS>` | none | The actions that lead to the decision, in place of `--node`. |
+| `--hand <CARDS>` | the range | The hand to show. Without it every hand of the range of the player who acts is shown. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+A line is the actions from the start of the flop, separated by commas:
+`fold`, `check`, `call`, `bet`, `raise` or `all_in`. The chips of an action
+follow a colon, as in `bet:50`. They are needed only if the decision has
+more than one action of that name. The view of a decision lists its actions
+with the node that each leads to, so a tree can be walked step by step. A
+pack holds the decisions of the flop street only.
+
+The flop and the hand are given with their real suits. The pack holds the
+flop in its canonical form, and the suits of the hand are renamed with it.
+
+```text
+pack: packs/tiny.pack
+flop: Ks7d4c (stored as 4c7dKh)
+node 9 after check,bet:50: out_of_position acts, pot 150
+  fold leads to node 10 (fold)
+  call leads to node 11 (next_card)
+frequencies of the actions | values of the actions in chips
+hand   weight      fold      call |      fold      call
+AsAh    1.000    0.0742    0.9258 |     0.000   130.134
+KhKd    1.000    0.0000    1.0000 |     0.000   144.057
+```
+
+The weight is that of the hand in the range of the job. A hand that is not
+in the range has the weight 0, the same frequency for every action and the
+value 0. A value is the expected result of the hand in chips for the
+action, from the start of the flop and with the pot at that start, as the
+solver reports it.
+
+## `reisko coverage`
+
+Lists which flops of a situation are solved and which are missing.
+
+```sh
+reisko coverage packs/button.pack
+reisko coverage packs/button-1.pack packs/button-2.pack --list
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>...` | required | One or more pack files of one situation. |
+| `--list` | off | List every missing flop in the text, also if there are more than 20. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The flops of the packs are compared with all 1,755 strategically distinct
+flops, by flop type, and with the flops that the jobs of the packs list.
+Flops that more than one pack holds are listed, and so are the flops whose
+manifest states an exploitability above the target of the job.
+
+`coverage` reads the index and the manifest of a pack, not its blocks. Use
+`verify` to check a pack.
+
+Packs are of the same situation if their jobs are the same apart from the
+name, the description, the flops, the license and origin, the memory limit
+and the number of threads. A pack of another situation is refused with the
+field that differs.
+
+```text
+pack: packs/tiny.pack
+all flops: 3 of 1755 solved, 1752 missing
+flops of the job: 3 of 3 solved, 0 missing
+  rainbow: 1 of 286 solved, 285 missing
+  two_tone: 0 of 858 solved, 858 missing
+  monotone: 1 of 286 solved, 285 missing
+  paired: 1 of 312 solved, 311 missing
+  trips: 0 of 13 solved, 13 missing
+missing of all flops: 1752 flops; --list shows them
+target: 0.500 percent of the pot; no flop is above it
+```
+
+## `reisko diff`
+
+Compares two packs, for example two versions of the pack of a situation.
+
+```sh
+reisko diff packs/button-v1.pack packs/button-v2.pack --top 20
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<A>`, `<B>` | required | The two pack files. |
+| `--top <COUNT>` | 10 | Number of the largest differences that are listed, for frequencies and for values. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+Three things are compared:
+
+- **Manifest and settings.** The format version, the solver version, the
+  date, the license and the origin, and every field of the two jobs, field
+  by field.
+- **Flops.** The flops in both packs, only in the first and only in the
+  second, and the flops in both for which the manifests state another
+  exploitability.
+- **Numbers.** For every block that both packs hold with the same number
+  of actions and hands, the decoded frequencies or values are compared.
+  The result counts the numbers that differ and lists the largest
+  differences with their flop, node, hand and action. Blocks that only one
+  pack holds, or that have another shape, are counted.
+
+Two packs with another precision differ in most numbers by the error of
+the quantization. The exit status is 0 also if the packs differ. The field
+`identical` of the JSON says whether they hold the same.
+
+```text
+a: packs/v2.pack
+b: packs/v1.pack
+manifest: 1 fields differ
+  generated: "2027-01-01" | "2026-12-23"
+settings: 1 fields differ
+  solve.target: 0.002 | 0.005
+flops: 2 in both, 0 only in a, 1 only in b
+  only in b: 2c9cTc
+blocks of the flops in both: 16 compared, 1 of them differ; 0 only in a, 0 only in b, 0 of another shape
+frequencies: 2 differ, the largest difference is 0.742188
+  4c7dKh node 0 hand KdAd action 0: 0.750000 | 0.007812, difference 0.742188
+values: 0 differ, the largest difference is 0.000000
+```
 
 ## Result format
 
@@ -783,7 +1023,7 @@ The example is shortened where it shows `"..."`.
 | `storage.pack_bytes` | The size of the pack: the header of 96 bytes, the bytes of all flops and the manifest. |
 | `time.calibrated` | `false` with `--no-calibration`. |
 | `time.calibration_iterations` | The iterations that were timed on each measured flop. 0 without calibration. |
-| `time.threads` | The threads of the job, which the calibration used. |
+| `time.threads` | The number of threads that the calibration used. |
 | `time.iterations` | The assumed iterations of a flop: `low` and `high` as given, capped at the iteration limit of the job, and `limit`, the iteration limit. |
 | `time.seconds` | The time of the whole job in seconds for each of the three numbers of iterations. `null` without calibration. |
 | `time.method` | How the time was estimated, in words. |
@@ -836,3 +1076,205 @@ machine that does other work at the same time gives longer times.
 | `exploitability_share` | The target of the job, and the worst and the mean exploitability of the solved flops, as shares of the pot. `null` while no flop is solved. |
 
 The paths are written as they were given.
+
+### Verify
+
+```json
+{
+  "schema": 1,
+  "kind": "verify",
+  "pack": "packs/tiny.pack",
+  "valid": true,
+  "problem_count": 0,
+  "problems": [],
+  "structure": {
+    "bytes": 87321,
+    "format_version": 1,
+    "solver_version": "0.1.0",
+    "generated": "2026-12-23",
+    "job": "tiny",
+    "flops": 3,
+    "blocks": 24
+  },
+  "report": "packs/tiny.pack.report.json",
+  "target": {
+    "target": 0.005,
+    "worst": 0.0010440236189766387,
+    "mean": 0.0007288023227469499,
+    "missed": []
+  },
+  "accuracy": {
+    "seed": 0,
+    "sampled": 1,
+    "of": 3,
+    "threads": 2,
+    "flops": [
+      {
+        "flop": "2c9cTc",
+        "iterations": 10,
+        "exploitability_share": 0.0003498840636107836,
+        "largest_frequency_difference": 0.0015907863,
+        "frequency_bound": 0.001953125001,
+        "largest_value_difference": 0.0012573242,
+        "value_bound": 0.001375,
+        "accurate": true
+      }
+    ]
+  }
+}
+```
+
+The numbers of the example are shortened.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `"verify"`. |
+| `valid` | `true` if no check found a problem. |
+| `problem_count` | The number of problems. |
+| `problems[]` | The first 50 problems: the `check` that found it (`structure`, `manifest`, `blocks`, `report`, `target` or `accuracy`), the `flop` and the `node` if it is about one, and the `reason`. |
+| `structure` | What the pack is. `null` if the file is not a valid pack. `job` is `null` if the settings are not a job. |
+| `report` | The path of the report that was read. `null` if there is none. |
+| `target` | The target of the job, the worst and the mean exploitability that the manifest states, and the flops above the target. |
+| `accuracy` | The flops that were solved again. `null` if none was. |
+| `accuracy.sampled`, `accuracy.of` | The number of flops that were solved again, and the number of flops they were picked from: those whose blocks passed the checks. |
+| `accuracy.flops[].iterations`, `exploitability_share` | What the new solve took and reached. |
+| `accuracy.flops[].largest_frequency_difference`, `frequency_bound` | The largest difference between a stored frequency and the solved one, and the error that the quantization allows. |
+| `accuracy.flops[].largest_value_difference`, `value_bound` | The same for the values, in chips. The bound is the largest of the blocks of the flop. |
+| `accuracy.flops[].accurate` | `true` if the flop passed. |
+
+### Inspect
+
+The manifest of a pack:
+
+```json
+{
+  "schema": 1,
+  "kind": "manifest",
+  "pack": "packs/tiny.pack",
+  "format_version": 1,
+  "solver_version": "0.1.0",
+  "generated": "2026-12-23",
+  "license": "CC-BY-4.0",
+  "origin": { "generated_by": "Example Lab", "job": "tiny.json" },
+  "content": { "index_sha256": "8427...", "blocks_sha256": "185c..." },
+  "flops": 3,
+  "blocks": 24,
+  "exploitability_share": {
+    "target": 0.005,
+    "worst": 0.0010440236189766387,
+    "mean": 0.0007288023227469499,
+    "above_target": 0
+  },
+  "job": { "schema": 1, "name": "tiny", "...": "..." }
+}
+```
+
+`job` is the full job of the manifest. `exploitability_share` is `null` for
+a pack without flops.
+
+A decision:
+
+```json
+{
+  "schema": 1,
+  "kind": "decision",
+  "pack": "packs/tiny.pack",
+  "flop": "Ks7d4c",
+  "canonical_flop": "4c7dKh",
+  "node": 9,
+  "line": [
+    { "action": "check", "amount": null },
+    { "action": "bet", "amount": 50 }
+  ],
+  "player": "out_of_position",
+  "pot": 150,
+  "actions": [
+    { "action": "fold", "amount": null, "node": 10, "leads_to": "fold", "stored": false },
+    { "action": "call", "amount": null, "node": 11, "leads_to": "next_card", "stored": false }
+  ],
+  "hands": [
+    { "hand": "KhKd", "weight": 1.0, "frequencies": [0.0, 1.0], "values": [0.0, 144.057] }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `flop`, `canonical_flop` | The flop as it was given, and as the pack holds it. |
+| `node` | The node number of the decision in the betting tree. |
+| `line` | The actions that lead to the decision from the start of the flop. |
+| `player`, `pot` | Who acts, and the chips in the pot. |
+| `actions[]` | The actions of the decision, the `node` that each leads to, what happens there (`decision`, `next_card`, `fold` or `showdown`), and whether the pack holds that node. |
+| `hands[]` | The hand that was asked for, or every hand of the range of the player who acts that holds no card of the flop. `frequencies` and `values` have one number for every action. |
+
+### Coverage
+
+```json
+{
+  "schema": 1,
+  "kind": "coverage",
+  "packs": ["packs/tiny.pack"],
+  "all": { "count": 1755, "solved": 3, "missing": 1752 },
+  "job": { "count": 3, "solved": 3, "missing": 0 },
+  "types": [
+    { "type": "rainbow", "count": 286, "solved": 1, "missing": 285 },
+    "..."
+  ],
+  "missing": ["2c2d2h", "..."],
+  "missing_of_job": [],
+  "more_than_once": [],
+  "target": 0.005,
+  "missed_target": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `all` | All strategically distinct flops: how many the packs hold and how many they do not. |
+| `job` | The same for the flops that the jobs of the packs list. |
+| `types[]` | The same for the flops of each flop type. |
+| `missing`, `missing_of_job` | The flops that no pack holds, of all flops and of the flops of the jobs. |
+| `more_than_once` | The flops that more than one pack holds. |
+| `target` | The target exploitability of the job. |
+| `missed_target[]` | The flops whose manifest states an exploitability above the target, with that exploitability. |
+
+### Diff
+
+```json
+{
+  "schema": 1,
+  "kind": "diff",
+  "a": "packs/v1.pack",
+  "b": "packs/v2.pack",
+  "identical": false,
+  "manifest": [{ "field": "generated", "a": "2026-12-23", "b": "2027-01-01" }],
+  "settings": [{ "field": "solve.target", "a": 0.005, "b": 0.002 }],
+  "flops": { "both": 2, "only_a": ["2c9cTc"], "only_b": [], "other_exploitability": [] },
+  "blocks": { "compared": 16, "different": 1, "only_a": 0, "only_b": 0, "other_shape": 0 },
+  "frequencies": {
+    "different": 2,
+    "largest": 0.7421875,
+    "differences": [
+      {
+        "flop": "4c7dKh",
+        "node": 0,
+        "hand": "KdAd",
+        "action": 0,
+        "a": 0.0078125,
+        "b": 0.75,
+        "difference": 0.7421875
+      }
+    ]
+  },
+  "values": { "different": 0, "largest": 0.0, "differences": [] }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `identical` | `true` if the manifests, the flops and all blocks are the same. |
+| `manifest[]`, `settings[]` | The fields that differ, with the value in each pack. A field that a pack does not have is `null` there. A list is compared as a whole. |
+| `flops` | The number of flops in both packs, the flops in one pack only, and the flops in both with another exploitability in the manifest. |
+| `blocks.compared` | Blocks of the shared flops that both packs hold in the same shape. `different` of them have other bytes. |
+| `blocks.only_a`, `only_b`, `other_shape` | Blocks of the shared flops that one pack does not hold, or that have another number of actions or hands. Their numbers are not compared. |
+| `frequencies`, `values` | The number of numbers that differ, the largest difference, and the largest differences with their flop, node, hand and action, the largest first. `action` counts the actions of the decision from 0. |

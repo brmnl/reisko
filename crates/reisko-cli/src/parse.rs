@@ -55,6 +55,38 @@ pub(crate) fn board(text: &str) -> Result<Board, String> {
     Ok(Board { cards, street })
 }
 
+/// A flop of three different cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlopArg(pub(crate) [Card; 3]);
+
+/// Parses a flop, such as `Ks7d4c`.
+pub(crate) fn flop(text: &str) -> Result<FlopArg, String> {
+    let cards = Card::parse_list(text).map_err(|error| error.to_string())?;
+    let &[first, second, third] = cards.as_slice() else {
+        return Err(String::from("a flop has three cards, such as Ks7d4c"));
+    };
+    if first == second || first == third || second == third {
+        return Err(String::from("a flop has three different cards"));
+    }
+    Ok(FlopArg([first, second, third]))
+}
+
+/// A hand of two different cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HandArg(pub(crate) [Card; 2]);
+
+/// Parses a hand, such as `AhQh`.
+pub(crate) fn hand(text: &str) -> Result<HandArg, String> {
+    let cards = Card::parse_list(text).map_err(|error| error.to_string())?;
+    let &[first, second] = cards.as_slice() else {
+        return Err(String::from("a hand has two cards, such as AhQh"));
+    };
+    if first == second {
+        return Err(String::from("a hand has two different cards"));
+    }
+    Ok(HandArg([first, second]))
+}
+
 /// A range as it was written on the command line, with its hands.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RangeArg {
@@ -185,6 +217,23 @@ mod tests {
         assert!(error.contains("twice"), "{error}");
         let error = board("Ks 7d").unwrap_err();
         assert!(error.contains("got 2"), "{error}");
+    }
+
+    #[test]
+    fn flops_and_hands_have_different_cards() {
+        let cards = Card::parse_list("Ks 7d 4c").unwrap();
+        assert_eq!(flop("Ks7d4c"), Ok(FlopArg([cards[0], cards[1], cards[2]])));
+        assert_eq!(
+            flop(" Ks 7d, 4c "),
+            Ok(FlopArg([cards[0], cards[1], cards[2]]))
+        );
+        for text in ["", "Ks7d", "Ks7d4c3h", "Ks7dKs", "Ks7d4x"] {
+            assert!(flop(text).is_err(), "{text}");
+        }
+        assert_eq!(hand("Ks7d"), Ok(HandArg([cards[0], cards[1]])));
+        for text in ["", "Ks", "Ks7d4c", "KsKs", "Kx7d"] {
+            assert!(hand(text).is_err(), "{text}");
+        }
     }
 
     #[test]

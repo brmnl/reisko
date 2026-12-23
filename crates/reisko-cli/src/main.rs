@@ -12,7 +12,8 @@
 //! The command `estimate` reads a job file and predicts the memory, the
 //! storage and the time of the job on this machine. The command `generate`
 //! solves the flops of a job and writes a pack, and `resume` goes on with a
-//! job that was stopped.
+//! job that was stopped. The commands `verify`, `inspect`, `coverage` and
+//! `diff` check and show packs.
 //!
 //! The arguments, the exit status, the shape of the JSON and the format of
 //! a job file are described in `docs/CLI.md` of the repository.
@@ -30,22 +31,28 @@
 //! depends only on the job, the date and the name of the job file.
 
 mod cli;
+mod coverage;
 mod date;
+mod diff;
 mod error;
 mod estimate;
+mod flops;
 mod generate;
 mod input;
+mod inspect;
 mod output;
+mod packs;
 mod parse;
 mod postflop;
 mod pushfold;
+mod verify;
 mod work;
 
 use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command, Spot};
+use crate::cli::{Cli, Command, Spot, ViewArgs};
 use crate::error::CliError;
 
 /// The version of the shape of the JSON that the commands write. It is the
@@ -63,6 +70,19 @@ fn main() -> ExitCode {
     }
 }
 
+/// Writes a result as text, or as JSON if that was asked for.
+fn show<T: serde::Serialize>(
+    view: &ViewArgs,
+    result: &T,
+    text: impl FnOnce() -> String,
+) -> Result<(), CliError> {
+    if view.json || view.pretty {
+        output::json(result, view.pretty)
+    } else {
+        output::text(&text())
+    }
+}
+
 /// Runs a command and writes its result.
 fn run(command: &Command) -> Result<(), CliError> {
     match command {
@@ -72,6 +92,25 @@ fn run(command: &Command) -> Result<(), CliError> {
         }
         Command::Generate(args) => output::json(&generate::generate(args)?, args.run.output.pretty),
         Command::Resume(args) => output::json(&generate::resume(args)?, args.run.output.pretty),
+        Command::Verify(args) => {
+            // The result of `verify` is written also for a pack that fails
+            // a check. It says what is wrong.
+            let result = verify::verify(args)?;
+            show(&args.view, &result, || result.text())?;
+            result.failure().map_or(Ok(()), Err)
+        }
+        Command::Inspect(args) => {
+            let result = inspect::inspect(args)?;
+            show(&args.view, &result, || result.text())
+        }
+        Command::Coverage(args) => {
+            let result = coverage::coverage(args)?;
+            show(&args.view, &result, || result.text(args.list))
+        }
+        Command::Diff(args) => {
+            let result = diff::diff(args)?;
+            show(&args.view, &result, || result.text())
+        }
         Command::Solve { spot } => match spot {
             Spot::Pushfold(args) => output::json(&pushfold::solve(args)?, args.output.pretty),
             Spot::Postflop(args) => output::json(&postflop::solve(args)?, args.output.pretty),
