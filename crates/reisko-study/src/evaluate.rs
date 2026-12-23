@@ -1,0 +1,641 @@
+use reisko_cards::{Card, canonical_flop};
+use reisko_reader::Lookup;
+use reisko_tree::{Action, NodeId, Position};
+
+use crate::library::{DecisionPoint, Library, StudyError};
+use crate::translate::translate;
+
+/// What to do with a bet or a raise of a size that the tree does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OffTree {
+    /// The spot is not covered.
+    #[default]
+    NotCovered,
+    /// The size becomes a size of the tree. A bet below the smallest size
+    /// of the tree becomes the smallest one, and a bet above the largest
+    /// size the largest one. A bet between two sizes becomes the one that
+    /// the pseudo-harmonic mapping of Ganzfried and Sandholm (IJCAI 2013)
+    /// gives the larger probability: with the sizes `a` and `b` as shares
+    /// of the pot, the smaller one up to a bet of
+    /// `(a + b + 2ab) / (a + b + 2)`.
+    ///
+    /// A raise is compared by the chips that the player has put in on the
+    /// street after it. An all-in of the tree counts as its largest size.
+    /// The result of an evaluation lists every translation and is marked
+    /// as approximate.
+    Translate,
+}
+
+/// A decision to evaluate: a flop, the actions since the start of the
+/// flop, the hand of the player to act, and optionally the action that the
+/// player selected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    flop: [Card; 3],
+    hand: [Card; 2],
+    line: Vec<Action>,
+    selected: Option<Action>,
+    off_tree: OffTree,
+    big_blind: Option<f64>,
+}
+
+impl Spot {
+    /// Creates a spot at the start of a flop, with the actual cards of the
+    /// flop and of the hand.
+    #[must_use]
+    pub const fn new(flop: [Card; 3], hand: [Card; 2]) -> Spot {
+        Spot {
+            flop,
+            hand,
+            line: Vec::new(),
+            selected: None,
+            off_tree: OffTree::NotCovered,
+            big_blind: None,
+        }
+    }
+
+    /// Sets the actions since the start of the flop, in the order in which
+    /// they were taken.
+    #[must_use]
+    pub fn after(mut self, line: &[Action]) -> Spot {
+        self.line = line.to_vec();
+        self
+    }
+
+    /// Sets the action that the player selected. Its loss is part of the
+    /// result.
+    #[must_use]
+    pub const fn selecting(mut self, action: Action) -> Spot {
+        self.selected = Some(action);
+        self
+    }
+
+    /// Sets what happens with a bet or a raise of a size that the tree does
+    /// not have. The default is [`OffTree::NotCovered`].
+    #[must_use]
+    pub const fn with_off_tree(mut self, off_tree: OffTree) -> Spot {
+        self.off_tree = off_tree;
+        self
+    }
+
+    /// Sets the size of a big blind in the chips of the pack, so that a
+    /// loss is also stated in big blinds.
+    #[must_use]
+    pub const fn with_big_blind(mut self, chips: f64) -> Spot {
+        self.big_blind = Some(chips);
+        self
+    }
+
+    /// Returns the flop.
+    #[must_use]
+    pub const fn flop(&self) -> [Card; 3] {
+        self.flop
+    }
+
+    /// Returns the hand of the player to act.
+    #[must_use]
+    pub const fn hand(&self) -> [Card; 2] {
+        self.hand
+    }
+
+    /// Returns the actions since the start of the flop.
+    #[must_use]
+    pub fn line(&self) -> &[Action] {
+        &self.line
+    }
+
+    /// Returns the selected action, if any.
+    #[must_use]
+    pub const fn selected(&self) -> Option<Action> {
+        self.selected
+    }
+
+    /// Returns what happens with a size that the tree does not have.
+    #[must_use]
+    pub const fn off_tree(&self) -> OffTree {
+        self.off_tree
+    }
+
+    /// Returns the size of a big blind in chips, if it was set.
+    #[must_use]
+    pub const fn big_blind(&self) -> Option<f64> {
+        self.big_blind
+    }
+}
+
+/// Why a spot is not covered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NotCovered {
+    /// The pack does not hold the flop.
+    Flop,
+    /// The action at this place of the line, counted from 0, is not an
+    /// action of the tree there.
+    Line(usize),
+    /// The line leaves the flop: the decision is on the turn or the river,
+    /// or the hand is over. A pack holds the decisions of the flop.
+    AfterTheFlop,
+    /// The player to act does not hold the hand in the range of the
+    /// situation.
+    Hand,
+    /// The selected action is not an action of the tree at the decision.
+    Selected,
+    /// The pack holds the decision in an encoding that this version does
+    /// not read.
+    Unsupported,
+}
+
+/// A bet or a raise that was replaced by a size of the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Translation {
+    place: Option<usize>,
+    played: Action,
+    used: Action,
+}
+
+impl Translation {
+    /// Returns the place of the action in the line, counted from 0, or
+    /// `None` for the selected action.
+    #[must_use]
+    pub const fn place(&self) -> Option<usize> {
+        self.place
+    }
+
+    /// Returns the action as it was played.
+    #[must_use]
+    pub const fn played(&self) -> Action {
+        self.played
+    }
+
+    /// Returns the action of the tree that stands for it.
+    #[must_use]
+    pub const fn used(&self) -> Action {
+        self.used
+    }
+}
+
+/// An action of a decision with what the stored strategy says about it for
+/// a hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActionResult {
+    action: Action,
+    frequency: f64,
+    value: f64,
+}
+
+impl ActionResult {
+    /// Returns the action.
+    #[must_use]
+    pub const fn action(&self) -> Action {
+        self.action
+    }
+
+    /// Returns how often the stored strategy takes the action with the
+    /// hand, from 0 to 1.
+    #[must_use]
+    pub const fn frequency(&self) -> f64 {
+        self.frequency
+    }
+
+    /// Returns the value of the action for the hand in chips: the expected
+    /// result of the player who takes the action and follows the stored
+    /// strategy afterward, against the stored strategy of the other
+    /// player. It is counted from the start of the flop and includes the
+    /// pot at that point.
+    #[must_use]
+    pub const fn value(&self) -> f64 {
+        self.value
+    }
+}
+
+/// What a selected action loses against the best action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loss {
+    chips: f64,
+    big_blinds: Option<f64>,
+    pot_share: f64,
+}
+
+impl Loss {
+    /// Returns the loss in chips: the value of the best action less the
+    /// value of the selected one. It is never negative.
+    #[must_use]
+    pub const fn chips(&self) -> f64 {
+        self.chips
+    }
+
+    /// Returns the loss in big blinds, if the spot states the size of a
+    /// big blind.
+    #[must_use]
+    pub const fn big_blinds(&self) -> Option<f64> {
+        self.big_blinds
+    }
+
+    /// Returns the loss as a share of the pot at the decision.
+    #[must_use]
+    pub const fn pot_share(&self) -> f64 {
+        self.pot_share
+    }
+}
+
+/// The selected action of a spot and its loss.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Selected {
+    index: usize,
+    loss: Loss,
+}
+
+impl Selected {
+    /// Returns the index of the action of the tree that stands for the
+    /// selected action, in [`Evaluation::actions`].
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns what the action loses against the best action.
+    #[must_use]
+    pub const fn loss(&self) -> Loss {
+        self.loss
+    }
+}
+
+/// The kind of strategy that an evaluation compares with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReferenceKind {
+    /// A solution of the solver that is stored in a pack.
+    Stored,
+}
+
+/// The strategy that an evaluation compares with, and how accurate it is.
+///
+/// The settings of the solve are the job of the pack, which
+/// [`Library::job`] returns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reference {
+    kind: ReferenceKind,
+    exploitability_share: Option<f64>,
+    solver_version: String,
+    generated: String,
+    job: String,
+}
+
+impl Reference {
+    /// Returns the kind of the reference.
+    #[must_use]
+    pub const fn kind(&self) -> ReferenceKind {
+        self.kind
+    }
+
+    /// Returns the exploitability that the solve of the flop reached, as a
+    /// share of the pot at the start of the flop, or `None` if the manifest
+    /// of the pack does not state it.
+    #[must_use]
+    pub const fn exploitability_share(&self) -> Option<f64> {
+        self.exploitability_share
+    }
+
+    /// Returns the version of the solver that wrote the pack.
+    #[must_use]
+    pub fn solver_version(&self) -> &str {
+        &self.solver_version
+    }
+
+    /// Returns the date on which the pack was generated.
+    #[must_use]
+    pub fn generated(&self) -> &str {
+        &self.generated
+    }
+
+    /// Returns the name of the job of the pack.
+    #[must_use]
+    pub fn job(&self) -> &str {
+        &self.job
+    }
+}
+
+/// The evaluation of a decision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evaluation {
+    node: NodeId,
+    player: Position,
+    pot: u32,
+    actions: Vec<ActionResult>,
+    best: usize,
+    selected: Option<Selected>,
+    translations: Vec<Translation>,
+    reference: Reference,
+}
+
+impl Evaluation {
+    /// Returns the number of the decision node in the betting tree.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Returns the player who acts.
+    #[must_use]
+    pub const fn player(&self) -> Position {
+        self.player
+    }
+
+    /// Returns the chips in the pot at the decision.
+    #[must_use]
+    pub const fn pot(&self) -> u32 {
+        self.pot
+    }
+
+    /// Returns every action of the tree at the decision, with its
+    /// frequency and its value for the hand.
+    #[must_use]
+    pub fn actions(&self) -> &[ActionResult] {
+        &self.actions
+    }
+
+    /// Returns the index of the action with the highest value. If several
+    /// actions have the highest value, it is the first of them.
+    #[must_use]
+    pub const fn best(&self) -> usize {
+        self.best
+    }
+
+    /// Returns the value of the hand at the decision in chips: the values
+    /// of the actions weighted with their frequencies.
+    #[must_use]
+    pub fn value(&self) -> f64 {
+        self.actions
+            .iter()
+            .map(|action| action.frequency * action.value)
+            .sum()
+    }
+
+    /// Returns the selected action and its loss, if the spot selects an
+    /// action.
+    #[must_use]
+    pub const fn selected(&self) -> Option<Selected> {
+        self.selected
+    }
+
+    /// Returns the bets and raises of the spot that were replaced by sizes
+    /// of the tree.
+    #[must_use]
+    pub fn translations(&self) -> &[Translation] {
+        &self.translations
+    }
+
+    /// Returns `true` if a size was translated. The numbers then belong to
+    /// a spot that is close to the one asked for, not to that spot.
+    #[must_use]
+    pub fn is_approximate(&self) -> bool {
+        !self.translations.is_empty()
+    }
+
+    /// Returns the strategy that the evaluation compares with, and its
+    /// accuracy.
+    #[must_use]
+    pub const fn reference(&self) -> &Reference {
+        &self.reference
+    }
+}
+
+/// The result of [`Library::evaluate`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Evaluated {
+    /// The pack covers the spot.
+    Covered(Evaluation),
+    /// The pack does not cover the spot.
+    NotCovered(NotCovered),
+}
+
+impl Evaluated {
+    /// Returns the evaluation, or `None` if the spot is not covered.
+    #[must_use]
+    pub fn covered(self) -> Option<Evaluation> {
+        match self {
+            Evaluated::Covered(evaluation) => Some(evaluation),
+            Evaluated::NotCovered(_) => None,
+        }
+    }
+}
+
+/// Returns the chips of a bet, a raise or an all-in, or `None` for the
+/// other actions.
+const fn sized(action: Action) -> Option<u32> {
+    match action {
+        Action::Bet(chips) | Action::Raise(chips) | Action::AllIn(chips) => Some(chips),
+        Action::Fold | Action::Check | Action::Call => None,
+    }
+}
+
+/// Returns the index of the action with the highest value, and the first
+/// of them if several actions have it.
+fn best(actions: &[ActionResult]) -> usize {
+    let mut best = 0;
+    for (index, action) in actions.iter().enumerate() {
+        if action.value > actions[best].value {
+            best = index;
+        }
+    }
+    best
+}
+
+/// Returns the index of the action of a decision that stands for a played
+/// action, and whether it was translated. Returns `None` if no action of
+/// the tree stands for it.
+fn resolve(point: &DecisionPoint, played: Action, off_tree: OffTree) -> Option<(usize, bool)> {
+    let actions = point.actions();
+    if let Some(index) = actions.iter().position(|action| *action == played) {
+        return Some((index, false));
+    }
+    let chips = sized(played)?;
+    // The same chips under another name: a bet of all chips is the all-in.
+    if let Some(index) = actions
+        .iter()
+        .position(|action| sized(*action) == Some(chips))
+    {
+        return Some((index, false));
+    }
+    if off_tree == OffTree::NotCovered {
+        return None;
+    }
+    // The sizes of the tree are in rising order.
+    let sizes: Vec<(usize, u32)> = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, action)| Some((index, sized(*action)?)))
+        .collect();
+    let chips_of: Vec<u32> = sizes.iter().map(|(_, chips)| *chips).collect();
+    let used = translate(point.pot(), &chips_of, chips)?;
+    Some((sizes[used].0, true))
+}
+
+impl Library {
+    /// Returns the decision that the line of a spot leads to, and adds the
+    /// sizes that were translated on the way to `translations`.
+    fn locate(
+        &self,
+        spot: &Spot,
+        translations: &mut Vec<Translation>,
+    ) -> Result<&DecisionPoint, NotCovered> {
+        let mut point = self.at(0).ok_or(NotCovered::AfterTheFlop)?;
+        for (place, &played) in spot.line.iter().enumerate() {
+            let (index, translated) =
+                resolve(point, played, spot.off_tree).ok_or(NotCovered::Line(place))?;
+            if translated {
+                translations.push(Translation {
+                    place: Some(place),
+                    played,
+                    used: point.actions()[index],
+                });
+            }
+            point = self
+                .at(point.children()[index])
+                .ok_or(NotCovered::AfterTheFlop)?;
+        }
+        Ok(point)
+    }
+
+    /// Reads what the pack holds for the hand of a spot at a decision.
+    fn stored(
+        &self,
+        spot: &Spot,
+        point: &DecisionPoint,
+    ) -> Result<Result<Vec<ActionResult>, NotCovered>, StudyError> {
+        if self.job().range(point.player()).weight(spot.hand) <= 0.0 {
+            // A hand that holds a card of the flop is an error and not a
+            // hand outside the range.
+            reisko_reader::HandPlace::locate(spot.flop, spot.hand)?;
+            return Ok(Err(NotCovered::Hand));
+        }
+        let node = u32::try_from(point.node()).unwrap_or(u32::MAX);
+        let frequencies = self.reader().frequencies(spot.flop, node, spot.hand)?;
+        let values = self.reader().values(spot.flop, node, spot.hand)?;
+        let (frequencies, values) = match (frequencies, values) {
+            (Lookup::Found(frequencies), Lookup::Found(values)) => (frequencies, values),
+            (Lookup::Unsupported, _) | (_, Lookup::Unsupported) => {
+                return Ok(Err(NotCovered::Unsupported));
+            }
+            _ => return Ok(Err(NotCovered::Flop)),
+        };
+        let expected = point.actions().len();
+        for found in [frequencies.len(), values.len()] {
+            if found != expected {
+                return Err(StudyError::Shape {
+                    node: point.node(),
+                    expected,
+                    found,
+                });
+            }
+        }
+        Ok(Ok(point
+            .actions()
+            .iter()
+            .zip(frequencies.iter().zip(&values))
+            .map(|(&action, (&frequency, &value))| ActionResult {
+                action,
+                frequency,
+                value,
+            })
+            .collect()))
+    }
+
+    /// Evaluates a decision against the stored strategy.
+    ///
+    /// The result lists every action of the tree at the decision with its
+    /// frequency and its value for the hand, names the best action, and
+    /// states what the selected action loses against it. See
+    /// [`Evaluated::NotCovered`] and [`NotCovered`] for the spots that a
+    /// pack does not cover.
+    ///
+    /// The numbers are those that the solver wrote, within the precision
+    /// of the pack: a frequency within `Precision::frequency_error` and a
+    /// value within `Precision::value_error` times the range of the values
+    /// of its block. Both are defined in `reisko-store`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Reader`] if the cards of the spot are not all
+    /// different or the pack cannot be read, and [`StudyError::Shape`] if
+    /// the pack does not fit its own settings.
+    pub fn evaluate(&self, spot: &Spot) -> Result<Evaluated, StudyError> {
+        let mut translations = Vec::new();
+        let point = match self.locate(spot, &mut translations) {
+            Ok(point) => point,
+            Err(reason) => return Ok(Evaluated::NotCovered(reason)),
+        };
+        let actions = match self.stored(spot, point)? {
+            Ok(actions) => actions,
+            Err(reason) => return Ok(Evaluated::NotCovered(reason)),
+        };
+        let best = best(&actions);
+        let selected = match spot.selected {
+            None => None,
+            Some(played) => {
+                let Some((index, translated)) = resolve(point, played, spot.off_tree) else {
+                    return Ok(Evaluated::NotCovered(NotCovered::Selected));
+                };
+                if translated {
+                    translations.push(Translation {
+                        place: None,
+                        played,
+                        used: point.actions()[index],
+                    });
+                }
+                let chips = (actions[best].value - actions[index].value).max(0.0);
+                let big_blind = spot.big_blind.filter(|size| *size > 0.0);
+                Some(Selected {
+                    index,
+                    loss: Loss {
+                        chips,
+                        big_blinds: big_blind.map(|size| chips / size),
+                        pot_share: chips / f64::from(point.pot().max(1)),
+                    },
+                })
+            }
+        };
+        let info = self.reader().manifest().info();
+        let (canonical, _) = canonical_flop(spot.flop);
+        Ok(Evaluated::Covered(Evaluation {
+            node: point.node(),
+            player: point.player(),
+            pot: point.pot(),
+            actions,
+            best,
+            selected,
+            translations,
+            reference: Reference {
+                kind: ReferenceKind::Stored,
+                exploitability_share: info.exploitability(canonical.map(Card::id)),
+                solver_version: info.solver_version().to_owned(),
+                generated: info.generated().to_owned(),
+                job: self.job().name().to_owned(),
+            },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_best_action_is_the_first_with_the_highest_value() {
+        let actions = |values: &[f64]| -> Vec<ActionResult> {
+            values
+                .iter()
+                .map(|&value| ActionResult {
+                    action: Action::Check,
+                    frequency: 0.0,
+                    value,
+                })
+                .collect()
+        };
+        assert_eq!(best(&actions(&[1.0, 3.0, 2.0])), 1);
+        assert_eq!(best(&actions(&[-5.0, -7.0])), 0);
+        // Equal values: the first one.
+        assert_eq!(best(&actions(&[0.0, 0.0, 0.0])), 0);
+        assert_eq!(best(&actions(&[1.0, 4.0, 4.0, 2.0])), 1);
+    }
+}

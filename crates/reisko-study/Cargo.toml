@@ -1,0 +1,33 @@
+[package]
+name = "reisko-study"
+description = "Study functions of the Reisko GTO Solver: the evaluation of decisions against stored solutions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+reisko-cards = { workspace = true }
+reisko-job = { workspace = true }
+reisko-ranges = { workspace = true }
+reisko-reader = { workspace = true }
+reisko-tree = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# The tests solve a small job and write the pack that they read.
+reisko-cfr = { workspace = true }
+reisko-postflop = { workspace = true }
+reisko-store = { workspace = true, features = ["write"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "name": "study",
+  "description": "A small job for the tests of the study functions: few hands, two flops and two bet sizes on the flop.",
+  "ranges": {
+    "out_of_position": "KK+, AKs, 76s",
+    "in_position": "QQ-JJ, AQs, 98s"
+  },
+  "pot": 100,
+  "stack": 400,
+  "tree": {
+    "max_raises": 1,
+    "all_in": true,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.33, 1.0], "raises": [1.0] },
+        "in_position": { "bets": [0.33, 1.0], "raises": [1.0] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c"],
+  "solve": { "target": 0.005, "max_iterations": 20 },
+  "pack": { "frequency_bits": 8, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

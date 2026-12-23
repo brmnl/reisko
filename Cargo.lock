@@ -565,6 +565,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-study"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "reisko-cards",
+ "reisko-cfr",
+ "reisko-job",
+ "reisko-postflop",
+ "reisko-ranges",
+ "reisko-reader",
+ "reisko-store",
+ "reisko-tree",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-tree"
 version = "0.1.0"
 dependencies = [

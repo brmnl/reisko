@@ -42,6 +42,9 @@ Crates so far:
 - `reisko-store`: the storage of strategy data: the pack format with its
   writer and parser, and the quantization of frequencies and values to 8 or
   16 bits with stated error bounds.
+- `reisko-study`: study functions on packs. This version evaluates a
+  decision: every action with its value and its frequency in the stored
+  strategy, the best action and the loss of a selected action.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
 - `reisko-values`: the interface for the value of a position at the edge of
