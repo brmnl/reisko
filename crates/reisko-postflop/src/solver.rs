@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::thread;
 
 use reisko_cards::Card;
@@ -220,6 +221,8 @@ pub struct Solver {
     /// The discount of the last iteration. It is applied to the stored
     /// values of a decision when the next iteration updates them.
     pending: Option<DiscountFactors>,
+    /// The decisions with a fixed strategy, by node and board.
+    locked: BTreeSet<(NodeId, usize)>,
 }
 
 impl Solver {
@@ -308,6 +311,7 @@ impl Solver {
             threads: 1,
             choice,
             pending: None,
+            locked: BTreeSet::new(),
         }
     }
 
@@ -367,6 +371,7 @@ impl Solver {
             choice: self.choice,
             pending: self.pending,
             iteration: self.iterations,
+            locked: &self.locked,
         }
     }
 
@@ -383,6 +388,7 @@ impl Solver {
                     choice: self.choice,
                     pending: self.pending,
                     iteration: self.iterations,
+                    locked: &self.locked,
                 };
                 plan.update_root(&mut self.root, &mut self.branches, player);
             }
@@ -729,6 +735,181 @@ impl Solver {
         Some(solved)
     }
 
+    /// Fixes the strategy of a decision node on a board: node locking.
+    ///
+    /// `strategy` holds a probability for every action and every hand of the
+    /// acting player, by action and then by hand, like the strategy that
+    /// [`Solver::strategy_at`] returns. The probabilities of a hand must sum
+    /// to one. `dealt` is as in [`Solver::strategy_at`].
+    ///
+    /// Iterations leave a locked decision as it is and adapt everything
+    /// else, so a solve finds how both players should play around a
+    /// strategy that one of them is known to follow. [`Solver::strategy_at`]
+    /// returns the locked strategy. The best response of the player who is
+    /// locked does not change locked decisions, so
+    /// [`Solver::exploitability`] measures the rest of the game. The gain of
+    /// the other player is that player's full best response gain.
+    ///
+    /// A lock is for one board. With suit isomorphism one solved board
+    /// stands for several, and a lock on one of them would silently apply to
+    /// the others. A subgame that uses suit symmetries is therefore refused.
+    /// Build it with [`Subgame::with_isomorphism`] switched off.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PostflopError::NoSuchDecision`] if the node is not a
+    /// decision or the board does not fit it,
+    /// [`PostflopError::InvalidStrategy`] if the strategy has the wrong
+    /// length, a probability that is negative or not finite, or a hand
+    /// whose probabilities do not sum to one, and
+    /// [`PostflopError::LockWithIsomorphism`] if the subgame uses suit
+    /// symmetries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use reisko_cards::Card;
+    /// use reisko_cfr::Discount;
+    /// use reisko_postflop::{Solver, Subgame};
+    /// use reisko_tree::{BetSizes, BetTree, NodeKind, Position, Street, TreeConfig};
+    ///
+    /// let hand = |codes: &str, weight: f64| -> Result<([Card; 2], f64), reisko_cards::ParseCardError> {
+    ///     let cards = Card::parse_list(codes)?;
+    ///     Ok(([cards[0], cards[1]], weight))
+    /// };
+    /// // Three kings a quarter of the time and queen high otherwise, against
+    /// // top pair. The pot is 100 and the only bet is 50.
+    /// let config = TreeConfig::new(Street::River, 100, 100_000)
+    ///     .with_sizes_for(Street::River, Position::OutOfPosition, BetSizes::new(&[0.5], &[]))
+    ///     .with_sizes_for(Street::River, Position::InPosition, BetSizes::none())
+    ///     .with_all_in(false);
+    /// let subgame = Subgame::new(
+    ///     &Card::parse_list("Ks 7d 4c 3h 2s")?,
+    ///     &[hand("Kc Kd", 0.25)?, hand("Qh Jh", 0.75)?],
+    ///     &[hand("Ah Kh", 1.0)?],
+    ///     BetTree::build(&config)?,
+    /// )?;
+    /// let facing_bet = match subgame.tree().nodes()[0].kind() {
+    ///     NodeKind::Decision { children, .. } => children[1],
+    ///     _ => return Err("the root is a decision".into()),
+    /// };
+    ///
+    /// // Top pair is known to call every bet.
+    /// let mut solver = Solver::new(subgame, Discount::dcfr());
+    /// solver.lock_all_hands(facing_bet, &[], &[0.0, 1.0])?;
+    /// solver.run(500);
+    ///
+    /// // Against that, queen high stops bluffing.
+    /// let root = solver.strategy(0).ok_or("the root is a decision")?;
+    /// assert!(root.hand(1).ok_or("the second hand")?[1] < 0.01);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn lock(
+        &mut self,
+        node: NodeId,
+        dealt: &[Card],
+        strategy: &[f64],
+    ) -> Result<(), PostflopError> {
+        if self.subgame.symmetry_count() > 1 {
+            return Err(PostflopError::LockWithIsomorphism);
+        }
+        let (player, actions, block, context) = self
+            .decision_at(node, dealt)
+            .ok_or(PostflopError::NoSuchDecision)?;
+        let hands = self.subgame.hands[player.index()].len();
+        let valid = strategy.len() == actions * hands
+            && strategy
+                .iter()
+                .all(|probability| probability.is_finite() && *probability >= 0.0)
+            && (0..hands).all(|hand| {
+                let sum: f64 = (0..actions)
+                    .map(|action| strategy[action * hands + hand])
+                    .sum();
+                (sum - 1.0).abs() <= 1e-6
+            });
+        if !valid {
+            return Err(PostflopError::InvalidStrategy);
+        }
+        let rounding = Rounding {
+            salt: 0,
+            hands,
+            alike: None,
+        };
+        let store = match self.subgame.contexts[context].branch {
+            Some(branch) => self.branches.get_mut(branch),
+            None => Some(&mut self.root),
+        }
+        .ok_or(PostflopError::NoSuchDecision)?;
+        store.sums.modify(&block, rounding, |sums| {
+            for (sum, probability) in sums.iter_mut().zip(strategy) {
+                *sum = narrow(*probability);
+            }
+        });
+        self.locked.insert((node, context));
+        Ok(())
+    }
+
+    /// Fixes the strategy of a decision node on a board to the same
+    /// probabilities for every hand: one probability per action. See
+    /// [`Solver::lock`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Solver::lock`].
+    pub fn lock_all_hands(
+        &mut self,
+        node: NodeId,
+        dealt: &[Card],
+        probabilities: &[f64],
+    ) -> Result<(), PostflopError> {
+        let (player, ..) = self
+            .decision_at(node, dealt)
+            .ok_or(PostflopError::NoSuchDecision)?;
+        let hands = self.subgame.hands[player.index()].len();
+        let strategy: Vec<f64> = probabilities
+            .iter()
+            .flat_map(|&probability| std::iter::repeat_n(probability, hands))
+            .collect();
+        self.lock(node, dealt, &strategy)
+    }
+
+    /// Removes the lock of a decision node on a board. Returns `true` if
+    /// the decision was locked.
+    ///
+    /// The decision keeps the strategy it was locked to as its average
+    /// strategy so far, and later iterations adapt it again.
+    pub fn unlock(&mut self, node: NodeId, dealt: &[Card]) -> bool {
+        self.decision_at(node, dealt)
+            .is_some_and(|(.., context)| self.locked.remove(&(node, context)))
+    }
+
+    /// Returns `true` if the strategy of a decision node on a board is
+    /// fixed.
+    #[must_use]
+    pub fn is_locked(&self, node: NodeId, dealt: &[Card]) -> bool {
+        self.decision_at(node, dealt)
+            .is_some_and(|(.., context)| self.locked.contains(&(node, context)))
+    }
+
+    /// Returns the acting player, the number of actions, the block and the
+    /// board of a decision node, or `None` if the node is not a decision or
+    /// the dealt cards do not fit it.
+    fn decision_at(&self, node: NodeId, dealt: &[Card]) -> Option<(Position, usize, Block, usize)> {
+        let Step::Decision {
+            player,
+            children,
+            offset,
+        } = self.steps.get(node)?
+        else {
+            return None;
+        };
+        let street = self.subgame.tree().node(node)?.street();
+        let context = self.locate(street, dealt)?.contexts.last().copied()?;
+        let hands = self.subgame.hands[player.index()].len();
+        let block = self.plan().range(*offset, context, children.len(), hands);
+        Some((*player, children.len(), block, context))
+    }
+
     /// Returns the store that holds the values of a board.
     fn store_of(&self, context: usize) -> Option<&Store> {
         match self.subgame.contexts[context].branch {
@@ -895,6 +1076,7 @@ pub(crate) struct Plan<'a> {
     /// The number of the iteration, which decides the rounding of compact
     /// numbers together with their place.
     iteration: u64,
+    locked: &'a BTreeSet<(NodeId, usize)>,
 }
 
 impl Plan<'_> {
@@ -1381,7 +1563,13 @@ impl Plan<'_> {
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
         let range = self.range(offset, context, actions, hands);
-        let strategy = matched(&store.regrets.read(range.numbers.clone()), actions, hands);
+        // A locked decision plays its fixed strategy and learns nothing.
+        let locked = !self.locked.is_empty() && self.locked.contains(&(node, context));
+        let strategy = if locked {
+            normalized(&store.sums.read(&range), actions, hands)
+        } else {
+            matched(&store.regrets.read(range.numbers.clone()), actions, hands)
+        };
 
         if acting != player {
             // The other player acts: their strategy scales their reach.
@@ -1430,12 +1618,14 @@ impl Plan<'_> {
             }
             action_values.push(below);
         }
-        self.record(
-            store,
-            (range, context, player),
-            (&action_values, &values),
-            (&strategy, reach_own),
-        );
+        if !locked {
+            self.record(
+                store,
+                (range, context, player),
+                (&action_values, &values),
+                (&strategy, reach_own),
+            );
+        }
         values
     }
 
@@ -1536,9 +1726,35 @@ impl Plan<'_> {
             return pair;
         }
 
+        self.walk_own(
+            store,
+            branches,
+            at,
+            player,
+            reach_other,
+            (children, &strategy),
+        )
+    }
+
+    /// Returns the values of every hand of a player at a decision of that
+    /// player, from the values below each action. `mixed` holds the
+    /// children and the average strategy of the decision.
+    fn walk_own(
+        &self,
+        store: &Store,
+        branches: Option<&[Store]>,
+        at: (NodeId, usize),
+        player: Position,
+        reach_other: &[f64],
+        mixed: (&[NodeId], &[f64]),
+    ) -> Pair {
+        let (node, context) = at;
+        let (children, strategy) = mixed;
+        let hands = self.subgame.hands[player.index()].len();
+        let locked = !self.locked.is_empty() && self.locked.contains(&(node, context));
         let mut pair = Pair {
             average: vec![0.0; hands],
-            best: vec![f64::NEG_INFINITY; hands],
+            best: vec![if locked { 0.0 } else { f64::NEG_INFINITY }; hands],
         };
         for (action, &child) in children.iter().enumerate() {
             let below = self.walk(store, branches, (child, context), player, reach_other);
@@ -1550,6 +1766,15 @@ impl Plan<'_> {
                 .zip(probabilities)
             {
                 *value += below * probability;
+            }
+            if locked {
+                // A locked decision is not the player's to change.
+                for ((value, below), probability) in
+                    pair.best.iter_mut().zip(below.best).zip(probabilities)
+                {
+                    *value += below * probability;
+                }
+                continue;
             }
             // A hand on a board is an information set of its own, so the
             // best response picks the best action hand by hand.
