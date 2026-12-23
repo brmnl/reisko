@@ -8,6 +8,13 @@
 //!   the 169 hand classes, with the value of the game for each player and
 //!   the exploitability. Values are in chips, or in tournament prize equity
 //!   through a [`StackValue`].
+//! - [`MultiwayGame`] is the game of two to nine players with any stack per
+//!   seat: every seat in turn moves all-in, calls an all-in or folds, and
+//!   unequal stacks are settled with side pots. Its `solve` method works on a
+//!   seeded sample of deals. It reports the value of each seat with its
+//!   standard error and the largest gain that each seat could make by
+//!   deviating, because such a game can have many equilibria and the solver
+//!   is not guaranteed to reach one.
 //! - [`icm`] is the Independent Chip Model (ICM). It converts the chip stacks
 //!   of two to nine players into shares of the prize pool for any payout
 //!   structure.
@@ -24,8 +31,10 @@
 //! The equities and tie probabilities are read from tables that are embedded
 //! in the crate.
 //!
-//! This crate is pure: it does no I/O and uses no randomness. Its only global
-//! data are constant tables that are filled on first use.
+//! This crate is pure: it does no I/O. Its only randomness is the seeded
+//! sample of deals of [`MultiwayGame`], so the same input always gives the
+//! same result. Its only global data are constant tables that are filled on
+//! first use.
 //!
 //! # Examples
 //!
@@ -76,10 +85,17 @@
 mod equity_table;
 mod heads_up;
 mod icm;
+mod multiway;
+mod regrets;
+mod value;
 
 pub use equity_table::{hand_pairs, preflop_equity, preflop_tie};
 pub use heads_up::{
     HeadsUpError, HeadsUpEvaluation, HeadsUpGame, HeadsUpSolution, HeadsUpStrategy, SolveOptions,
-    StackValue,
 };
 pub use icm::{IcmError, MAX_PLAYERS, icm};
+pub use multiway::{
+    MultiwayError, MultiwayEvaluation, MultiwayGame, MultiwayOptions, MultiwaySolution,
+    MultiwayStrategy,
+};
+pub use value::StackValue;

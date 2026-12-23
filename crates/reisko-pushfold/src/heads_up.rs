@@ -1,9 +1,12 @@
 //! The heads-up push/fold game and its solver.
 
-use reisko_cfr::{Discount, DiscountFactors};
+use reisko_cfr::Discount;
 use reisko_ranges::{HandClass, HandRange};
 
-use crate::{IcmError, hand_pairs, icm, preflop_equity, preflop_tie};
+use crate::equity_table::class_index;
+use crate::regrets::{Regrets, deviation_gain};
+use crate::value::ValueError;
+use crate::{IcmError, StackValue, hand_pairs, preflop_equity, preflop_tie};
 
 /// The number of hand classes.
 const CLASSES: usize = HandClass::COUNT;
@@ -53,48 +56,19 @@ pub enum HeadsUpError {
     InvalidFrequency,
 }
 
-/// How the final stacks of a hand are valued.
-///
-/// The solver maximizes the expected value of each player's final stack. The
-/// values of the two players need not sum to a constant.
-#[derive(Debug, Clone, PartialEq, Default)]
-#[non_exhaustive]
-pub enum StackValue {
-    /// A stack is worth its chips. The game is then constant-sum.
-    #[default]
-    Chips,
-    /// A stack is worth its prize equity in a tournament under the
-    /// Independent Chip Model. See [`icm`].
-    Icm {
-        /// The stacks of the other players of the tournament, who are not in
-        /// the hand. There can be up to seven.
-        other_stacks: Vec<f64>,
-        /// The prize for each place, starting with first place.
-        payouts: Vec<f64>,
-    },
-}
-
-impl StackValue {
-    /// Returns the values of the two players for their final stacks.
-    fn values(&self, stacks: [f64; 2]) -> Result<[f64; 2], HeadsUpError> {
-        let values = match self {
-            StackValue::Chips => stacks,
-            StackValue::Icm {
-                other_stacks,
-                payouts,
-            } => {
-                let mut all = stacks.to_vec();
-                all.extend_from_slice(other_stacks);
-                let equities = icm(&all, payouts)?;
-                [equities[0], equities[1]]
-            }
-        };
-        if values.iter().all(|value| value.is_finite()) {
-            Ok(values)
-        } else {
-            Err(HeadsUpError::NonFiniteValue)
+impl From<ValueError> for HeadsUpError {
+    fn from(error: ValueError) -> HeadsUpError {
+        match error {
+            ValueError::Icm(error) => HeadsUpError::Icm(error),
+            ValueError::NonFinite => HeadsUpError::NonFiniteValue,
         }
     }
+}
+
+/// Returns the values of the two players for their final stacks.
+fn values(stack_value: &StackValue, stacks: [f64; 2]) -> Result<[f64; 2], HeadsUpError> {
+    let values = stack_value.values(&stacks)?;
+    Ok([values[0], values[1]])
 }
 
 /// The values of the two players for each way a hand can end.
@@ -223,11 +197,11 @@ impl HeadsUpGame {
         let small = small_blind + ante;
         let big = big_blind + ante;
         let outcomes = Outcomes {
-            fold: stack_value.values([first - small, second + small])?,
-            steal: stack_value.values([first + big, second - big])?,
-            win: stack_value.values([first + effective, second - effective])?,
-            tie: stack_value.values(stacks)?,
-            lose: stack_value.values([first - effective, second + effective])?,
+            fold: values(&stack_value, [first - small, second + small])?,
+            steal: values(&stack_value, [first + big, second - big])?,
+            win: values(&stack_value, [first + effective, second - effective])?,
+            tie: values(&stack_value, stacks)?,
+            lose: values(&stack_value, [first - effective, second + effective])?,
         };
         Ok(HeadsUpGame {
             stacks,
@@ -497,14 +471,14 @@ impl HeadsUpStrategy {
     /// from 0 to 1.
     #[must_use]
     pub fn all_in(&self, hand: HandClass) -> f64 {
-        self.all_in[index(hand)]
+        self.all_in[class_index(hand)]
     }
 
     /// Returns how often the second player calls an all-in with a hand
     /// class, from 0 to 1.
     #[must_use]
     pub fn call(&self, hand: HandClass) -> f64 {
-        self.call[index(hand)]
+        self.call[class_index(hand)]
     }
 
     /// Returns the all-in frequencies of the first player for all classes,
@@ -632,13 +606,8 @@ impl HeadsUpSolution {
     }
 }
 
-/// Returns the index of a class: its position in `HandClass::all()`.
-fn index(class: HandClass) -> usize {
-    usize::from(class.row()) * 13 + usize::from(class.col())
-}
-
 /// Returns the range in which every hand has the frequency of its class.
-fn range(frequencies: &[f64]) -> HandRange {
+pub(crate) fn range(frequencies: &[f64]) -> HandRange {
     let entries = HandClass::all()
         .into_iter()
         .zip(frequencies)
@@ -762,102 +731,6 @@ impl Model {
     }
 }
 
-/// Returns what a class gains by always taking the better action, when the
-/// aggressive action is worth `gain` more than folding and is taken with the
-/// given frequency. The result is never negative.
-fn deviation_gain(gain: f64, frequency: f64) -> f64 {
-    if gain > 0.0 {
-        (1.0 - frequency) * gain
-    } else {
-        frequency * -gain
-    }
-}
-
-/// The accumulated regrets and strategy sums of one player.
-struct Regrets {
-    /// The accumulated regret of the aggressive action per class.
-    act: Vec<f64>,
-    /// The accumulated regret of folding per class.
-    fold: Vec<f64>,
-    /// The sum of the frequencies of the aggressive action per class.
-    act_sum: Vec<f64>,
-    /// The sum of the frequencies of folding per class.
-    fold_sum: Vec<f64>,
-    /// The current frequency of the aggressive action per class.
-    current: Vec<f64>,
-}
-
-impl Regrets {
-    fn new() -> Regrets {
-        Regrets {
-            act: vec![0.0; CLASSES],
-            fold: vec![0.0; CLASSES],
-            act_sum: vec![0.0; CLASSES],
-            fold_sum: vec![0.0; CLASSES],
-            current: vec![0.5; CLASSES],
-        }
-    }
-
-    /// Adds the regrets of an iteration, given the gain of the aggressive
-    /// action over folding per class, and adds the current strategy to the
-    /// sums. Then sets the current strategy from the new regrets.
-    fn update(&mut self, gains: &[f64]) {
-        for (class, gain) in gains.iter().enumerate() {
-            let frequency = self.current[class];
-            self.act[class] += (1.0 - frequency) * gain;
-            self.fold[class] -= frequency * gain;
-            self.act_sum[class] += frequency;
-            self.fold_sum[class] += 1.0 - frequency;
-        }
-        self.match_regrets();
-    }
-
-    /// Discounts the regrets and the sums after an iteration. Then sets the
-    /// current strategy from the discounted regrets.
-    fn discount(&mut self, factors: DiscountFactors) {
-        for regret in self.act.iter_mut().chain(&mut self.fold) {
-            *regret *= if *regret > 0.0 {
-                factors.positive
-            } else {
-                factors.negative
-            };
-        }
-        for sum in self.act_sum.iter_mut().chain(&mut self.fold_sum) {
-            *sum *= factors.strategy;
-        }
-        self.match_regrets();
-    }
-
-    /// Regret matching: each action is played in proportion to its positive
-    /// accumulated regret, or both equally if neither regret is positive.
-    fn match_regrets(&mut self) {
-        for ((current, act), fold) in self.current.iter_mut().zip(&self.act).zip(&self.fold) {
-            let (act, fold) = (act.max(0.0), fold.max(0.0));
-            *current = if act + fold > 0.0 {
-                act / (act + fold)
-            } else {
-                0.5
-            };
-        }
-    }
-
-    /// Returns the average frequency of the aggressive action per class.
-    /// Before the first iteration it is one half.
-    fn average(&self) -> Vec<f64> {
-        self.act_sum
-            .iter()
-            .zip(&self.fold_sum)
-            .map(|(act, fold)| {
-                if act + fold > 0.0 {
-                    act / (act + fold)
-                } else {
-                    0.5
-                }
-            })
-            .collect()
-    }
-}
-
 /// Discounted CFR on the two vectors of frequencies.
 struct Solver<'a> {
     model: &'a Model,
@@ -873,7 +746,7 @@ impl<'a> Solver<'a> {
         Solver {
             model,
             discount,
-            players: [Regrets::new(), Regrets::new()],
+            players: [Regrets::new(CLASSES), Regrets::new(CLASSES)],
             iterations: 0,
             time: 0.0,
         }
@@ -922,7 +795,6 @@ mod tests {
         assert_eq!(game.big_blind().to_bits(), 1.0_f64.to_bits());
         assert_eq!(game.ante().to_bits(), 0.25_f64.to_bits());
         assert_eq!(*game.stack_value(), StackValue::Chips);
-        assert_eq!(StackValue::default(), StackValue::Chips);
     }
 
     #[test]
@@ -1160,31 +1032,6 @@ mod tests {
             dot(&[2.0, 3.0, 4.0], &[5.0, 6.0, 7.0]).to_bits(),
             56.0_f64.to_bits()
         );
-    }
-
-    #[test]
-    fn regret_matching_follows_the_positive_regrets() {
-        let mut regrets = Regrets::new();
-        // A gain of 2 for the aggressive action at one half: the regret of
-        // acting is 1 and the regret of folding is -1.
-        let mut gains = vec![0.0; CLASSES];
-        gains[0] = 2.0;
-        gains[1] = -4.0;
-        regrets.update(&gains);
-        assert_eq!((regrets.act[0], regrets.fold[0]), (1.0, -1.0));
-        assert_eq!((regrets.act[1], regrets.fold[1]), (-2.0, 2.0));
-        assert_eq!(regrets.current[..3], [1.0, 0.0, 0.5]);
-        assert_eq!(regrets.average()[..3], [0.5, 0.5, 0.5]);
-
-        // Discounted CFR after the first iteration halves all three sums.
-        regrets.discount(Discount::dcfr().factors(1.0));
-        assert_eq!((regrets.act[0], regrets.fold[0]), (0.5, -0.5));
-        assert_eq!((regrets.act_sum[0], regrets.fold_sum[0]), (0.125, 0.125));
-        assert_eq!(regrets.current[..3], [1.0, 0.0, 0.5]);
-
-        // The next strategies enter the average.
-        regrets.update(&vec![0.0; CLASSES]);
-        assert_eq!(regrets.average()[..2], [0.9, 0.1]);
     }
 
     #[test]

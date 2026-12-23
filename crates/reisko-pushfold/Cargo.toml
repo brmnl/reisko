@@ -18,15 +18,16 @@ all-features = true
 bench = false
 
 [dependencies]
+rand = { workspace = true }
+reisko-cards = { workspace = true }
 reisko-cfr = { workspace = true }
+reisko-eval = { workspace = true }
 reisko-ranges = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
-reisko-cards = { workspace = true }
-reisko-eval = { workspace = true }
 
 [[bench]]
 name = "icm"
@@ -34,6 +35,10 @@ harness = false
 
 [[bench]]
 name = "heads_up"
+harness = false
+
+[[bench]]
+name = "multiway"
 harness = false
 
 # The generator of the embedded equity table. Its unit tests run with the

@@ -74,11 +74,11 @@ static HAND_PAIRS: LazyLock<Vec<u8>> = LazyLock::new(|| {
 
 /// Returns the position of a pair of classes in the tables.
 fn cell(hand: HandClass, opponent: HandClass) -> usize {
-    index(hand) * HandClass::COUNT + index(opponent)
+    class_index(hand) * HandClass::COUNT + class_index(opponent)
 }
 
 /// Returns the index of a class: its position in `HandClass::all()`.
-fn index(class: HandClass) -> usize {
+pub(crate) fn class_index(class: HandClass) -> usize {
     usize::from(class.row()) * 13 + usize::from(class.col())
 }
 
@@ -258,7 +258,7 @@ mod tests {
         let classes = HandClass::all();
         assert_eq!(classes.len(), HandClass::COUNT);
         for (position, &class) in classes.iter().enumerate() {
-            assert_eq!(index(class), position, "{class}");
+            assert_eq!(class_index(class), position, "{class}");
         }
         assert_eq!(EQUITIES.len(), CELLS);
         assert_eq!(HAND_PAIRS.len(), CELLS);

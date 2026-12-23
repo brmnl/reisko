@@ -419,6 +419,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "rand",
  "reisko-cards",
  "reisko-cfr",
  "reisko-eval",
