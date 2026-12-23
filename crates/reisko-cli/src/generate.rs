@@ -162,7 +162,7 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
 
 /// Refuses to replace a pack that exists, unless that was asked for, and
 /// to start a run whose pack could not be written at the end.
-fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> {
+pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> {
     if out.exists() && !overwrite {
         return Err(CliError::Exists(shown(out)));
     }
@@ -400,29 +400,42 @@ pub(crate) fn report_path(pack: &Path) -> PathBuf {
 /// Writes the report of a pack as indented JSON. It holds no times, so a
 /// job that was stopped and resumed gives the same report.
 fn report_text(work: &WorkDir, solved: &[([Card; 3], Outcome)]) -> Result<String, CliError> {
-    let options = work.job.solve_options();
-    let report = Report {
-        schema: SCHEMA,
-        kind: String::from("report"),
-        job: work.job.name().to_owned(),
-        generated: work.state.date.clone(),
-        solver_version: SOLVER_VERSION.to_owned(),
-        target: options.target(),
-        max_iterations: options.max_iterations(),
-        flops: solved
-            .iter()
-            .map(|(flop, outcome)| FlopReport {
-                flop: flop_name(*flop),
-                iterations: outcome.iterations,
-                exploitability_share: outcome.share,
-                converged: outcome.converged,
-            })
-            .collect(),
-    };
-    let mut text = serde_json::to_string_pretty(&report)
-        .map_err(|error| CliError::Store(error.to_string()))?;
-    text.push('\n');
-    Ok(text)
+    let flops = solved
+        .iter()
+        .map(|(flop, outcome)| FlopReport {
+            flop: flop_name(*flop),
+            iterations: outcome.iterations,
+            exploitability_share: outcome.share,
+            converged: outcome.converged,
+        })
+        .collect();
+    Report::new(&work.job, &work.state.date, SOLVER_VERSION, flops).text()
+}
+
+impl Report {
+    /// Returns the report of a pack of a job from what its flops reached,
+    /// in the order of the job.
+    pub(crate) fn new(job: &Job, date: &str, version: &str, flops: Vec<FlopReport>) -> Report {
+        let options = job.solve_options();
+        Report {
+            schema: SCHEMA,
+            kind: String::from("report"),
+            job: job.name().to_owned(),
+            generated: date.to_owned(),
+            solver_version: version.to_owned(),
+            target: options.target(),
+            max_iterations: options.max_iterations(),
+            flops,
+        }
+    }
+
+    /// Writes the report as indented JSON with a line break at the end.
+    pub(crate) fn text(&self) -> Result<String, CliError> {
+        let mut text = serde_json::to_string_pretty(self)
+            .map_err(|error| CliError::Store(error.to_string()))?;
+        text.push('\n');
+        Ok(text)
+    }
 }
 
 /// Solves one flop and returns its blocks and what the solve reached.

@@ -17,6 +17,15 @@ const ESTIMATE: [&str; 7] = [
     "--pretty",
 ];
 
+/// The options of `split` and of `merge` as the help lists them.
+const SPLIT: [&str; 4] = [
+    "--parts <COUNT>",
+    "--out-dir <DIR>",
+    "--overwrite",
+    "--pretty",
+];
+const MERGE: [&str; 4] = ["--out <PACK>", "--date <DATE>", "--overwrite", "--pretty"];
+
 /// The options of `verify` as the help lists them.
 const VERIFY: [&str; 7] = [
     "--sample <COUNT>",
@@ -123,6 +132,8 @@ fn help_goes_to_standard_output() -> TestResult {
     let resume = "resume    Go on with a job that was stopped";
     assert!(run.stdout.contains(resume), "{run:?}");
     for command in [
+        "split     Divide a job into parts that run on their own",
+        "merge     Put the packs of the parts of a job together to one pack",
         "verify    Check a pack and solve a sample of its flops again",
         "inspect   Show the manifest of a pack, or a decision on a flop",
         "coverage  List which flops of a situation are solved and which are missing",
@@ -153,6 +164,8 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
         ("estimate", &ESTIMATE[..]),
         ("generate", &GENERATE[..]),
         ("resume", &RESUME[..]),
+        ("split", &SPLIT[..]),
+        ("merge", &MERGE[..]),
         ("verify", &VERIFY[..]),
         ("inspect", &INSPECT[..]),
         ("coverage", &COVERAGE[..]),
