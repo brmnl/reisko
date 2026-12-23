@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::date;
 use crate::parse::{self, Board, FlopArg, HandArg, IterationRange, RangeArg, SizeList};
@@ -164,6 +164,26 @@ pub(crate) enum Command {
     /// differences are listed with their flop, node, hand and action.
     #[command(verbatim_doc_comment)]
     Diff(DiffArgs),
+    /// Measure speed and memory on this machine
+    ///
+    /// The cases are the reference subgames of docs/BENCHMARKS.md, a river,
+    /// a turn and a flop of a single-raised pot between the button and the
+    /// big blind at 100 big blinds, and lookups in a pack. Without --case
+    /// all of them run.
+    ///
+    /// A subgame is solved to the target of 0.3 percent of the pot, and the
+    /// iterations and the time are reported. With --quick only the river is
+    /// solved. For the turn and the flop a few iterations and one check of
+    /// the exploitability are timed. A quick run takes less than a minute.
+    ///
+    /// A subgame that needs more memory than --memory-limit is not run, and
+    /// the result says what it needs. The flop needs about 3 GB, so it does
+    /// not run with the default limit.
+    ///
+    /// The result states the processor, the cores and the memory of the
+    /// machine.
+    #[command(verbatim_doc_comment)]
+    Bench(BenchArgs),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -286,6 +306,56 @@ pub(crate) struct MergeArgs {
     /// The form of the output.
     #[command(flatten)]
     pub(crate) output: OutputArgs,
+}
+
+/// A case of `bench`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum BenchCase {
+    /// The river subgame.
+    River,
+    /// The turn subgame.
+    Turn,
+    /// The flop subgame.
+    Flop,
+    /// Lookups in a pack.
+    Lookup,
+}
+
+/// The arguments of `bench`.
+#[derive(Debug, Args)]
+pub(crate) struct BenchArgs {
+    /// Time a few iterations of the turn and the flop instead of solving them
+    #[arg(long)]
+    pub(crate) quick: bool,
+
+    /// Case to run; can be given more than once [default: all]
+    #[arg(long = "case", value_name = "CASE", value_enum)]
+    pub(crate) cases: Vec<BenchCase>,
+
+    /// Number of threads that work on a subgame [default: all cores]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Largest memory of the solve of a subgame
+    ///
+    /// A number of bytes with an optional unit, as for solve postflop.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "1GiB",
+        value_parser = parse::memory,
+        verbatim_doc_comment,
+    )]
+    pub(crate) memory_limit: u64,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
 }
 
 /// The arguments of `verify`.
