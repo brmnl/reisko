@@ -77,7 +77,8 @@ of one iteration and one check from criterion, multiplied by the counts.
   per iteration, a solve in 5 s would have to stop after 7 iterations. Tuning
   can bring a small factor, not a factor of 55. Reaching the target needs a
   smaller tree, a looser accuracy or faster hardware. Which of them defines
-  the target is an open decision for the maintainer.
+  the target is an open decision
+  ([issue 74](https://github.com/brmnl/reisko/issues/74)).
 
 ### Steps taken so far
 
