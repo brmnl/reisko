@@ -204,8 +204,7 @@ impl Solver {
         let interval = options.check_interval.max(1);
         let pot = self.subgame().starting_pot();
         loop {
-            let values = self.values();
-            let best = self.best_response_values();
+            let (values, best) = self.outcomes();
             let gains = [best[0] - values[0], best[1] - values[1]];
             let converged = f64::midpoint(gains[0], gains[1]) <= options.target * pot;
             let iterations = self.iterations();

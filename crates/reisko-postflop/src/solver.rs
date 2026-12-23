@@ -438,7 +438,7 @@ impl Solver {
     /// starting pot, so without rake they sum to the starting pot.
     #[must_use]
     pub fn values(&self) -> [f64; 2] {
-        Position::ALL.map(|player| self.evaluate(player, false))
+        self.outcomes().0
     }
 
     /// Returns the expected result of each player in chips when that player
@@ -446,7 +446,32 @@ impl Solver {
     /// strategy.
     #[must_use]
     pub fn best_response_values(&self) -> [f64; 2] {
-        Position::ALL.map(|player| self.evaluate(player, true))
+        self.outcomes().1
+    }
+
+    /// Returns the values and the best response values of both players.
+    ///
+    /// One walk of the tree per player gives both numbers of that player:
+    /// the two share every node of the other player and every terminal
+    /// node.
+    pub(crate) fn outcomes(&self) -> ([f64; 2], [f64; 2]) {
+        let mut values = [0.0; 2];
+        let mut best = [0.0; 2];
+        for player in Position::ALL {
+            let own = &self.subgame.hands[player.index()];
+            let pair = self.root_values(player);
+            let weighted = |values: &[f64]| -> f64 {
+                let total: f64 = values
+                    .iter()
+                    .zip(&own.weights)
+                    .map(|(value, weight)| value * weight)
+                    .sum();
+                total / self.subgame.normalizer
+            };
+            values[player.index()] = weighted(&pair.average);
+            best[player.index()] = weighted(&pair.best);
+        }
+        (values, best)
     }
 
     /// Returns what each player gains in chips by switching to a best
@@ -454,8 +479,7 @@ impl Solver {
     /// of position first. A gain is never negative.
     #[must_use]
     pub fn gains(&self) -> [f64; 2] {
-        let values = self.values();
-        let best = self.best_response_values();
+        let (values, best) = self.outcomes();
         [best[0] - values[0], best[1] - values[1]]
     }
 
@@ -496,7 +520,7 @@ impl Solver {
     pub fn hand_values(&self, player: Position) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        let values = self.root_values(player, false);
+        let values = self.root_values(player).average;
         let removal = Removal::new(other, &other.weights);
         values
             .iter()
@@ -508,9 +532,9 @@ impl Solver {
             .collect()
     }
 
-    /// Returns the counterfactual value of every hand of a player at the
+    /// Returns the counterfactual values of every hand of a player at the
     /// root.
-    fn root_values(&self, player: Position, best_response: bool) -> Vec<f64> {
+    fn root_values(&self, player: Position) -> Pair {
         let other = &self.subgame.hands[player.opponent().index()];
         self.plan().walk(
             &self.root,
@@ -518,21 +542,17 @@ impl Solver {
             (0, 0),
             player,
             &other.weights,
-            best_response,
         )
     }
+}
 
-    /// Returns the value of the game for a player, averaged over both ranges.
-    fn evaluate(&self, player: Position, best_response: bool) -> f64 {
-        let own = &self.subgame.hands[player.index()];
-        let total: f64 = self
-            .root_values(player, best_response)
-            .iter()
-            .zip(&own.weights)
-            .map(|(value, weight)| value * weight)
-            .sum();
-        total / self.subgame.normalizer
-    }
+/// The counterfactual values of every hand of a player when the other
+/// player follows the average strategy.
+struct Pair {
+    /// The values when the player follows the average strategy too.
+    average: Vec<f64>,
+    /// The values when the player follows a best response.
+    best: Vec<f64>,
 }
 
 /// The parts of a solver that a visit only reads. The stores are passed
@@ -579,9 +599,9 @@ impl Plan<'_> {
 
     /// Calls `work` with every branch store and its index, on the configured
     /// number of threads. Returns the results in the order of the branches.
-    fn fan_out<S: Send, W>(&self, branches: &mut [S], work: W) -> Vec<Vec<f64>>
+    fn fan_out<S: Send, R: Send, W>(&self, branches: &mut [S], work: W) -> Vec<R>
     where
-        W: Fn(&mut S, usize) -> Vec<f64> + Sync,
+        W: Fn(&mut S, usize) -> R + Sync,
     {
         let threads = self.threads.min(branches.len()).max(1);
         if threads == 1 {
@@ -762,7 +782,7 @@ impl Plan<'_> {
         values
     }
 
-    /// Returns the value of every hand of a player below a node on a board.
+    /// Returns the values of every hand of a player below a node on a board.
     /// See [`Plan::walk_node`].
     fn walk(
         &self,
@@ -771,11 +791,11 @@ impl Plan<'_> {
         at: (NodeId, usize),
         player: Position,
         reach_other: &[f64],
-        best_response: bool,
-    ) -> Vec<f64> {
-        let mut values = self.walk_node(store, branches, at, player, reach_other, best_response);
-        self.even_out(at.1, player, &mut values);
-        values
+    ) -> Pair {
+        let mut pair = self.walk_node(store, branches, at, player, reach_other);
+        self.even_out(at.1, player, &mut pair.average);
+        self.even_out(at.1, player, &mut pair.best);
+        pair
     }
 
     /// One CFR update of a player below a node on a board.
@@ -898,9 +918,14 @@ impl Plan<'_> {
         values
     }
 
-    /// Returns the counterfactual value of every hand of a player below a
-    /// node on a board when the other player follows the average strategy.
-    /// The player follows the average strategy too, or a best response.
+    /// Returns the counterfactual values of every hand of a player below a
+    /// node on a board when the other player follows the average strategy:
+    /// the values when the player follows the average strategy too, and the
+    /// values when the player follows a best response.
+    ///
+    /// Both sets of values see the same reach of the other player, so they
+    /// are equal at terminal nodes and differ only through the player's own
+    /// decisions.
     ///
     /// `at`, `store` and `branches` are as in [`Plan::update_node`].
     fn walk_node(
@@ -910,11 +935,13 @@ impl Plan<'_> {
         at: (NodeId, usize),
         player: Position,
         reach_other: &[f64],
-        best_response: bool,
-    ) -> Vec<f64> {
+    ) -> Pair {
         let (node, context) = at;
         if let Some(values) = self.terminal(node, context, player, reach_other) {
-            return values;
+            return Pair {
+                best: values.clone(),
+                average: values,
+            };
         }
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
@@ -935,19 +962,30 @@ impl Plan<'_> {
                         (*child, next),
                         player,
                         &without(reach_other, other, card),
-                        best_response,
                     )
                 };
-                let below = match branches {
+                let below: Vec<Pair> = match branches {
                     Some(branches) => {
                         let mut stores: Vec<&Store> = branches.iter().collect();
                         self.fan_out(&mut stores, |store, index| visit(store, index))
                     }
                     None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
                 };
-                return self.merge(context, player, below);
+                let (average, best) = below
+                    .into_iter()
+                    .map(|pair| (pair.average, pair.best))
+                    .unzip();
+                return Pair {
+                    average: self.merge(context, player, average),
+                    best: self.merge(context, player, best),
+                };
             }
-            Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
+            Step::Fold(_) | Step::Showdown(_) => {
+                return Pair {
+                    average: Vec::new(),
+                    best: Vec::new(),
+                };
+            }
         };
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
@@ -958,7 +996,10 @@ impl Plan<'_> {
         );
 
         if acting != player {
-            let mut values = vec![0.0; own.len()];
+            let mut pair = Pair {
+                average: vec![0.0; own.len()],
+                best: vec![0.0; own.len()],
+            };
             for (action, &child) in children.iter().enumerate() {
                 let probabilities = &strategy[action * hands..(action + 1) * hands];
                 let reach: Vec<f64> = reach_other
@@ -966,50 +1007,39 @@ impl Plan<'_> {
                     .zip(probabilities)
                     .map(|(reach, probability)| reach * probability)
                     .collect();
-                let below = self.walk(
-                    store,
-                    branches,
-                    (child, context),
-                    player,
-                    &reach,
-                    best_response,
-                );
-                for (value, below) in values.iter_mut().zip(below) {
+                let below = self.walk(store, branches, (child, context), player, &reach);
+                for (value, below) in pair.average.iter_mut().zip(below.average) {
+                    *value += below;
+                }
+                for (value, below) in pair.best.iter_mut().zip(below.best) {
                     *value += below;
                 }
             }
-            return values;
+            return pair;
         }
 
-        let mut values = vec![
-            if best_response {
-                f64::NEG_INFINITY
-            } else {
-                0.0
-            };
-            hands
-        ];
+        let mut pair = Pair {
+            average: vec![0.0; hands],
+            best: vec![f64::NEG_INFINITY; hands],
+        };
         for (action, &child) in children.iter().enumerate() {
-            let below = self.walk(
-                store,
-                branches,
-                (child, context),
-                player,
-                reach_other,
-                best_response,
-            );
+            let below = self.walk(store, branches, (child, context), player, reach_other);
             let probabilities = &strategy[action * hands..(action + 1) * hands];
-            for ((value, below), probability) in values.iter_mut().zip(below).zip(probabilities) {
-                if best_response {
-                    // A hand on a board is an information set of its own, so
-                    // the best response picks the best action hand by hand.
-                    *value = value.max(below);
-                } else {
-                    *value += below * probability;
-                }
+            for ((value, below), probability) in pair
+                .average
+                .iter_mut()
+                .zip(below.average)
+                .zip(probabilities)
+            {
+                *value += below * probability;
+            }
+            // A hand on a board is an information set of its own, so the
+            // best response picks the best action hand by hand.
+            for (value, below) in pair.best.iter_mut().zip(below.best) {
+                *value = value.max(below);
             }
         }
-        values
+        pair
     }
 }
 
