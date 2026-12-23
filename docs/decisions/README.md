@@ -1,0 +1,31 @@
+# Decision records
+
+Decisions that shape the architecture or the public API are recorded here as
+architecture decision records (ADRs) in the
+[MADR 4.0](https://adr.github.io/madr/) format.
+
+## Index
+
+| No. | Decision | Status |
+|---|---|---|
+| [0001](0001-pure-core-crates.md) | Core crates are pure and do no I/O | accepted |
+| [0002](0002-no-network-server.md) | The project ships a library and a CLI, not a network server | accepted |
+| [0003](0003-packs-and-manifests.md) | Strategy data is stored in immutable packs with manifests | accepted |
+| [0004](0004-live-turn-and-river-re-solving.md) | Packs store flop decisions; turn and river are re-solved live | accepted |
+| [0005](0005-position-value-interface.md) | One interface supplies position values to all solvers | accepted |
+| [0006](0006-permissive-dependencies-only.md) | Dependencies use permissive licenses only | accepted |
+| [0007](0007-apache-2-0-license.md) | The project is licensed under Apache-2.0 | accepted |
+| [0008](0008-msrv-policy.md) | The MSRV is the current stable release minus two | accepted |
+
+## Adding a record
+
+1. Copy [adr-template.md](adr-template.md) to `NNNN-short-title.md` with the
+   next free number.
+2. Fill in the context, the decision and the consequences. Keep it short.
+3. Set the status to `proposed`. It becomes `accepted` when the pull request is
+   merged.
+4. Add a line to the index above.
+
+A record is not edited after it is accepted, except to change its status. A
+decision that replaces an older one gets a new record, and the older record's
+status becomes `superseded by NNNN`.

@@ -4,9 +4,9 @@
 
 An open-source No-Limit Hold'em solver library written in Rust. Full name **Reisko GTO Solver**, short name **Reisko GTO**; repository `reisko`; crates `reisko` (umbrella) and `reisko-*`; command `reisko`.
 
-**Version:** 0.4
+**Version:** 0.5
 **Date:** 23 December 2026
-**Status:** Draft. License and data publication are open (§19).
+**Status:** Draft. The license is decided (Apache-2.0). Data publication and the contribution policy are open (§19). Decisions are recorded in [decisions/](decisions/README.md).
 
 ---
 
@@ -266,7 +266,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 
 ## 19. Open decisions
 
-1. License (permissive options: Apache-2.0 or MIT; or a copyleft license).
+1. License: decided. The project is licensed under Apache-2.0 ([decision record 0007](decisions/0007-apache-2-0-license.md)).
 2. Whether generated libraries are published, and under which license.
 3. Contribution policy (pull requests, issues, code of conduct) and how much support the maintainer offers.
 4. Whether to accept donated compute for public libraries, and how donated results are verified.
