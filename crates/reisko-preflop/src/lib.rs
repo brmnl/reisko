@@ -1,8 +1,13 @@
 //! Preflop play for the Reisko GTO Solver.
 //!
-//! This version has the betting tree of the round before the flop for 2 to
-//! 9 players: [`PreflopConfig`] describes the table and the raise sizes, and
-//! [`PreflopTree::build`] expands it into every line of play.
+//! [`PreflopConfig`] describes the table and the raise sizes for 2 to 9
+//! players, and [`PreflopTree::build`] expands it into every line of play
+//! before the flop.
+//!
+//! [`solve_heads_up`] solves the tree of two players on the 169 hand
+//! classes. Folds and all-ins are settled exactly, and a line that reaches
+//! the flop is valued by a source of position values from the
+//! `reisko-values` crate.
 //!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same configuration always gives the same tree.
@@ -29,7 +34,9 @@
 //! ```
 
 mod config;
+mod heads_up;
 mod tree;
 
 pub use config::{PreflopConfig, PreflopError, RaiseSizes};
+pub use heads_up::{Decision, HeadsUpSolution, Leaves, SolveOptions, solve_heads_up};
 pub use tree::{PreflopAction, PreflopNode, PreflopNodeKind, PreflopTree, Seat};

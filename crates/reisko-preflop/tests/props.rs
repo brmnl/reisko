@@ -1,9 +1,13 @@
-//! Property tests of the preflop betting tree on random tables.
+//! Property tests of the preflop betting tree and the heads-up solver on
+//! random tables.
 
 use proptest::prelude::*;
 use reisko_preflop::{
     PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind, PreflopTree, RaiseSizes,
+    SolveOptions, solve_heads_up,
 };
+use reisko_ranges::HandClass;
+use reisko_values::EquityModel;
 
 fn sizes() -> impl Strategy<Value = RaiseSizes> {
     let list = |pool: Vec<f64>| proptest::sample::subsequence(pool, 0..=2);
@@ -213,5 +217,81 @@ proptest! {
         prop_assume!(tree.len() > 3);
         // The same table gives the same tree.
         prop_assert_eq!(PreflopTree::build(&config).unwrap(), tree);
+    }
+}
+
+/// A random table of two players and a model of the flops.
+fn heads_up() -> impl Strategy<Value = Option<(PreflopConfig, f64, f64)>> {
+    (
+        proptest::collection::vec(
+            proptest::sample::select(vec![150u32, 400, 1_000, 2_500, 10_000]),
+            2,
+        ),
+        proptest::sample::select(vec![0u32, 10]),
+        sizes(),
+        any::<bool>(),
+        any::<bool>(),
+        proptest::sample::select(vec![0.0, 0.1]),
+        proptest::sample::select(vec![0.0, 0.05]),
+    )
+        .prop_map(|(stacks, ante, sizes, limp, all_in, edge, rake)| {
+            PreflopConfig::new(2, 10_000, 50, 100)
+                .and_then(|config| config.with_ante(ante))
+                .and_then(|config| config.with_stacks(&stacks))
+                .and_then(|config| config.with_sizes(&sizes))
+                .map(|config| (config.with_limp(limp).with_all_in(all_in), edge, rake))
+                .ok()
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn a_solution_is_a_strategy_with_consistent_values(
+        table in heads_up(),
+        count in 0u64..25,
+    ) {
+        let Some((config, edge, rake)) = table else { return Ok(()); };
+        let fail = |error: &dyn std::fmt::Display| TestCaseError::fail(error.to_string());
+        let tree = PreflopTree::build(&config).map_err(|error| fail(&error))?;
+        let model = EquityModel::new()
+            .with_position_edge(edge)
+            .and_then(|model| model.with_rake(rake, 300.0))
+            .map_err(|error| fail(&error))?;
+        let options = SolveOptions::new().with_target(0.0).with_max_iterations(count);
+        let solution = solve_heads_up(&tree, &model, &options).map_err(|error| fail(&error))?;
+        // A table without a real decision is solved before the first
+        // iteration.
+        prop_assert!(solution.converged() || solution.iterations() == count);
+
+        // Strategies sum to one for every hand class.
+        for node in 0..tree.len() {
+            let Some(decision) = solution.decision(node) else { continue; };
+            for hand in 0..HandClass::COUNT {
+                let mut total = 0.0;
+                for action in 0..decision.actions().len() {
+                    let frequency = decision.frequencies(action).map_or(f64::NAN, |list| list[hand]);
+                    prop_assert!((0.0..=1.0).contains(&frequency));
+                    total += frequency;
+                    let value = decision.values(action).map_or(f64::NAN, |list| list[hand]);
+                    prop_assert!(value.is_finite());
+                }
+                prop_assert!((total - 1.0).abs() < 1e-9);
+            }
+        }
+        // Chips are conserved: without rake the values sum to zero, and
+        // with rake the players lose what is taken from the flops.
+        let total = solution.values()[0] + solution.values()[1];
+        if rake == 0.0 {
+            prop_assert!(total.abs() < 1e-9, "{}", total);
+        } else {
+            prop_assert!(total < 1e-9, "{}", total);
+        }
+        // A best response never does worse than the strategy.
+        prop_assert!(solution.gains().iter().all(|gain| *gain > -1e-9));
+        // The same input gives the same output.
+        let again = solve_heads_up(&tree, &model, &options).map_err(|error| fail(&error))?;
+        prop_assert_eq!(again, solution);
     }
 }

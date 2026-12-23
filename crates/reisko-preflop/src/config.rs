@@ -35,6 +35,13 @@ pub enum PreflopError {
     /// The tree has more nodes than the limit allows.
     #[error("the tree has more than {0} nodes")]
     TooManyNodes(usize),
+    /// A solver for two players was given a tree with another number of
+    /// players.
+    #[error("the tree has {0} players, but this solver needs 2")]
+    NotHeadsUp(usize),
+    /// The source of position values could not value a flop.
+    #[error("a flop could not be valued: {0}")]
+    Values(#[from] reisko_values::ValueError),
 }
 
 /// The raise sizes of one seat.

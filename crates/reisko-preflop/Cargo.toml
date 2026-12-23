@@ -13,11 +13,24 @@ readme.workspace = true
 [package.metadata.docs.rs]
 all-features = true
 
+[lib]
+# Benchmarks use criterion, not the built-in harness.
+bench = false
+
 [dependencies]
+reisko-cfr = { workspace = true }
+reisko-pushfold = { workspace = true }
+reisko-ranges = { workspace = true }
+reisko-values = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 proptest = { workspace = true }
+
+[[bench]]
+name = "heads_up"
+harness = false
 
 [lints]
 workspace = true
