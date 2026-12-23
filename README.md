@@ -17,8 +17,8 @@ Crates so far:
   for two-player zero-sum games.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
-- `reisko-postflop`: the heads-up postflop solver. It solves turn and river
-  subgames so far.
+- `reisko-postflop`: the heads-up postflop solver for flop, turn and river
+  subgames, with exact exploitability.
 - `reisko-pushfold`: ICM prize equity (Malmuth-Harville) for 2 to 9 players,
   and the exact preflop all-in equity between the 169 hand classes.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.

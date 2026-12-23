@@ -46,3 +46,15 @@ print_stdout = "warn"
 print_stderr = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+# The tests of these crates do heavy computation, so the crates are optimized
+# in development and test builds too. Debug assertions and overflow checks
+# stay on.
+[profile.dev.package.reisko-cfr]
+opt-level = 3
+
+[profile.dev.package.reisko-eval]
+opt-level = 3
+
+[profile.dev.package.reisko-postflop]
+opt-level = 3

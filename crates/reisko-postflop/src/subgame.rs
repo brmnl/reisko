@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use reisko_cards::Card;
 use reisko_eval::WeightedHand;
 use reisko_tree::{BetTree, NodeKind, Position, Rake, Street};
@@ -13,14 +16,19 @@ pub(crate) struct Context {
     pub(crate) dealt: u64,
     /// The number of board cards.
     pub(crate) board_len: usize,
-    /// The position of the context among the contexts with the same number
-    /// of dealt cards.
-    pub(crate) slot: usize,
+    /// The index of the first card dealt after the start among the possible
+    /// first cards, or `None` for the starting board. All boards with the
+    /// same first card form one branch.
+    pub(crate) branch: Option<usize>,
+    /// The index of the second dealt card among the possible second cards,
+    /// or 0 if fewer than two cards are dealt.
+    pub(crate) within: usize,
     /// The contexts after the next card, one per card that is not on the
     /// board.
     pub(crate) children: Vec<usize>,
-    /// The strength of both players' hands, for a board of five cards.
-    pub(crate) rankings: Option<[Ranking; 2]>,
+    /// The strength of both players' hands, for a board of five cards. Two
+    /// boards with the same cards in a different order share one ranking.
+    pub(crate) rankings: Option<Arc<[Ranking; 2]>>,
 }
 
 /// A heads-up subgame ready to be solved: a board, a range for each player
@@ -33,9 +41,9 @@ pub(crate) struct Context {
 /// per hand use this order. See [`Subgame::hands`].
 ///
 /// The betting tree decides where the subgame starts. A tree that starts on
-/// the river needs five board cards, and a tree that starts on the turn needs
-/// four. In a turn subgame every river card that is not on the board is
-/// dealt as a chance event.
+/// the river needs five board cards, a tree that starts on the turn needs
+/// four, and a tree that starts on the flop needs three. Every later board
+/// card that is not on the board is dealt as a chance event.
 ///
 /// # Examples
 ///
@@ -80,9 +88,9 @@ impl Subgame {
     ///
     /// # Errors
     ///
-    /// Returns a [`PostflopError`] if the tree starts on the flop or has
-    /// rake, if the board does not have the number of different cards that
-    /// the tree needs, if a range has an invalid hand, an invalid weight or
+    /// Returns a [`PostflopError`] if the tree has rake, if the board does
+    /// not have the number of different cards that the tree needs, if a
+    /// range has an invalid hand, an invalid weight or
     /// a duplicate hand, if a range is empty after the board cards are
     /// removed, or if no hand of one player can be dealt together with a
     /// hand of the other.
@@ -94,7 +102,7 @@ impl Subgame {
     ) -> Result<Subgame, PostflopError> {
         let street = tree.config().start_street();
         let expected = match street {
-            Street::Flop => return Err(PostflopError::UnsupportedStreet(street)),
+            Street::Flop => 3,
             Street::Turn => 4,
             Street::River => 5,
         };
@@ -129,9 +137,16 @@ impl Subgame {
         }
 
         let hands = [first, second];
-        let mut contexts = Vec::new();
-        let mut slots = Vec::new();
-        add_context(&mut contexts, &mut slots, &hands, board, 0, 0);
+        let mut builder = ContextBuilder {
+            hands: &hands,
+            contexts: Vec::new(),
+            slots: Vec::new(),
+            rankings: BTreeMap::new(),
+        };
+        builder.add(board, 0, 0, None, 0);
+        let ContextBuilder {
+            contexts, slots, ..
+        } = builder;
         Ok(Subgame {
             board: board.to_vec(),
             hands,
@@ -185,6 +200,24 @@ impl Subgame {
         self.slots.get(depth).copied().unwrap_or(0)
     }
 
+    /// Returns the number of boards inside one branch on which a node of the
+    /// given street can be reached. It is 0 for the starting street, which
+    /// belongs to no branch.
+    pub(crate) fn boards_per_branch(&self, street: Street) -> usize {
+        match self.slots.get(1) {
+            Some(&branches) if branches > 0 && street != self.tree.config().start_street() => {
+                self.slots_of(street) / branches
+            }
+            _ => 0,
+        }
+    }
+
+    /// Returns the number of branches: the number of possible first cards
+    /// after the start, or 0 for a river subgame.
+    pub(crate) fn branches(&self) -> usize {
+        self.slots.get(1).copied().unwrap_or(0)
+    }
+
     /// Returns the number of stored values of a solve: one per action, hand
     /// and board of every decision node.
     pub(crate) fn entries(&self) -> usize {
@@ -217,51 +250,75 @@ impl Subgame {
     }
 }
 
-/// Adds the context of a board and of every board that follows it. Returns
-/// the index of the context.
-fn add_context(
-    contexts: &mut Vec<Context>,
-    slots: &mut Vec<usize>,
-    hands: &[Hands; 2],
-    board: &[Card],
-    dealt: u64,
-    depth: usize,
-) -> usize {
-    if slots.len() <= depth {
-        slots.push(0);
-    }
-    let index = contexts.len();
-    contexts.push(Context {
-        dealt,
-        board_len: board.len(),
-        slot: slots[depth],
-        children: Vec::new(),
-        rankings: (board.len() == 5).then(|| {
-            [
-                Ranking::new(&hands[0], board),
-                Ranking::new(&hands[1], board),
-            ]
-        }),
-    });
-    slots[depth] += 1;
-    if board.len() < 5 {
-        let mut next = board.to_vec();
-        for card in Card::all() {
-            if board.contains(&card) {
-                continue;
-            }
-            next.push(card);
-            let child = add_context(
-                contexts,
-                slots,
-                hands,
-                &next,
-                dealt | card.mask(),
-                depth + 1,
-            );
-            contexts[index].children.push(child);
-            next.pop();
+/// Builds the contexts of a subgame.
+struct ContextBuilder<'a> {
+    hands: &'a [Hands; 2],
+    contexts: Vec<Context>,
+    /// The number of contexts for each number of dealt cards.
+    slots: Vec<usize>,
+    /// The rankings by the set of dealt cards.
+    rankings: BTreeMap<u64, Arc<[Ranking; 2]>>,
+}
+
+impl ContextBuilder<'_> {
+    /// Adds the context of a board and of every board that follows it.
+    /// Returns the index of the context.
+    fn add(
+        &mut self,
+        board: &[Card],
+        dealt: u64,
+        depth: usize,
+        branch: Option<usize>,
+        within: usize,
+    ) -> usize {
+        if self.slots.len() <= depth {
+            self.slots.push(0);
         }
+        self.slots[depth] += 1;
+        let rankings = (board.len() == 5).then(|| {
+            let hands = self.hands;
+            Arc::clone(self.rankings.entry(dealt).or_insert_with(|| {
+                Arc::new([
+                    Ranking::new(&hands[0], board),
+                    Ranking::new(&hands[1], board),
+                ])
+            }))
+        });
+        let index = self.contexts.len();
+        self.contexts.push(Context {
+            dealt,
+            board_len: board.len(),
+            branch,
+            within,
+            children: Vec::new(),
+            rankings,
+        });
+        if board.len() < 5 {
+            let mut next = board.to_vec();
+            let mut position = 0;
+            for card in Card::all() {
+                if board.contains(&card) {
+                    continue;
+                }
+                next.push(card);
+                // The first dealt card opens a branch. The second one is
+                // numbered inside its branch.
+                let (child_branch, child_within) = match branch {
+                    None => (Some(position), 0),
+                    Some(_) => (branch, position),
+                };
+                let child = self.add(
+                    &next,
+                    dealt | card.mask(),
+                    depth + 1,
+                    child_branch,
+                    child_within,
+                );
+                self.contexts[index].children.push(child);
+                next.pop();
+                position += 1;
+            }
+        }
+        index
     }
-    index
 }
