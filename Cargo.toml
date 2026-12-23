@@ -23,10 +23,12 @@ reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
 reisko-job = { version = "0.1.0", path = "crates/reisko-job" }
 reisko-postflop = { version = "0.1.0", path = "crates/reisko-postflop" }
+reisko-preflop = { version = "0.1.0", path = "crates/reisko-preflop" }
 reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
 reisko-reader = { version = "0.1.0", path = "crates/reisko-reader" }
 reisko-store = { version = "0.1.0", path = "crates/reisko-store" }
+reisko-study = { version = "0.1.0", path = "crates/reisko-study" }
 reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
 reisko-values = { version = "0.1.0", path = "crates/reisko-values" }
 
