@@ -104,15 +104,30 @@ impl Discount {
         self.gamma
     }
 
-    /// Returns the factors for positive regrets, negative regrets and the
-    /// strategy sums after iteration `t`, where `t` starts at 1.
-    pub(crate) fn factors(&self, t: f64) -> (f64, f64, f64) {
-        (
-            regret_factor(t, self.alpha),
-            regret_factor(t, self.beta),
-            (t / (t + 1.0)).powf(self.gamma),
-        )
+    /// Returns the factors to apply after the given iteration. Iterations are
+    /// counted from 1.
+    ///
+    /// The iteration is a float so that a solver can keep it without
+    /// converting an integer on every call.
+    #[must_use]
+    pub fn factors(&self, iteration: f64) -> DiscountFactors {
+        DiscountFactors {
+            positive: regret_factor(iteration, self.alpha),
+            negative: regret_factor(iteration, self.beta),
+            strategy: (iteration / (iteration + 1.0)).powf(self.gamma),
+        }
     }
+}
+
+/// The factors that a [`Discount`] applies after one iteration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiscountFactors {
+    /// The factor for accumulated positive regrets.
+    pub positive: f64,
+    /// The factor for accumulated negative regrets.
+    pub negative: f64,
+    /// The factor for the sums of the average strategy.
+    pub strategy: f64,
 }
 
 /// The default is [`Discount::dcfr`].
@@ -149,7 +164,11 @@ mod tests {
 
     #[test]
     fn dcfr_factors_follow_the_formulas() {
-        let (positive, negative, strategy) = Discount::dcfr().factors(4.0);
+        let DiscountFactors {
+            positive,
+            negative,
+            strategy,
+        } = Discount::dcfr().factors(4.0);
         // 4^1.5 = 8, so 8 / 9. 4^0 = 1, so 1 / 2. (4 / 5)^2 = 0.64.
         assert!(close(positive, 8.0 / 9.0));
         assert!(close(negative, 0.5));
@@ -159,13 +178,24 @@ mod tests {
     #[test]
     fn plain_cfr_does_not_discount() {
         for t in [1.0, 10.0, 1e9] {
-            assert_eq!(Discount::cfr().factors(t), (1.0, 1.0, 1.0));
+            assert_eq!(
+                Discount::cfr().factors(t),
+                DiscountFactors {
+                    positive: 1.0,
+                    negative: 1.0,
+                    strategy: 1.0
+                }
+            );
         }
     }
 
     #[test]
     fn cfr_plus_resets_negative_regrets_and_weights_linearly() {
-        let (positive, negative, strategy) = Discount::cfr_plus().factors(3.0);
+        let DiscountFactors {
+            positive,
+            negative,
+            strategy,
+        } = Discount::cfr_plus().factors(3.0);
         assert!(close(positive, 1.0));
         assert!(close(negative, 0.0));
         assert!(close(strategy, 0.75));
@@ -173,7 +203,11 @@ mod tests {
 
     #[test]
     fn large_iteration_counts_stay_finite() {
-        let (positive, negative, strategy) = Discount::dcfr().factors(1e300);
+        let DiscountFactors {
+            positive,
+            negative,
+            strategy,
+        } = Discount::dcfr().factors(1e300);
         assert!(close(positive, 1.0));
         assert!(close(negative, 0.5));
         assert!(strategy > 0.0 && strategy <= 1.0);

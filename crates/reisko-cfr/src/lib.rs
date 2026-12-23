@@ -43,7 +43,7 @@ mod solver;
 mod strategy;
 mod tree;
 
-pub use discount::Discount;
+pub use discount::{Discount, DiscountFactors};
 pub use error::CfrError;
 pub use game::{Game, Player, StateKind};
 pub use solver::{SolveReport, Solver};

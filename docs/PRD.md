@@ -4,7 +4,7 @@
 
 An open-source No-Limit Hold'em solver library written in Rust. Full name **Reisko GTO Solver**, short name **Reisko GTO**; repository `reisko`; crates `reisko` (umbrella) and `reisko-*`; command `reisko`.
 
-**Version:** 0.5
+**Version:** 0.6
 **Date:** 23 December 2026
 **Status:** Draft. The license is decided (Apache-2.0). Data publication and the contribution policy are open (§19). Decisions are recorded in [decisions/](decisions/README.md).
 
@@ -281,10 +281,10 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 | `reisko-cards` | Card, deck, shuffles, canonical suits | nothing |
 | `reisko-eval` | Hand evaluator, equity | `reisko-cards` |
 | `reisko-ranges` | Range notation, weights, combinations, blockers | `reisko-cards` |
-| `reisko-tree` | Game-tree description and builder (bet sizes, rake, stacks) | `reisko-cards` |
-| `reisko-cfr` | CFR engine (Discounted CFR), best response, exploitability | `reisko-tree`, `reisko-eval`, `reisko-ranges` |
+| `reisko-tree` | Game-tree description and builder (bet sizes, rake, stacks) | nothing |
+| `reisko-cfr` | Generic CFR engine (Discounted CFR) for small games, best response, exploitability | nothing |
 | `reisko-pushfold` | All-in or fold solver with chip EV and ICM | `reisko-eval`, `reisko-ranges` |
-| `reisko-postflop` | Heads-up postflop solver and live subgame solving | `reisko-cfr` |
+| `reisko-postflop` | Heads-up postflop solver on ranges and live subgame solving | `reisko-cfr`, `reisko-tree`, `reisko-eval` |
 | `reisko-preflop` | Preflop solver with ICM option, library leaves and the multiway estimate | `reisko-cfr`, `reisko-values` |
 | `reisko-store` | Storage format: writer, manifest, compression | `reisko-tree`, `reisko-cards` |
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |

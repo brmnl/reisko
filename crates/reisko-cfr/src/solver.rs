@@ -313,12 +313,16 @@ impl Solver {
     /// Discounts the accumulated regrets and strategy sums after an
     /// iteration.
     fn apply_discount(&mut self) {
-        let (positive, negative, strategy) = self.discount.factors(self.time);
+        let factors = self.discount.factors(self.time);
         for regret in &mut self.regrets {
-            *regret *= if *regret > 0.0 { positive } else { negative };
+            *regret *= if *regret > 0.0 {
+                factors.positive
+            } else {
+                factors.negative
+            };
         }
         for sum in &mut self.strategy_sums {
-            *sum *= strategy;
+            *sum *= factors.strategy;
         }
     }
 }

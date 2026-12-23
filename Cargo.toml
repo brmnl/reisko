@@ -17,8 +17,10 @@ readme = "README.md"
 # Shared dependency versions. Crates refer to them with `workspace = true`.
 [workspace.dependencies]
 reisko-cards = { version = "0.1.0", path = "crates/reisko-cards" }
+reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
+reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
 
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }

@@ -400,6 +400,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-postflop"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "reisko-cards",
+ "reisko-cfr",
+ "reisko-eval",
+ "reisko-ranges",
+ "reisko-tree",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-pushfold"
 version = "0.1.0"
 dependencies = [
