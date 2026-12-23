@@ -79,6 +79,7 @@ are not tested.
 - [Product requirements document](docs/PRD.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Decision records](docs/decisions/README.md)
+- [Releasing](docs/RELEASING.md)
 - [Changelog](CHANGELOG.md)
 - [Security policy](SECURITY.md)
 

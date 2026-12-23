@@ -168,6 +168,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: zizmor .
 
+  # Every crate of the workspace must be named in release-plz.toml, or its
+  # changes would be missing from the changelog.
+  release-config:
+    name: Release configuration
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Check that release-plz.toml names every crate
+        run: |
+          missing=0
+          for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name'); do
+            if ! grep -q "\"$name\"" release-plz.toml; then
+              echo "::error file=release-plz.toml::$name is not named in release-plz.toml. Add it to changelog_include of the lead package."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   # The single required status check. It fails unless every other job
   # succeeded.
   ci-success:
@@ -183,6 +205,7 @@ jobs:
       - coverage
       - typos
       - zizmor
+      - release-config
     runs-on: ubuntu-26.04
     steps:
       - name: Check job results
