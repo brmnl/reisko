@@ -1,11 +1,9 @@
 name: Release
 
-# The release configuration for a workspace with crates is not complete yet.
-# Until it is, this workflow runs only on manual dispatch. To enable it, add:
-#
-#   push:
-#     branches: [main]
+# The steps of a release are described in docs/RELEASING.md.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,10 +18,14 @@ jobs:
   # Opens or updates the release pull request with the version bump, the
   # changelog and the semver check.
   #
+  # On pushes it runs only when the repository variable RELEASE_PR_ENABLED is
+  # "true". It can always be started by hand.
+  #
   # Pull requests opened with the workflow token do not start other
   # workflows. Close and reopen the release pull request to run CI on it.
   release-pr:
     name: Release pull request
+    if: vars.RELEASE_PR_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -42,12 +44,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Tags the release, creates the GitHub release and publishes to crates.io
-  # through trusted publishing. No registry token is stored.
+  # Creates the tag and the GitHub release when a release pull request has
+  # been merged. It does nothing for other commits.
   #
-  # Disabled until the repository variable RELEASE_ENABLED is set to "true".
-  # Before that, create the protected `release` environment and publish each
-  # crate once by hand, because trusted publishing needs an existing crate.
+  # Disabled until the repository variable RELEASE_ENABLED is "true".
+  #
+  # Publishing to crates.io uses trusted publishing, so no registry token is
+  # stored. It is a separate switch: the repository variable CRATES_IO_PUBLISH
+  # and `publish` in release-plz.toml. Each crate must be published once by
+  # hand first, because trusted publishing needs an existing crate.
   release:
     name: Release
     if: vars.RELEASE_ENABLED == 'true'
@@ -65,6 +70,7 @@ jobs:
         run: rustup toolchain install
       - name: Authenticate with crates.io
         id: auth
+        if: vars.CRATES_IO_PUBLISH == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Release
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149

@@ -1,17 +1,36 @@
 # Configuration for release-plz.
 #
-# All crates inherit their version from [workspace.package] in Cargo.toml, so
-# the workspace is released in lockstep under one version.
+# The workspace is released as one unit. All crates share the version in
+# [workspace.package], and one tag `vX.Y.Z` with one GitHub release marks
+# each version. The steps are described in docs/RELEASING.md.
 
 [workspace]
-# The changelog follows Keep a Changelog, the release-plz default format.
-changelog_update = true
-# Check public APIs for semver violations in every release pull request.
-semver_check = true
+# The crates are not on crates.io, so the last release is found through git
+# tags.
+git_only = true
 # Publishing to crates.io is disabled until the maintainer enables it.
 publish = false
-# One tag and one GitHub release per version. Both are switched on for a
-# single package once crates exist, so that the tag is created only once.
+# A release is made only when the release pull request is merged.
+release_always = false
+# New features raise the minor version while the major version is 0.
+features_always_increment_minor = true
+# Dependency updates are handled by Dependabot.
+dependencies_update = false
+# One changelog, one tag and one GitHub release for the whole workspace. They
+# are switched off here and on for the lead package below.
+changelog_update = false
 git_tag_name = "v{{ version }}"
 git_tag_enable = false
 git_release_enable = false
+
+# The lead package carries the changelog, the tag and the GitHub release of
+# the workspace. Every other crate must be listed in `changelog_include`. CI
+# checks that no crate is missing.
+[[package]]
+name = "reisko-cards"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["reisko-eval", "reisko-ranges"]
+git_tag_enable = true
+git_release_enable = true
+git_release_name = "v{{ version }}"
