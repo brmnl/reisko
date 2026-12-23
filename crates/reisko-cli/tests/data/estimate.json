@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "kind": "estimate",
+  "job": {
+    "schema": 1,
+    "name": "small",
+    "description": "A small job for tests: narrow ranges, three flops and a small tree.",
+    "ranges": {
+      "out_of_position": "QQ+, AKs",
+      "in_position": "JJ-99, AQs"
+    },
+    "pot": 100,
+    "stack": 150,
+    "rake": {
+      "rate": 0.0,
+      "cap": null
+    },
+    "tree": {
+      "max_raises": 0,
+      "all_in": true,
+      "all_in_threshold": 0.67,
+      "min_bet": 1,
+      "donk_bets": false,
+      "previous_aggressor": null,
+      "sizes": {
+        "flop": {
+          "out_of_position": {
+            "bets": [
+              0.5
+            ],
+            "raises": []
+          },
+          "in_position": {
+            "bets": [
+              0.5
+            ],
+            "raises": []
+          }
+        },
+        "turn": {
+          "out_of_position": {
+            "bets": [],
+            "raises": []
+          },
+          "in_position": {
+            "bets": [],
+            "raises": []
+          }
+        },
+        "river": {
+          "out_of_position": {
+            "bets": [],
+            "raises": []
+          },
+          "in_position": {
+            "bets": [],
+            "raises": []
+          }
+        }
+      }
+    },
+    "flops": [
+      "4c7dKh",
+      "3c8d8h",
+      "2c9cTc"
+    ],
+    "solve": {
+      "target": 0.003,
+      "max_iterations": 200,
+      "storage": "full",
+      "memory_limit": 1073741824,
+      "threads": 1
+    },
+    "pack": {
+      "frequency_bits": 16,
+      "value_bits": 16
+    },
+    "data": {
+      "license": "CC-BY-4.0",
+      "generated_by": "Example Lab"
+    }
+  },
+  "tree": {
+    "nodes": 66,
+    "decisions": {
+      "flop": 6,
+      "turn": 11,
+      "river": 12
+    },
+    "actions": {
+      "flop": 14,
+      "turn": 21,
+      "river": 24
+    }
+  },
+  "flops": {
+    "count": 3,
+    "measured": 3,
+    "seed": null,
+    "types": [
+      {
+        "type": "rainbow",
+        "count": 1,
+        "measured": 1,
+        "memory_bytes": 9197776,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      },
+      {
+        "type": "monotone",
+        "count": 1,
+        "measured": 1,
+        "memory_bytes": 2538496,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      },
+      {
+        "type": "paired",
+        "count": 1,
+        "measured": 1,
+        "memory_bytes": 6373840,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      }
+    ],
+    "measurements": [
+      {
+        "flop": "4c7dKh",
+        "type": "rainbow",
+        "hands": {
+          "out_of_position": 18,
+          "in_position": 22
+        },
+        "memory_bytes": 9197776,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      },
+      {
+        "flop": "3c8d8h",
+        "type": "paired",
+        "hands": {
+          "out_of_position": 22,
+          "in_position": 22
+        },
+        "memory_bytes": 6373840,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      },
+      {
+        "flop": "2c9cTc",
+        "type": "monotone",
+        "hands": {
+          "out_of_position": 22,
+          "in_position": 16
+        },
+        "memory_bytes": 2538496,
+        "seconds_per_iteration": "<number>",
+        "seconds_per_check": "<number>"
+      }
+    ]
+  },
+  "memory": {
+    "limit_bytes": 1073741824,
+    "largest_measured_bytes": 9197776,
+    "largest_measured_flop": "4c7dKh",
+    "upper_bound_bytes": 10118416
+  },
+  "storage": {
+    "frequency_bits": 16,
+    "value_bits": 16,
+    "blocks_per_flop": 12,
+    "bytes_per_flop": 66432,
+    "manifest_bytes": 1373,
+    "pack_bytes": 200765
+  },
+  "time": {
+    "calibrated": true,
+    "calibration_iterations": 2,
+    "threads": 1,
+    "iterations": {
+      "low": 190,
+      "high": 200,
+      "limit": 200
+    },
+    "seconds": {
+      "low": "<number>",
+      "high": "<number>",
+      "limit": "<number>"
+    },
+    "method": "Timed 2 iterations and one check of the exploitability with 1 thread on all 3 flops of the job. A flop is assumed to need 190 to 200 iterations, with a check at the start and after every 10 iterations; `limit` is the time if every flop runs to the limit of 200 iterations. The flops are assumed to be solved one after another. The number of iterations that a target needs is not known before a solve."
+  }
+}

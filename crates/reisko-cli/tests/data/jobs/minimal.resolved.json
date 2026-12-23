@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "name": "minimal",
+  "description": "",
+  "ranges": {
+    "out_of_position": "TT+, AQs+, AKo",
+    "in_position": "22+, AJs+, KQs"
+  },
+  "pot": 550,
+  "stack": 9750,
+  "rake": {
+    "rate": 0.0,
+    "cap": null
+  },
+  "tree": {
+    "max_raises": 3,
+    "all_in": true,
+    "all_in_threshold": 0.67,
+    "min_bet": 1,
+    "donk_bets": false,
+    "previous_aggressor": null,
+    "sizes": {
+      "flop": {
+        "out_of_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        },
+        "in_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "turn": {
+        "out_of_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        },
+        "in_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "river": {
+        "out_of_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        },
+        "in_position": {
+          "bets": [
+            0.33,
+            0.75
+          ],
+          "raises": [
+            0.5,
+            1.0
+          ]
+        }
+      }
+    }
+  },
+  "flops": "all",
+  "solve": {
+    "target": 0.003,
+    "max_iterations": 1000,
+    "storage": "full",
+    "memory_limit": 1073741824,
+    "threads": 1
+  },
+  "pack": {
+    "frequency_bits": 16,
+    "value_bits": 16
+  },
+  "data": {
+    "license": "CC-BY-4.0",
+    "generated_by": "Example Lab"
+  }
+}

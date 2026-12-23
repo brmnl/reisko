@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "name": "button-vs-big-blind-100bb",
+  "description": "The button raises to 2.5 big blinds and the big blind calls. 100 big blinds, 100 chips per big blind.",
+  "ranges": {
+    "out_of_position": "TT-22, AJs-A2s, KQs-K2s, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 54s, AJo-A5o, K9o+, QTo+, JTo",
+    "in_position": "22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 54s, A2o+, K8o+, Q9o+, J9o+, T9o"
+  },
+  "pot": 550,
+  "stack": 9750,
+  "rake": { "rate": 0.05, "cap": 300 },
+  "tree": {
+    "max_raises": 1,
+    "previous_aggressor": "in_position",
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.33, 0.75], "raises": [1.0] },
+        "in_position": { "bets": [0.33, 0.75], "raises": [1.0] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [0.75], "raises": [] },
+        "in_position": { "bets": [0.75], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [0.75], "raises": [] },
+        "in_position": { "bets": [0.75], "raises": [] }
+      }
+    }
+  },
+  "flops": ["As Kd 2c", "7h 7d 2s", "Ts 9s 8s"],
+  "solve": {
+    "target": 0.005,
+    "max_iterations": 500,
+    "storage": "compact",
+    "memory_limit": 8589934592,
+    "threads": 4
+  },
+  "pack": { "frequency_bits": 8, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

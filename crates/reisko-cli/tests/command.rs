@@ -6,6 +6,16 @@ use std::process::{Command, Stdio};
 
 use common::{REISKO, TestResult, reisko};
 
+/// The options of `estimate` as the help lists them.
+const ESTIMATE: [&str; 6] = [
+    "--no-calibration",
+    "--calibration-iterations <COUNT>",
+    "--sample <COUNT>",
+    "--seed <NUMBER>",
+    "--iterations <LOW,HIGH>",
+    "--pretty",
+];
+
 /// The arguments of `solve pushfold` as the help lists them.
 const PUSHFOLD: [&str; 11] = [
     "--stacks <LIST>",
@@ -54,8 +64,10 @@ fn help_goes_to_standard_output() -> TestResult {
     assert!(run.stdout.contains("Usage: reisko <COMMAND>"), "{run:?}");
     assert!(
         run.stdout
-            .contains("solve  Solve a single spot and print the result as JSON")
+            .contains("solve     Solve a single spot and print the result as JSON")
     );
+    let estimate = "estimate  Predict the memory, the storage and the time of a job";
+    assert!(run.stdout.contains(estimate), "{run:?}");
     assert!(run.stdout.contains("The exit status is 0 on success"));
 
     let run = reisko("solve --help")?;
@@ -75,9 +87,14 @@ fn help_goes_to_standard_output() -> TestResult {
 
 #[test]
 fn every_argument_of_solve_has_a_help_text() -> TestResult {
-    for (spot, names) in [("pushfold", &PUSHFOLD[..]), ("postflop", &POSTFLOP[..])] {
+    let commands = [
+        ("estimate", &ESTIMATE[..]),
+        ("solve pushfold", &PUSHFOLD[..]),
+        ("solve postflop", &POSTFLOP[..]),
+    ];
+    for (spot, names) in commands {
         // The short help has one line per argument: its name and its text.
-        let short = reisko(&format!("solve {spot} -h"))?;
+        let short = reisko(&format!("{spot} -h"))?;
         assert_eq!(short.status, Some(0), "{short:?}");
         assert_eq!(short.stderr, "");
         for name in names {
@@ -99,7 +116,7 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
 
         // No line of the help is wider than 100 columns, apart from the
         // usage line.
-        let long = reisko(&format!("solve {spot} --help"))?;
+        let long = reisko(&format!("{spot} --help"))?;
         assert_eq!(long.status, Some(0));
         assert_eq!(long.stderr, "");
         for line in short.stdout.lines().chain(long.stdout.lines()) {

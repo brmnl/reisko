@@ -1,6 +1,7 @@
 //! The command `solve postflop`.
 
 use reisko_cfr::Discount;
+use reisko_cli::NODE_BYTES;
 use reisko_postflop::{PostflopError, SolveOptions, Solver, Subgame};
 use reisko_tree::{
     Action, BetSizes, BetTree, NodeId, NodeKind, Position, Rake, Street, TreeConfig,
@@ -11,11 +12,6 @@ use crate::SCHEMA;
 use crate::cli::PostflopArgs;
 use crate::error::CliError;
 use crate::parse::SizeList;
-
-/// The estimated memory of one node of a betting tree in bytes: the node
-/// with its lists of actions and children. It is used to refuse a tree that
-/// alone is larger than the memory limit before the tree is built.
-const NODE_BYTES: u64 = 128;
 
 /// The result of `solve postflop` as it is written.
 #[derive(Debug, Serialize)]

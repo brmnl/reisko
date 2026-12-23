@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+reisko-cli = { path = "../crates/reisko-cli" }
 reisko-ranges = { path = "../crates/reisko-ranges" }
 reisko-store = { path = "../crates/reisko-store", features = ["write"] }
 
@@ -24,6 +25,13 @@ bench = false
 [[bin]]
 name = "pack_parse"
 path = "fuzz_targets/pack_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "job_parse"
+path = "fuzz_targets/job_parse.rs"
 test = false
 doc = false
 bench = false

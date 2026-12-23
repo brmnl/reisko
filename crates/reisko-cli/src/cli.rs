@@ -1,8 +1,10 @@
 //! The command line: commands, arguments and help texts.
 
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand};
 
-use crate::parse::{self, Board, RangeArg, SizeList};
+use crate::parse::{self, Board, IterationRange, RangeArg, SizeList};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
 ///
@@ -33,6 +35,22 @@ pub(crate) struct Cli {
 /// The commands of the tool.
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Predict the memory, the storage and the time of a job before it runs
+    ///
+    /// The job file is read and checked in full. An invalid job is rejected
+    /// with a message that names the field.
+    ///
+    /// The memory and the time are measured on a sample of the flops: all
+    /// flops of a job with at most ten flops, and otherwise a few flops of
+    /// each flop type, picked with a seed. The other flops are extrapolated
+    /// by their type. The storage follows from the layout of a pack.
+    ///
+    /// The time comes from a few timed iterations on this machine and an
+    /// assumed number of iterations per flop, so it is a range. The result
+    /// says how it was estimated. --no-calibration skips the timed
+    /// iterations and gives no time.
+    #[command(verbatim_doc_comment)]
+    Estimate(EstimateArgs),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -86,6 +104,73 @@ pub(crate) struct OutputArgs {
     /// Indent the JSON instead of writing it on one line
     #[arg(long)]
     pub(crate) pretty: bool,
+}
+
+/// The arguments of `estimate`.
+#[derive(Debug, Args)]
+pub(crate) struct EstimateArgs {
+    /// Job file
+    #[arg(value_name = "JOB")]
+    pub(crate) job: PathBuf,
+
+    /// Do not time iterations on this machine
+    ///
+    /// The memory and the storage are still estimated. Use this where even
+    /// one iteration of a flop takes too long.
+    #[arg(long, conflicts_with = "calibration_iterations", verbatim_doc_comment)]
+    pub(crate) no_calibration: bool,
+
+    /// Iterations that are timed on each measured flop
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "2",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..=1000),
+    )]
+    pub(crate) calibration_iterations: u64,
+
+    /// Flops of each flop type that are measured
+    ///
+    /// A job with at most ten flops is measured in full.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "2",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) sample: u32,
+
+    /// Seed of the sample of flops
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        default_value = "0",
+        allow_negative_numbers = true
+    )]
+    pub(crate) seed: u64,
+
+    /// Assumed iterations of the solve of a flop
+    ///
+    /// The number of iterations that a target needs is not known before a
+    /// solve. The default is the range that the benchmark subgames of the
+    /// project needed for a target of 0.3 percent of the pot. Both numbers
+    /// are capped at the iteration limit of the job.
+    #[arg(
+        long,
+        value_name = "LOW,HIGH",
+        default_value = "190,370",
+        allow_hyphen_values = true,
+        value_parser = parse::iterations,
+        verbatim_doc_comment,
+    )]
+    pub(crate) iterations: IterationRange,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
 }
 
 /// The arguments of `solve pushfold`.
@@ -407,6 +492,21 @@ mod tests {
         assert_eq!(args.memory_limit, 1 << 30);
         assert_eq!(args.threads, 1);
         assert!(!args.root_only);
+        assert!(!args.output.pretty);
+    }
+
+    #[test]
+    fn estimate_has_the_documented_defaults() {
+        let cli = Cli::try_parse_from(["reisko", "estimate", "jobs/button.json"]).unwrap();
+        let Command::Estimate(args) = cli.command else {
+            panic!("expected the command estimate");
+        };
+        assert_eq!(args.job, PathBuf::from("jobs/button.json"));
+        assert!(!args.no_calibration);
+        assert_eq!(args.calibration_iterations, 2);
+        assert_eq!(args.sample, 2);
+        assert_eq!(args.seed, 0);
+        assert_eq!(args.iterations, IterationRange([190, 370]));
         assert!(!args.output.pretty);
     }
 

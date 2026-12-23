@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "bad-range",
+  "ranges": { "out_of_position": "QQ+, AKs", "in_position": "JJ-99, AQx" },
+  "pot": 100,
+  "stack": 150,
+  "flops": ["Ks 7d 4c"],
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}
