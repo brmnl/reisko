@@ -29,6 +29,9 @@
 //! return the value of each hand at any node, which a later re-solve of the
 //! game below that node starts from.
 //!
+//! [`Solver::lock`] fixes the strategy of a player at a decision, and a solve
+//! then adapts everything else to it.
+//!
 //! # Re-solving below a node
 //!
 //! The game below a node of a solved subgame can be solved again on its own,
