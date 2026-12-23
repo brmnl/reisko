@@ -9,7 +9,7 @@ use crate::{PostflopError, Subgame};
 
 /// A node of the betting tree in the form the solver walks.
 #[derive(Debug, Clone)]
-enum Step {
+pub(crate) enum Step {
     Decision {
         player: Position,
         children: Vec<NodeId>,
@@ -30,7 +30,7 @@ enum Step {
 /// branches differ in their number of second cards. So the place is
 /// `fixed + scaled * second cards of the branch`.
 #[derive(Debug, Clone, Copy, Default)]
-struct Offset {
+pub(crate) struct Offset {
     fixed: usize,
     scaled: usize,
 }
@@ -86,9 +86,9 @@ impl NodeStrategy {
 /// The stored values of the starting street or of one branch: accumulated
 /// regrets and sums of the average strategy, by node, board, action and hand.
 #[derive(Debug, Clone, Default)]
-struct Store {
-    regrets: Vec<f32>,
-    sums: Vec<f32>,
+pub(crate) struct Store {
+    pub(crate) regrets: Vec<f32>,
+    pub(crate) sums: Vec<f32>,
 }
 
 impl Store {
@@ -159,13 +159,13 @@ impl Store {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Solver {
-    subgame: Subgame,
+    pub(crate) subgame: Subgame,
     discount: Discount,
-    steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     /// The values of the nodes on the starting street.
-    root: Store,
+    pub(crate) root: Store,
     /// The values of the nodes on later streets, one store per branch.
-    branches: Vec<Store>,
+    pub(crate) branches: Vec<Store>,
     iterations: u64,
     /// The number of iterations as a float, for the discount formulas.
     time: f64,
@@ -289,7 +289,7 @@ impl Solver {
         self.iterations
     }
 
-    fn plan(&self) -> Plan<'_> {
+    pub(crate) fn plan(&self) -> Plan<'_> {
         Plan {
             subgame: &self.subgame,
             steps: &self.steps,
@@ -537,7 +537,7 @@ impl Solver {
 
 /// The parts of a solver that a visit only reads. The stores are passed
 /// separately, so that threads can write to different branches.
-struct Plan<'a> {
+pub(crate) struct Plan<'a> {
     subgame: &'a Subgame,
     steps: &'a [Step],
     threads: usize,
@@ -546,7 +546,7 @@ struct Plan<'a> {
 impl Plan<'_> {
     /// Returns where the values of a decision node on a board are in its
     /// store.
-    fn range(
+    pub(crate) fn range(
         &self,
         offset: Offset,
         context: usize,
@@ -1027,7 +1027,7 @@ fn without(reach: &[f64], hands: &Hands, card: u64) -> Vec<f64> {
     clippy::cast_possible_truncation,
     reason = "regrets and strategy sums are stored with 32 bits to halve the memory"
 )]
-fn narrow(value: f64) -> f32 {
+pub(crate) fn narrow(value: f64) -> f32 {
     value as f32
 }
 

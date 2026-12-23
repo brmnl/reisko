@@ -18,6 +18,11 @@
 //! once when the board and both ranges allow it. See the section on suit
 //! isomorphism of [`Subgame`].
 //!
+//! [`Solver::solve`] runs until a target exploitability or an iteration limit
+//! is reached and reports what was reached. [`Solver::simplify`] returns a
+//! version of the strategy with one bet size per decision, with pure
+//! actions or with both, and states its accuracy loss.
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
@@ -54,11 +59,15 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod control;
 mod error;
 mod hands;
+mod simplify;
 mod solver;
 mod subgame;
 
+pub use control::{SolveOptions, SolveReport};
 pub use error::PostflopError;
+pub use simplify::{Simplification, SimplifiedStrategy};
 pub use solver::{NodeStrategy, Solver};
 pub use subgame::Subgame;
