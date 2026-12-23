@@ -35,6 +35,14 @@ pub enum PostflopError {
     /// A player has no hands left after removing the board cards.
     #[error("the {0} range has no hands left after removing the board cards")]
     EmptyRange(Position),
+    /// The solver would need more memory than the given limit.
+    #[error("the solve needs {needed} bytes, above the limit of {limit} bytes")]
+    MemoryLimit {
+        /// The number of bytes the solver would allocate.
+        needed: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
     /// No hand of one player can be dealt together with a hand of the other,
     /// because every pair shares a card.
     #[error("the two ranges have no pair of hands without a shared card")]

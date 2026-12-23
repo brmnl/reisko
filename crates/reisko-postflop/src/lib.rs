@@ -5,7 +5,11 @@
 //! strategy for it with Discounted CFR and measures how far the strategy is
 //! from equilibrium with an exact best response.
 //!
-//! This version solves subgames that start on the river.
+//! This version solves subgames that start on the turn or on the river. In a
+//! turn subgame every river card is dealt as a chance event.
+//!
+//! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
+//! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same subgame and settings always give the same result.
