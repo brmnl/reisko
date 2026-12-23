@@ -6,7 +6,7 @@
 use reisko_cards::Card;
 use reisko_cfr::{Game, Player, StateKind};
 use reisko_eval::{WeightedHand, evaluate_unchecked};
-use reisko_postflop::{Solver, Subgame};
+use reisko_postflop::{NodeStrategy, Solver, Subgame};
 use reisko_tree::{NodeId, NodeKind, Position};
 
 /// A subgame written out as a game of the generic CFR engine.
@@ -261,8 +261,21 @@ pub(crate) fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
 /// Loads the average strategy of the vector solver into a strategy of the
 /// generic tree of the same subgame.
 pub(crate) fn transfer(solver: &Solver, tree: &reisko_cfr::GameTree) -> reisko_cfr::Strategy {
+    transfer_from(
+        solver.subgame(),
+        |node, dealt| solver.strategy_at(node, dealt),
+        tree,
+    )
+}
+
+/// Loads a strategy of a subgame into a strategy of its generic tree.
+/// `strategy_at` returns the strategy of a decision node on a board.
+pub(crate) fn transfer_from(
+    subgame: &Subgame,
+    strategy_at: impl Fn(NodeId, &[Card]) -> Option<NodeStrategy>,
+    tree: &reisko_cfr::GameTree,
+) -> reisko_cfr::Strategy {
     let mut strategy = tree.uniform_strategy();
-    let subgame = solver.subgame();
     let start = subgame.tree().config().start_street();
     for (node, tree_node) in subgame.tree().nodes().iter().enumerate() {
         let NodeKind::Decision { player, .. } = tree_node.kind() else {
@@ -272,7 +285,7 @@ pub(crate) fn transfer(solver: &Solver, tree: &reisko_cfr::GameTree) -> reisko_c
         // start of the subgame.
         let depth = tree_node.street().index() - start.index();
         for dealt in deals_of(subgame.board(), depth) {
-            let Some(node_strategy) = solver.strategy_at(node, &dealt) else {
+            let Some(node_strategy) = strategy_at(node, &dealt) else {
                 continue;
             };
             for hand in 0..subgame.hands(*player).len() {
