@@ -21,6 +21,9 @@ pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// The job of the tests.
 pub(crate) const JOB: &str = include_str!("../data/job.json");
 
+/// A job with a bet size on the turn, for the tests of live solves.
+pub(crate) const JOB_WITH_TURN_BETS: &str = include_str!("../data/job-turn.json");
+
 /// What the solver gave for one decision of a flop: the numbers by hand
 /// and action, for the hands in the order of a block.
 pub(crate) struct Table {
@@ -79,7 +82,12 @@ pub(crate) fn shared(name: &str) -> Result<&'static Written, String> {
 /// `generate` does: for every decision of the flop, the frequencies and the
 /// values of the actions for all hands.
 pub(crate) fn written(name: &str) -> Result<Written, Box<dyn std::error::Error>> {
-    let job = Job::parse(JOB)?;
+    written_from(name, JOB)
+}
+
+/// Solves a job and writes its pack. See [`written`].
+pub(crate) fn written_from(name: &str, job: &str) -> Result<Written, Box<dyn std::error::Error>> {
+    let job = Job::parse(job)?;
     let mut writer = PackWriter::new();
     let mut info = PackInfo::new("0.1.0", "2026-12-23")
         .with_settings(job.to_value())

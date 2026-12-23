@@ -18,7 +18,10 @@ all-features = true
 rand = { workspace = true }
 reisko-cards = { workspace = true }
 reisko-eval = { workspace = true }
+# The discounting scheme of a live solve.
+reisko-cfr = { workspace = true }
 reisko-job = { workspace = true }
+reisko-postflop = { workspace = true }
 reisko-ranges = { workspace = true }
 reisko-reader = { workspace = true }
 # The blocks of a pack, to read a whole range from one block.
@@ -29,8 +32,6 @@ thiserror = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 # The tests solve a small job and write the pack that they read.
-reisko-cfr = { workspace = true }
-reisko-postflop = { workspace = true }
 reisko-store = { workspace = true, features = ["write"] }
 serde_json = { workspace = true }
 

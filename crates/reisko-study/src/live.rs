@@ -1,0 +1,506 @@
+use reisko_cards::Card;
+use reisko_cfr::Discount;
+use reisko_postflop::{SolveOptions, SolveReport, Solver, Subgame};
+use reisko_reader::{HandPlace, Lookup, ReaderError};
+use reisko_store::{BlockKind, FrequencyBlock};
+use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position};
+
+use crate::evaluate::{
+    Asked, Evaluated, NotCovered, OffTree, Place, Reference, ReferenceKind, Translation, assemble,
+    resolve, results,
+};
+use crate::library::{DecisionPoint, Library, StudyError};
+
+/// The limits of a live solve.
+///
+/// The defaults are the default settings of the postflop solver and a
+/// memory limit of 1 GiB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveOptions {
+    solve: SolveOptions,
+    memory_limit: u64,
+}
+
+impl LiveOptions {
+    /// Creates the default limits.
+    #[must_use]
+    pub const fn new() -> LiveOptions {
+        LiveOptions {
+            solve: SolveOptions::new(),
+            memory_limit: 1 << 30,
+        }
+    }
+
+    /// Sets the target, the iteration limit and the check interval of the
+    /// solve.
+    #[must_use]
+    pub const fn with_solve_options(mut self, solve: SolveOptions) -> LiveOptions {
+        self.solve = solve;
+        self
+    }
+
+    /// Sets the memory limit of the solve in bytes.
+    #[must_use]
+    pub const fn with_memory_limit(mut self, memory_limit: u64) -> LiveOptions {
+        self.memory_limit = memory_limit;
+        self
+    }
+
+    /// Returns the settings of the solve.
+    #[must_use]
+    pub const fn solve_options(&self) -> SolveOptions {
+        self.solve
+    }
+
+    /// Returns the memory limit in bytes.
+    #[must_use]
+    pub const fn memory_limit(&self) -> u64 {
+        self.memory_limit
+    }
+}
+
+/// The default limits are those of [`LiveOptions::new`].
+impl Default for LiveOptions {
+    fn default() -> LiveOptions {
+        LiveOptions::new()
+    }
+}
+
+/// A decision of the turn or the river to evaluate in a [`TurnSolve`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaterSpot {
+    hand: [Card; 2],
+    turn_line: Vec<Action>,
+    river: Option<Card>,
+    river_line: Vec<Action>,
+    selected: Option<Action>,
+    off_tree: OffTree,
+    big_blind: Option<f64>,
+}
+
+impl LaterSpot {
+    /// Creates a spot at the start of the turn, with the actual cards of
+    /// the hand of the player to act.
+    #[must_use]
+    pub const fn new(hand: [Card; 2]) -> LaterSpot {
+        LaterSpot {
+            hand,
+            turn_line: Vec::new(),
+            river: None,
+            river_line: Vec::new(),
+            selected: None,
+            off_tree: OffTree::NotCovered,
+            big_blind: None,
+        }
+    }
+
+    /// Sets the actions since the start of the turn.
+    #[must_use]
+    pub fn after(mut self, turn_line: &[Action]) -> LaterSpot {
+        self.turn_line = turn_line.to_vec();
+        self
+    }
+
+    /// Sets the river card and the actions since the start of the river.
+    /// The actions of the turn must then lead to the river.
+    #[must_use]
+    pub fn on_river(mut self, river: Card, river_line: &[Action]) -> LaterSpot {
+        self.river = Some(river);
+        self.river_line = river_line.to_vec();
+        self
+    }
+
+    /// Sets the action that the player selected.
+    #[must_use]
+    pub const fn selecting(mut self, action: Action) -> LaterSpot {
+        self.selected = Some(action);
+        self
+    }
+
+    /// Sets what happens with a size that the tree does not have. See
+    /// [`OffTree`].
+    #[must_use]
+    pub const fn with_off_tree(mut self, off_tree: OffTree) -> LaterSpot {
+        self.off_tree = off_tree;
+        self
+    }
+
+    /// Sets the size of a big blind in the chips of the pack.
+    #[must_use]
+    pub const fn with_big_blind(mut self, chips: f64) -> LaterSpot {
+        self.big_blind = Some(chips);
+        self
+    }
+}
+
+/// A solve of the turn and the river after a line of the flop of a pack.
+///
+/// # What it is
+///
+/// A pack holds the decisions of the flop. [`Library::solve_turn`] takes
+/// the hands with which the stored strategy brings both players to the
+/// turn, each with how often it takes the line, and solves the rest of the
+/// hand from there with the betting tree of the job.
+///
+/// This is a solve from ranges. It is not a safe re-solve: a safe one
+/// also needs the values that the stored solution had for the hands of one
+/// player at the turn, and a pack does not hold them. The strategy of the
+/// live solve is a best reply to the ranges as they are, and it can
+/// differ from what the full solution would play on the turn. Every
+/// evaluation states [`ReferenceKind::LiveSolve`] and the exploitability
+/// that the live solve reached within its own game.
+///
+/// Values are in chips, counted from the start of the turn and including
+/// the pot at that point.
+#[derive(Debug)]
+pub struct TurnSolve {
+    solver: Solver,
+    report: SolveReport,
+    reference: Reference,
+}
+
+impl TurnSolve {
+    /// Returns the solver with the solved subgame: its board, its hands
+    /// and its betting tree.
+    #[must_use]
+    pub const fn solver(&self) -> &Solver {
+        &self.solver
+    }
+
+    /// Returns what the solve reached: the iterations, the exploitability
+    /// and whether it met its target or was stopped.
+    #[must_use]
+    pub const fn report(&self) -> &SolveReport {
+        &self.report
+    }
+
+    /// Returns the weight of every hand of a player at the start of the
+    /// turn: its weight in the range times how often the stored strategy
+    /// takes the line of the flop with it.
+    #[must_use]
+    pub fn hands(&self, position: Position) -> Vec<([Card; 2], f64)> {
+        let subgame = self.solver.subgame();
+        let reach = self.solver.reach_at(0, &[], position).unwrap_or_default();
+        subgame.hands(position).iter().copied().zip(reach).collect()
+    }
+
+    /// Evaluates a decision of the turn or the river against the live
+    /// solve.
+    ///
+    /// The result is that of [`Library::evaluate`] for a decision of the
+    /// flop: every action with its frequency and its value for the hand,
+    /// the best action and the loss of the selected one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Reader`] with `InvalidCards` if the hand or
+    /// the river card is a card of the board or the two share a card.
+    pub fn evaluate(&self, spot: &LaterSpot) -> Result<Evaluated, StudyError> {
+        let subgame = self.solver.subgame();
+        let tree = subgame.tree();
+        let invalid = || StudyError::Reader(ReaderError::InvalidCards);
+        let mut seen: Vec<Card> = subgame.board().to_vec();
+        for card in spot.hand.iter().chain(&spot.river) {
+            if seen.contains(card) {
+                return Err(invalid());
+            }
+            seen.push(*card);
+        }
+        // Walk the line of the turn, and that of the river if there is one.
+        let mut translations = Vec::new();
+        let mut node: NodeId = 0;
+        let mut dealt: Vec<Card> = Vec::new();
+        let steps = spot.turn_line.iter().map(|action| (action, false));
+        let steps = steps.chain(spot.river_line.iter().map(|action| (action, true)));
+        let mut place = 0;
+        let mut pending = steps.peekable();
+        loop {
+            let Some(tree_node) = tree.node(node) else {
+                return Ok(Evaluated::NotCovered(NotCovered::Ended));
+            };
+            match tree_node.kind() {
+                NodeKind::Chance { child } => {
+                    let Some(river) = spot.river else {
+                        return Ok(Evaluated::NotCovered(NotCovered::River));
+                    };
+                    // The actions of the turn must be used up here.
+                    if dealt.is_empty() && pending.peek().is_some_and(|(_, on_river)| !on_river) {
+                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                    }
+                    dealt.push(river);
+                    node = *child;
+                }
+                NodeKind::Decision {
+                    player,
+                    actions,
+                    children,
+                } => {
+                    let Some((&played, on_river)) = pending.next() else {
+                        // The decision to evaluate. A river card without a
+                        // river is a line that stops too early.
+                        if spot.river.is_some() && dealt.is_empty() {
+                            return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                        }
+                        return Ok(self.decision(
+                            spot,
+                            node,
+                            *player,
+                            actions,
+                            &dealt,
+                            translations,
+                        ));
+                    };
+                    if on_river == dealt.is_empty() {
+                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                    }
+                    let Some((index, translated)) =
+                        resolve(actions, tree_node.pot(), played, spot.off_tree)
+                    else {
+                        return Ok(Evaluated::NotCovered(NotCovered::Line(place)));
+                    };
+                    if translated {
+                        translations.push(Translation {
+                            place: Some(place),
+                            played,
+                            used: actions[index],
+                        });
+                    }
+                    node = children[index];
+                    place += 1;
+                }
+                _ => return Ok(Evaluated::NotCovered(NotCovered::Ended)),
+            }
+        }
+    }
+
+    /// Evaluates the decision at a node for the hand of a spot.
+    fn decision(
+        &self,
+        spot: &LaterSpot,
+        node: NodeId,
+        player: Position,
+        actions: &[Action],
+        dealt: &[Card],
+        translations: Vec<Translation>,
+    ) -> Evaluated {
+        let subgame = self.solver.subgame();
+        let same = |hand: &[Card; 2]| {
+            (hand[0] == spot.hand[0] && hand[1] == spot.hand[1])
+                || (hand[0] == spot.hand[1] && hand[1] == spot.hand[0])
+        };
+        let Some(index) = subgame.hands(player).iter().position(same) else {
+            return Evaluated::NotCovered(NotCovered::Hand);
+        };
+        let strategy = self.solver.strategy_at(node, dealt);
+        let values = self.solver.action_values_at(node, dealt);
+        let (Some(frequencies), Some(values)) = (
+            strategy.and_then(|strategy| strategy.hand(index)),
+            values.and_then(|values| values.hand(index)),
+        ) else {
+            return Evaluated::NotCovered(NotCovered::Ended);
+        };
+        let place = Place {
+            node,
+            player,
+            pot: subgame.tree().node(node).map_or(0, reisko_tree::Node::pot),
+        };
+        let asked = Asked {
+            selected: spot.selected,
+            off_tree: spot.off_tree,
+            big_blind: spot.big_blind,
+        };
+        assemble(
+            &place,
+            results(actions, &frequencies, &values),
+            &asked,
+            translations,
+            self.reference.clone(),
+        )
+    }
+}
+
+/// A decision on a line of the flop and the index of the action taken
+/// there.
+type Step<'a> = (&'a DecisionPoint, usize);
+
+/// The hands of a player with their weights.
+type Weighted = Vec<([Card; 2], f64)>;
+
+/// The result of [`Library::solve_turn`].
+#[derive(Debug)]
+pub enum TurnSolved {
+    /// The turn was solved.
+    Covered(Box<TurnSolve>),
+    /// The pack does not cover the line of the flop.
+    NotCovered(NotCovered),
+}
+
+impl TurnSolved {
+    /// Returns the solve, or `None` if the line is not covered.
+    #[must_use]
+    pub fn covered(self) -> Option<TurnSolve> {
+        match self {
+            TurnSolved::Covered(solve) => Some(*solve),
+            TurnSolved::NotCovered(_) => None,
+        }
+    }
+}
+
+impl Library {
+    /// Returns the decisions on a line of the flop, each with the index of
+    /// the action taken there, and the node that the line leads to.
+    fn steps(&self, line: &[Action]) -> Result<(Vec<Step<'_>>, NodeId), NotCovered> {
+        let mut point = self.at(0).ok_or(NotCovered::AfterTheFlop)?;
+        let mut steps = Vec::with_capacity(line.len());
+        for (place, played) in line.iter().enumerate() {
+            let index = point
+                .actions()
+                .iter()
+                .position(|action| action == played)
+                .ok_or(NotCovered::Line(place))?;
+            steps.push((point, index));
+            let next = point.children()[index];
+            if place + 1 == line.len() {
+                return Ok((steps, next));
+            }
+            point = self.at(next).ok_or(NotCovered::Line(place + 1))?;
+        }
+        Ok((steps, 0))
+    }
+
+    /// Solves the turn and the river after a line of the flop, from the
+    /// ranges that the stored strategy brings to the turn. See
+    /// [`TurnSolve`] for what the result is and is not.
+    ///
+    /// `flop` and `turn` are the actual cards. `line` holds the actions of
+    /// the flop in the sizes of the tree, and must lead to the turn.
+    /// `stop` is called with the number of iterations before each check
+    /// of the exploitability, and ends the solve when it returns `true`.
+    /// It is how a caller sets a time limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Reader`] if the four cards are not all
+    /// different or the pack cannot be read, [`StudyError::Tree`] if the
+    /// tree of the turn cannot be built, and [`StudyError::Live`] if the
+    /// subgame cannot be set up or needs more memory than the limit.
+    pub fn solve_turn(
+        &self,
+        flop: [Card; 3],
+        line: &[Action],
+        turn: Card,
+        options: &LiveOptions,
+        stop: impl FnMut(u64) -> bool,
+    ) -> Result<TurnSolved, StudyError> {
+        let board = [flop[0], flop[1], flop[2], turn];
+        if (0..4).any(|first| (0..first).any(|second| board[first] == board[second])) {
+            return Err(StudyError::Reader(ReaderError::InvalidCards));
+        }
+        let (steps, last) = match self.steps(line) {
+            Ok(found) => found,
+            Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
+        };
+        // The line must end where the turn is dealt.
+        let job_tree = self.job().tree();
+        let Some(NodeKind::Chance { child }) = job_tree.node(last).map(reisko_tree::Node::kind)
+        else {
+            let reason = if self.at(last).is_some() {
+                NotCovered::Line(line.len())
+            } else {
+                NotCovered::Ended
+            };
+            return Ok(TurnSolved::NotCovered(reason));
+        };
+        let Some(config) = job_tree.config_at(*child) else {
+            return Ok(TurnSolved::NotCovered(NotCovered::Ended));
+        };
+        let ranges = match self.reaches(flop, turn, &steps)? {
+            Ok(ranges) => ranges,
+            Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
+        };
+        let tree = BetTree::build(&config)?;
+        let subgame = Subgame::new(&board, &ranges[0], &ranges[1], tree)?;
+        let mut solver =
+            Solver::with_memory_limit(subgame, Discount::dcfr(), options.memory_limit)?;
+        let report = solver.solve_until(&options.solve, stop);
+        let info = self.reader().manifest().info();
+        Ok(TurnSolved::Covered(Box::new(TurnSolve {
+            reference: Reference {
+                kind: ReferenceKind::LiveSolve,
+                exploitability_share: Some(report.exploitability_share()),
+                solver_version: env!("CARGO_PKG_VERSION").to_owned(),
+                generated: info.generated().to_owned(),
+                job: self.job().name().to_owned(),
+            },
+            solver,
+            report,
+        })))
+    }
+
+    /// Returns, for both players, the hands of the range that can be held
+    /// on a flop and a turn card, each with its weight in the range times
+    /// how often the stored strategy takes the actions of the player on a
+    /// line of the flop. Hands that never take the line are left out.
+    fn reaches(
+        &self,
+        flop: [Card; 3],
+        turn: Card,
+        steps: &[Step<'_>],
+    ) -> Result<Result<[Weighted; 2], NotCovered>, StudyError> {
+        let decode = |error| StudyError::Reader(ReaderError::Block(error));
+        let mut ranges = [Vec::new(), Vec::new()];
+        for (player, range) in [Position::OutOfPosition, Position::InPosition]
+            .into_iter()
+            .zip(&mut ranges)
+        {
+            let held: Vec<([Card; 2], f64, HandPlace)> = self
+                .job()
+                .range(player)
+                .iter()
+                .filter(|(hand, weight)| *weight > 0.0 && !hand.contains(&turn))
+                .filter_map(|(hand, weight)| {
+                    Some((hand, weight, HandPlace::locate(flop, hand).ok()?))
+                })
+                .collect();
+            let Some((_, _, any)) = held.first() else {
+                return Ok(Err(NotCovered::Unreached));
+            };
+            // The blocks of the decisions of this player on the line.
+            let mut blocks = Vec::new();
+            for &(point, index) in steps {
+                if point.player() != player {
+                    continue;
+                }
+                let node = u32::try_from(point.node()).unwrap_or(u32::MAX);
+                let key = any.key(node, BlockKind::FREQUENCIES)?;
+                match self.reader().block(&key)? {
+                    Lookup::Found(bytes) => blocks.push((bytes, index, point)),
+                    Lookup::NotCovered => return Ok(Err(NotCovered::Flop)),
+                    Lookup::Unsupported => return Ok(Err(NotCovered::Unsupported)),
+                }
+            }
+            for (hand, weight, place) in held {
+                let mut reach = weight;
+                for (bytes, index, point) in &blocks {
+                    let block = FrequencyBlock::parse(bytes).map_err(decode)?;
+                    let taken = block.hand(place.position()).map_err(decode)?;
+                    let Some(frequency) = taken.get(*index) else {
+                        return Err(StudyError::Shape {
+                            node: point.node(),
+                            expected: point.actions().len(),
+                            found: taken.len(),
+                        });
+                    };
+                    reach *= frequency;
+                }
+                if reach > 0.0 {
+                    range.push((hand, reach));
+                }
+            }
+            if range.is_empty() {
+                return Ok(Err(NotCovered::Unreached));
+            }
+        }
+        Ok(Ok(ranges))
+    }
+}

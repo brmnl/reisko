@@ -27,6 +27,11 @@
 //! the range of the player is [`Evaluated::NotCovered`], with the reason.
 //! The crate never answers with a nearby spot instead.
 //!
+//! Decisions of the turn and the river are evaluated against a live solve:
+//! [`Library::solve_turn`] solves the rest of the hand from the ranges that
+//! the stored strategy brings to the turn. See [`TurnSolve`] for what such
+//! a solve is and is not.
+//!
 //! A bet or a raise of a size that the tree does not have is handled as
 //! the spot says: it is not covered, which is the default, or it is
 //! translated to a size of the tree with [`OffTree::Translate`]. The result
@@ -58,6 +63,7 @@ mod category;
 mod evaluate;
 mod flop_type;
 mod library;
+mod live;
 mod range_view;
 mod report;
 mod sampler;
@@ -70,6 +76,7 @@ pub use evaluate::{
 };
 pub use flop_type::{FlopType, SuitPattern};
 pub use library::{DecisionPoint, Library, StudyError};
+pub use live::{LaterSpot, LiveOptions, TurnSolve, TurnSolved};
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};
