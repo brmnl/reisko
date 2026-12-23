@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Runs are queued, not canceled, so a release is never interrupted.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Opens or updates the release pull request with the version bump, the
+  # changelog and the semver check.
+  #
+  # Pull requests opened with the workflow token do not start other
+  # workflows. Close and reopen the release pull request to run CI on it.
+  release-pr:
+    name: Release pull request
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      # There is nothing to release while the workspace has no members.
+      # Remove this step and the condition below when the first crate is added.
+      - name: Count workspace members
+        id: members
+        run: |
+          count=$(cargo metadata --no-deps --format-version 1 | jq '.packages | length')
+          echo "Workspace members: $count"
+          if [ "$count" -gt 0 ]; then
+            echo "has-crates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-crates=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open or update the release pull request
+        if: steps.members.outputs.has-crates == 'true'
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Tags the release, creates the GitHub release and publishes to crates.io
+  # through trusted publishing. No registry token is stored.
+  #
+  # Disabled until the repository variable RELEASE_ENABLED is set to "true".
+  # Before that, create the protected `release` environment and publish each
+  # crate once by hand, because trusted publishing needs an existing crate.
+  release:
+    name: Release
+    if: vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-26.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Release
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

@@ -1,0 +1,250 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # Cargo refuses to build, lint, test or audit a workspace without members.
+  # The jobs that need a crate are skipped while the workspace is empty.
+  # Remove this job, its `needs` entries and the `if` conditions when the
+  # first crate is added.
+  workspace:
+    name: Workspace
+    runs-on: ubuntu-26.04
+    outputs:
+      has-crates: ${{ steps.members.outputs.has-crates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Count workspace members
+        id: members
+        run: |
+          count=$(cargo metadata --no-deps --format-version 1 | jq '.packages | length')
+          echo "Workspace members: $count"
+          if [ "$count" -gt 0 ]; then
+            echo "has-crates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-crates=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  fmt:
+    name: Format
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  clippy:
+    name: Clippy
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  test:
+    name: Test
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest
+      - name: Run tests
+        run: cargo nextest run --workspace --all-features
+      - name: Run doctests
+        run: cargo test --workspace --doc --all-features
+
+  msrv:
+    name: MSRV
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the minimum supported toolchain
+        id: msrv
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "rust-version not found in Cargo.toml" >&2
+            exit 1
+          fi
+          rustup toolchain install "$version" --profile minimal
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and test
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: cargo "+$MSRV" test --workspace --all-features
+
+  docs:
+    name: Docs
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Build documentation
+        run: cargo doc --workspace --no-deps --all-features
+
+  deny:
+    name: cargo-deny
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-deny
+      - name: Check advisories, licenses, bans and sources
+        run: cargo deny check
+
+  coverage:
+    name: Coverage
+    needs: workspace
+    if: needs.workspace.outputs.has-crates == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+      - name: Install cargo-llvm-cov and cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: Measure coverage
+        run: cargo llvm-cov nextest --workspace --all-features --lcov --output-path lcov.info
+      - name: Upload the coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+
+  typos:
+    name: Typos
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install typos
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: typos
+      - name: Check spelling
+        run: typos
+
+  zizmor:
+    name: Workflow audit
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install zizmor
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: zizmor
+      - name: Audit workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor .
+
+  # The single required status check. It fails unless every other job
+  # succeeded. Jobs that need a crate may be skipped only while the workspace
+  # has no members.
+  ci-success:
+    name: ci-success
+    if: always()
+    needs:
+      - workspace
+      - fmt
+      - clippy
+      - test
+      - msrv
+      - docs
+      - deny
+      - coverage
+      - typos
+      - zizmor
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          HAS_CRATES: ${{ needs.workspace.outputs.has-crates }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r --arg has_crates "$HAS_CRATES" '
+            ["workspace", "typos", "zizmor"] as $always
+            | [to_entries[]
+               | .key as $job
+               | .value.result as $result
+               | select(
+                   $result != "success"
+                   and (($always | index($job)) != null
+                        or $has_crates != "false"
+                        or $result != "skipped"))
+               | $job]
+            | join(", ")')
+          if [ -n "$failed" ]; then
+            echo "Jobs that did not succeed: $failed" >&2
+            exit 1
+          fi
+          echo "All required jobs succeeded."
