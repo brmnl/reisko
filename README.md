@@ -8,8 +8,8 @@ every other solution is from equilibrium.
 
 ## Status
 
-Pre-release. The repository does not contain crates yet, nothing is published on
-crates.io, and the API is unstable.
+Pre-release. Nothing is published on crates.io and the API is unstable. The
+first crate, `reisko-cards`, provides the card, rank and suit types.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).
@@ -49,8 +49,16 @@ breaches the rules of virtually all poker sites.
 
 ## Quick start
 
-There is nothing to build yet. Build, test and usage instructions are added
-with the first crate.
+Install Rust with [rustup](https://rustup.rs). The toolchain version is pinned
+in `rust-toolchain.toml` and is installed on first use.
+
+```sh
+cargo build --workspace
+cargo test --workspace --all-features
+```
+
+There is no command-line tool yet. The check commands for contributors are
+listed in [AGENTS.md](AGENTS.md).
 
 ## Minimum supported Rust version
 

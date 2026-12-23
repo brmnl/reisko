@@ -1,8 +1,12 @@
 name: Release
 
+# The release configuration for a workspace with crates is not complete yet.
+# Until it is, this workflow runs only on manual dispatch. To enable it, add:
+#
+#   push:
+#     branches: [main]
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,20 +35,7 @@ jobs:
           persist-credentials: false
       - name: Install toolchain
         run: rustup toolchain install
-      # There is nothing to release while the workspace has no members.
-      # Remove this step and the condition below when the first crate is added.
-      - name: Count workspace members
-        id: members
-        run: |
-          count=$(cargo metadata --no-deps --format-version 1 | jq '.packages | length')
-          echo "Workspace members: $count"
-          if [ "$count" -gt 0 ]; then
-            echo "has-crates=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has-crates=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Open or update the release pull request
-        if: steps.members.outputs.has-crates == 'true'
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
