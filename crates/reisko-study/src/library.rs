@@ -1,0 +1,186 @@
+use reisko_job::Job;
+use reisko_reader::{PackReader, ReaderError};
+use reisko_tree::{Action, NodeId, NodeKind, Position, Street};
+
+/// A reason why a pack cannot be studied.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StudyError {
+    /// The pack could not be read, or the cards of a spot are not all
+    /// different.
+    #[error(transparent)]
+    Reader(#[from] ReaderError),
+    /// The settings in the manifest of the pack are not a job that this
+    /// version reads. The text is the bounded message of the job reader.
+    #[error("the settings of the manifest are not a job: {0}")]
+    Settings(String),
+    /// A block of the pack does not have one number per action of its
+    /// decision. The pack does not fit its own settings.
+    #[error("the pack holds {found} numbers for the {expected} actions of the decision {node}")]
+    Shape {
+        /// The number of the decision node.
+        node: NodeId,
+        /// The number of actions of the decision.
+        expected: usize,
+        /// The number of values that the pack holds for a hand.
+        found: usize,
+    },
+}
+
+/// A decision of the flop of a situation: a place in the betting tree that
+/// a pack holds strategies for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionPoint {
+    node: NodeId,
+    player: Position,
+    pot: u32,
+    actions: Vec<Action>,
+    children: Vec<NodeId>,
+    line: Vec<Action>,
+}
+
+impl DecisionPoint {
+    /// Returns the number of the node in the betting tree.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Returns the player who acts.
+    #[must_use]
+    pub const fn player(&self) -> Position {
+        self.player
+    }
+
+    /// Returns the chips in the pot when the decision is reached.
+    #[must_use]
+    pub const fn pot(&self) -> u32 {
+        self.pot
+    }
+
+    /// Returns the actions of the decision, in the order of the tree.
+    #[must_use]
+    pub fn actions(&self) -> &[Action] {
+        &self.actions
+    }
+
+    /// Returns the actions that lead to the decision from the start of the
+    /// flop.
+    #[must_use]
+    pub fn line(&self) -> &[Action] {
+        &self.line
+    }
+
+    /// Returns the node that each action leads to.
+    pub(crate) fn children(&self) -> &[NodeId] {
+        &self.children
+    }
+}
+
+/// A pack that is open for study: the reader, the job that the pack was
+/// made from, and the decisions of the flop of its betting tree.
+#[derive(Debug)]
+pub struct Library {
+    reader: PackReader,
+    job: Job,
+    decisions: Vec<DecisionPoint>,
+}
+
+impl Library {
+    /// Wraps an open pack. The job is read from the settings of the
+    /// manifest, and its betting tree is built again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Settings`] if the settings of the manifest are
+    /// not a job that this version reads.
+    pub fn new(reader: PackReader) -> Result<Library, StudyError> {
+        let settings = reader.manifest().info().settings().to_string();
+        let job = Job::parse(&settings).map_err(|error| {
+            // A message of the job reader names a field and is short.
+            StudyError::Settings(error.to_string().chars().take(200).collect())
+        })?;
+        let decisions = flop_decisions(&job);
+        Ok(Library {
+            reader,
+            job,
+            decisions,
+        })
+    }
+
+    /// Returns the reader of the pack.
+    #[must_use]
+    pub const fn reader(&self) -> &PackReader {
+        &self.reader
+    }
+
+    /// Returns the job that the pack was made from: the ranges, the pot,
+    /// the stack, the betting tree and the settings of the solver.
+    #[must_use]
+    pub const fn job(&self) -> &Job {
+        &self.job
+    }
+
+    /// Returns the decisions of the flop, in the order of their nodes. The
+    /// first one is the start of the flop.
+    #[must_use]
+    pub fn decisions(&self) -> &[DecisionPoint] {
+        &self.decisions
+    }
+
+    /// Returns the decision that a line of actions from the start of the
+    /// flop leads to, or `None` if the tree has no such decision on the
+    /// flop.
+    #[must_use]
+    pub fn decision(&self, line: &[Action]) -> Option<&DecisionPoint> {
+        self.decisions.iter().find(|point| point.line == line)
+    }
+
+    /// Returns the decision at a node, or `None` if the node is not a
+    /// decision of the flop.
+    pub(crate) fn at(&self, node: NodeId) -> Option<&DecisionPoint> {
+        self.decisions
+            .binary_search_by(|point| point.node.cmp(&node))
+            .ok()
+            .map(|index| &self.decisions[index])
+    }
+}
+
+/// Returns the decisions of the flop street of the tree of a job, in the
+/// order of their nodes.
+fn flop_decisions(job: &Job) -> Vec<DecisionPoint> {
+    let tree = job.tree();
+    let mut found = Vec::new();
+    let mut pending: Vec<(NodeId, Vec<Action>)> = vec![(0, Vec::new())];
+    while let Some((id, line)) = pending.pop() {
+        let Some(node) = tree.node(id) else {
+            continue;
+        };
+        let NodeKind::Decision {
+            player,
+            actions,
+            children,
+        } = node.kind()
+        else {
+            continue;
+        };
+        if node.street() != Street::Flop {
+            continue;
+        }
+        for (action, child) in actions.iter().zip(children) {
+            let mut next = line.clone();
+            next.push(*action);
+            pending.push((*child, next));
+        }
+        found.push(DecisionPoint {
+            node: id,
+            player: *player,
+            pot: node.pot(),
+            actions: actions.clone(),
+            children: children.clone(),
+            line,
+        });
+    }
+    found.sort_by_key(DecisionPoint::node);
+    found
+}
