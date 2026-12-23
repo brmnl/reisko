@@ -2,7 +2,7 @@
 
 The crate `reisko-cli` builds the command `reisko`. This page describes its
 commands, its exit status, the format of job files, the work directory of a
-job, the checks of a pack and the format of its results.
+job, the parts of a job, the checks of a pack and the format of its results.
 
 ```sh
 cargo build --release -p reisko-cli
@@ -526,6 +526,75 @@ stopped starts again.
 A job is finished by the same version of the tool that started it. A work
 directory of another version is refused, because another version of the
 solver could give other numbers.
+
+## `reisko split` and `reisko merge`
+
+`split` divides a job into parts that run on their own, for example on
+several machines. `merge` puts the packs of the parts together.
+
+```sh
+# Four parts of a job.
+reisko split jobs/button.json --parts 4 --out-dir jobs/parts
+
+# Each part runs like every job, anywhere, with the same date.
+reisko generate jobs/parts/button.part-1-of-4.json --out parts/1.pack --date 2026-12-23
+
+# The packs of all parts, with the job that was split.
+reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pack \
+    --out packs/button.pack
+```
+
+| Argument of `split` | Default | Meaning |
+|---|---|---|
+| `<JOB>` | required | The job file. |
+| `--parts <COUNT>` | required | The number of parts, at most the number of flops of the job. |
+| `--out-dir <DIR>` | required | The directory for the job files of the parts. It is created if it does not exist. |
+| `--overwrite` | off | Replace job files of parts that exist. |
+| `--pretty` | off | Indent the JSON. |
+
+A part is a job file: the job with every default filled in and some of its
+flops, and nothing else changed. Its file has the name of the job file with
+the number of the part, such as `button.part-1-of-4.json`. The flops are
+dealt out in turn, in the order of the job: the first flop to the first
+part, the second to the second, and so on. With all flops of a job, every
+part gets flops of every type, so the parts take about the same time.
+
+A part is generated, resumed, estimated and verified like every job.
+
+| Argument of `merge` | Default | Meaning |
+|---|---|---|
+| `<JOB>` | required | The job file that was split. |
+| `<PACK>...` | required | The packs of the parts, in any order. |
+| `--out <PACK>` | required | The path of the pack to write. |
+| `--date <DATE>` | the date of the parts | The date of the generation that the manifest records. |
+| `--overwrite` | off | Replace the pack if it exists. |
+| `--pretty` | off | Indent the JSON. |
+
+`merge` checks every pack in full, as `verify` checks its structure, and
+then:
+
+- **The same job.** The job in the manifest of every pack is the job that
+  was given, apart from its flops, and its flops are flops of the job. A
+  pack of another job is refused with the field that differs.
+- **Complete parts.** Every pack holds all flops of its own job, with all
+  blocks.
+- **No overlap.** A flop is in one pack only. A part that is given twice is
+  refused with the flop and the two packs.
+- **Nothing missing.** Every flop of the job is in a pack. A missing part
+  is refused with the flops that are in no part.
+- **One solver.** All packs state the same version of the solver.
+- **One date.** All packs state the same date, or `--date` gives the date
+  of the pack.
+
+The pack is then written from the blocks of the parts, with the job that
+was given as its settings. It is the same, byte for byte, as the pack of one
+run of `generate` on the job file with the same date. The manifest records
+the name of the job file that was given to `merge`. Nothing is written if a
+check fails.
+
+If every pack has its report next to it, the reports are put together to
+the report of the pack, which is then also the same as that of one run.
+Otherwise no report is written, and the result says so.
 
 ## `reisko verify`
 
@@ -1278,3 +1347,49 @@ A decision:
 | `blocks.compared` | Blocks of the shared flops that both packs hold in the same shape. `different` of them have other bytes. |
 | `blocks.only_a`, `only_b`, `other_shape` | Blocks of the shared flops that one pack does not hold, or that have another number of actions or hands. Their numbers are not compared. |
 | `frequencies`, `values` | The number of numbers that differ, the largest difference, and the largest differences with their flop, node, hand and action, the largest first. `action` counts the actions of the decision from 0. |
+
+### Split and merge
+
+```json
+{
+  "schema": 1,
+  "kind": "split",
+  "job": "tiny",
+  "flops": 3,
+  "parts": [
+    { "file": "parts/tiny.part-1-of-2.json", "flops": 2 },
+    { "file": "parts/tiny.part-2-of-2.json", "flops": 1 }
+  ]
+}
+```
+
+```json
+{
+  "schema": 1,
+  "kind": "merge",
+  "job": "tiny",
+  "pack": "packs/tiny.pack",
+  "report": "packs/tiny.pack.report.json",
+  "pack_bytes": 87321,
+  "parts": 2,
+  "flops": 3,
+  "solver_version": "0.1.0",
+  "generated": "2026-12-23",
+  "exploitability_share": {
+    "target": 0.005,
+    "worst": 0.0010440236189766387,
+    "mean": 0.0007288023227469499
+  },
+  "missed": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `parts[]` of `split` | The job file of each part and the number of its flops. |
+| `pack`, `pack_bytes` | The pack that `merge` wrote and its size. |
+| `report` | The report that was put together. `null` if a part has no report. |
+| `parts`, `flops` | The number of packs that were put together, and the number of flops of the pack. |
+| `solver_version`, `generated` | The version of the solver of the parts and the date, as the manifest records them. |
+| `exploitability_share` | The target of the job, and the worst and the mean exploitability of the flops. |
+| `missed` | The flops above the target, in the order of the job. |

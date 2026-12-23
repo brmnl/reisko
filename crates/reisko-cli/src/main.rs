@@ -12,8 +12,9 @@
 //! The command `estimate` reads a job file and predicts the memory, the
 //! storage and the time of the job on this machine. The command `generate`
 //! solves the flops of a job and writes a pack, and `resume` goes on with a
-//! job that was stopped. The commands `verify`, `inspect`, `coverage` and
-//! `diff` check and show packs.
+//! job that was stopped. `split` divides a job into parts, and `merge` puts
+//! the packs of the parts together. The commands `verify`, `inspect`,
+//! `coverage` and `diff` check and show packs.
 //!
 //! The arguments, the exit status, the shape of the JSON and the format of
 //! a job file are described in `docs/CLI.md` of the repository.
@@ -45,6 +46,7 @@ mod packs;
 mod parse;
 mod postflop;
 mod pushfold;
+mod split;
 mod verify;
 mod work;
 
@@ -92,6 +94,8 @@ fn run(command: &Command) -> Result<(), CliError> {
         }
         Command::Generate(args) => output::json(&generate::generate(args)?, args.run.output.pretty),
         Command::Resume(args) => output::json(&generate::resume(args)?, args.run.output.pretty),
+        Command::Split(args) => output::json(&split::split(args)?, args.output.pretty),
+        Command::Merge(args) => output::json(&split::merge(args)?, args.output.pretty),
         Command::Verify(args) => {
             // The result of `verify` is written also for a pack that fails
             // a check. It says what is wrong.
