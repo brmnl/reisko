@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata in this file."
+title: "Reisko GTO Solver"
+abstract: >-
+  A No-Limit Hold'em poker solver library and command-line tool written in
+  Rust. It computes push/fold, preflop and heads-up postflop strategies and
+  reports the exploitability of every solution.
+type: software
+authors:
+  - family-names: Burki
+    given-names: Manuel
+repository-code: "https://github.com/brmnl/reisko"
+url: "https://github.com/brmnl/reisko"
+license: Apache-2.0
+keywords:
+  - poker
+  - texas-holdem
+  - game-theory
+  - nash-equilibrium
+  - counterfactual-regret-minimization
+  - solver
+  - rust
