@@ -47,4 +47,14 @@ pub enum PostflopError {
     /// A fixed value is not a finite number.
     #[error("a fixed value of the {0} range is not finite")]
     InvalidValue(Position),
+    /// The node is not a decision, or the dealt cards do not fit it.
+    #[error("there is no decision at this node on this board")]
+    NoSuchDecision,
+    /// A strategy has the wrong length, a probability that is negative or
+    /// not finite, or a hand whose probabilities do not sum to one.
+    #[error("the strategy is not one probability distribution per hand")]
+    InvalidStrategy,
+    /// A decision cannot be locked in a subgame that uses suit symmetries.
+    #[error("a decision cannot be locked while suit isomorphism is in use")]
+    LockWithIsomorphism,
 }
