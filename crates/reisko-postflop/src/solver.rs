@@ -696,15 +696,9 @@ impl Plan<'_> {
     ) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        if let Some(rankings) = &self.subgame.contexts[context].rankings {
+        if let Some(sweeps) = &self.subgame.contexts[context].sweeps {
             let mut values = vec![0.0; own.len()];
-            showdown_values(
-                payoffs,
-                (own, &rankings[player.index()]),
-                (other, &rankings[player.opponent().index()]),
-                reach_other,
-                &mut values,
-            );
+            showdown_values(payoffs, &sweeps[player.index()], reach_other, &mut values);
             return values;
         }
         let below: Vec<Vec<f64>> = self.subgame.contexts[context]
@@ -905,14 +899,18 @@ impl Plan<'_> {
             }
             action_values.push(below);
         }
-        for (action, below) in action_values.iter().enumerate() {
-            let start = range.start + action * hands;
-            let probabilities = &strategy[action * hands..(action + 1) * hands];
-            for hand in 0..hands {
-                let regret = &mut store.regrets[start + hand];
-                *regret = narrow(f64::from(*regret) + below[hand] - values[hand]);
-                let sum = &mut store.sums[start + hand];
-                *sum = narrow(f64::from(*sum) + reach_own[hand] * probabilities[hand]);
+        // Plain loops over the hands of one action, so that the compiler
+        // can work on several hands at once.
+        let regrets = store.regrets[range.clone()].chunks_exact_mut(hands);
+        for (regrets, below) in regrets.zip(&action_values) {
+            for ((regret, below), value) in regrets.iter_mut().zip(below).zip(&values) {
+                *regret = narrow(f64::from(*regret) + below - value);
+            }
+        }
+        let sums = store.sums[range].chunks_exact_mut(hands);
+        for (sums, probabilities) in sums.zip(strategy.chunks_exact(hands)) {
+            for ((sum, reach), probability) in sums.iter_mut().zip(reach_own).zip(probabilities) {
+                *sum = narrow(f64::from(*sum) + reach * probability);
             }
         }
         values
@@ -1085,19 +1083,27 @@ fn proportional(
         uniform += 1.0;
     }
     let uniform = 1.0 / uniform;
-    let mut strategy = vec![0.0; actions * hands];
-    for hand in 0..hands {
-        let total: f64 = (0..actions)
-            .map(|action| weight(stored[action * hands + hand]))
-            .sum();
-        for action in 0..actions {
-            let index = action * hands + hand;
-            strategy[index] = if total > 0.0 {
-                weight(stored[index]) / total
+    // Plain loops over the hands of one action, so that the compiler can
+    // work on several hands at once.
+    let mut totals = vec![0.0; hands];
+    for row in stored.chunks_exact(hands) {
+        for (total, &value) in totals.iter_mut().zip(row) {
+            *total += weight(value);
+        }
+    }
+    // One division per hand instead of one per hand and action.
+    for total in &mut totals {
+        *total = if *total > 0.0 { 1.0 / *total } else { 0.0 };
+    }
+    let mut strategy = Vec::with_capacity(actions * hands);
+    for row in stored.chunks_exact(hands) {
+        strategy.extend(row.iter().zip(&totals).map(|(&value, &inverse)| {
+            if inverse > 0.0 {
+                weight(value) * inverse
             } else {
                 uniform
-            };
-        }
+            }
+        }));
     }
     strategy
 }

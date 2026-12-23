@@ -6,7 +6,7 @@ use reisko_eval::WeightedHand;
 use reisko_tree::{BetTree, NodeKind, Position, Street};
 
 use crate::PostflopError;
-use crate::hands::{Hands, Ranking, Removal};
+use crate::hands::{Hands, Ranking, Removal, Sweep};
 
 /// A renaming of suits that leaves the subgame unchanged: it maps the
 /// starting board to itself and each range to itself, with the same weights.
@@ -44,9 +44,10 @@ pub(crate) struct Context {
     /// symmetry of this board maps the hand to. These hands are in the same
     /// situation on this board. `None` if only the identity keeps the board.
     pub(crate) lowest: Option<Arc<[Vec<usize>; 2]>>,
-    /// The strength of both players' hands, for a board of five cards. Two
-    /// boards with the same cards in a different order share one ranking.
-    pub(crate) rankings: Option<Arc<[Ranking; 2]>>,
+    /// The prepared showdowns of each player against the other, for a board
+    /// of five cards. Two boards with the same cards in a different order
+    /// share them.
+    pub(crate) sweeps: Option<Arc<[Sweep; 2]>>,
 }
 
 /// A heads-up subgame ready to be solved: a board, a range for each player
@@ -264,7 +265,7 @@ impl Subgame {
             contexts: Vec::new(),
             slots: Vec::new(),
             lowest: BTreeMap::new(),
-            rankings: BTreeMap::new(),
+            sweeps: BTreeMap::new(),
         };
         builder.add(&self.board, 0, &group, None, 0);
         let ContextBuilder {
@@ -374,8 +375,8 @@ struct ContextBuilder<'a> {
     slots: Vec<usize>,
     /// The lowest equivalent hands by the list of symmetries of a board.
     lowest: BTreeMap<Vec<usize>, Arc<[Vec<usize>; 2]>>,
-    /// The rankings by the set of dealt cards.
-    rankings: BTreeMap<u64, Arc<[Ranking; 2]>>,
+    /// The prepared showdowns by the set of dealt cards.
+    sweeps: BTreeMap<u64, Arc<[Sweep; 2]>>,
 }
 
 impl ContextBuilder<'_> {
@@ -397,12 +398,14 @@ impl ContextBuilder<'_> {
             self.slots.push(0);
         }
         self.slots[depth] += 1;
-        let rankings = (board.len() == 5).then(|| {
+        let sweeps = (board.len() == 5).then(|| {
             let hands = self.hands;
-            Arc::clone(self.rankings.entry(dealt).or_insert_with(|| {
+            Arc::clone(self.sweeps.entry(dealt).or_insert_with(|| {
+                let first = Ranking::new(&hands[0], board);
+                let second = Ranking::new(&hands[1], board);
                 Arc::new([
-                    Ranking::new(&hands[0], board),
-                    Ranking::new(&hands[1], board),
+                    Sweep::new((&hands[0], &first), (&hands[1], &second)),
+                    Sweep::new((&hands[1], &second), (&hands[0], &first)),
                 ])
             }))
         });
@@ -430,7 +433,7 @@ impl ContextBuilder<'_> {
             children: Vec::new(),
             members: Vec::new(),
             lowest,
-            rankings,
+            sweeps,
         });
         if board.len() < 5 {
             let mut next = board.to_vec();
