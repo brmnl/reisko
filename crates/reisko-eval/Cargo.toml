@@ -25,6 +25,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
+# The benchmarks deal hands from seeded shuffles.
+reisko-cards = { workspace = true, features = ["shuffle"] }
 reisko-ranges = { workspace = true }
 
 [[bench]]

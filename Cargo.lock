@@ -474,6 +474,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-reader"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "reisko-cards",
+ "reisko-store",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-store"
 version = "0.1.0"
 dependencies = [

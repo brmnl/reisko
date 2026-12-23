@@ -1,0 +1,37 @@
+[package]
+name = "reisko-reader"
+description = "Lookups in strategy packs of the Reisko GTO Solver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+# Benchmarks use criterion, not the built-in harness.
+bench = false
+
+[dependencies]
+reisko-cards = { workspace = true }
+reisko-store = { workspace = true, features = ["manifest"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+proptest = { workspace = true }
+# The tests and benchmarks write the packs that they read.
+reisko-store = { workspace = true, features = ["write"] }
+serde_json = { workspace = true }
+
+[[bench]]
+name = "lookup"
+harness = false
+
+[lints]
+workspace = true
