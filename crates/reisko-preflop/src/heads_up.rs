@@ -99,11 +99,11 @@ pub struct Leaves {
 /// The strategy and the values of one decision of a solved tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
-    seat: usize,
-    actions: Vec<PreflopAction>,
+    pub(crate) seat: usize,
+    pub(crate) actions: Vec<PreflopAction>,
     /// By action, then by hand class.
-    frequencies: Vec<f64>,
-    values: Vec<f64>,
+    pub(crate) frequencies: Vec<f64>,
+    pub(crate) values: Vec<f64>,
 }
 
 impl Decision {
@@ -297,14 +297,14 @@ pub fn solve_heads_up(
 
 /// The regrets and the strategy sums of one decision, by action and class.
 #[derive(Debug, Clone)]
-struct Table {
+pub(crate) struct Table {
     actions: usize,
-    regrets: Vec<f64>,
-    sums: Vec<f64>,
+    pub(crate) regrets: Vec<f64>,
+    pub(crate) sums: Vec<f64>,
 }
 
 impl Table {
-    fn new(actions: usize) -> Table {
+    pub(crate) fn new(actions: usize) -> Table {
         Table {
             actions,
             regrets: vec![0.0; actions * CLASSES],
@@ -335,11 +335,11 @@ impl Table {
         strategy
     }
 
-    fn current(&self) -> Vec<f64> {
+    pub(crate) fn current(&self) -> Vec<f64> {
         self.proportional(&self.regrets)
     }
 
-    fn average(&self) -> Vec<f64> {
+    pub(crate) fn average(&self) -> Vec<f64> {
         self.proportional(&self.sums)
     }
 }

@@ -1,0 +1,569 @@
+//! Tests of the multiway preflop solver against the multiway push/fold
+//! solver and against a plain walk of every deal.
+
+use reisko_preflop::{
+    MultiwayOptions, MultiwaySolution, PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind,
+    PreflopTree, RaiseSizes, solve_multiway,
+};
+use reisko_pushfold::{Deals, MultiwayGame, MultiwayStrategy, StackValue, preflop_equity};
+use reisko_ranges::HandClass;
+use reisko_values::{
+    Edge, EdgeValues, EquityModel, PositionValues, ValueError, ValueKind, class_index,
+};
+
+const CLASSES: usize = HandClass::COUNT;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A table with blinds of 50 and 100.
+fn table(stacks: &[u32]) -> Result<PreflopConfig, PreflopError> {
+    let largest = stacks.iter().copied().max().unwrap_or(0);
+    PreflopConfig::new(stacks.len(), largest, 50, 100)?.with_stacks(stacks)
+}
+
+/// Runs a fixed number of iterations on a small sample.
+fn options(deals: usize, seed: u64, iterations: u64) -> MultiwayOptions {
+    MultiwayOptions::new()
+        .with_deals(deals)
+        .with_seed(seed)
+        .with_target(0.0)
+        .with_max_iterations(iterations)
+}
+
+/// Returns the share of a pot that the player at a position gets from the
+/// source [`ByPosition`]: the first of `players` gets one part, the second
+/// two parts, and so on.
+fn share(position: usize, players: usize) -> f64 {
+    let parts = |count: usize| f64::from(u32::try_from(count).unwrap_or(0));
+    parts(position + 1) / parts(players * (players + 1) / 2)
+}
+
+/// A source that gives a player who acts later after the flop a larger
+/// share of the pot, with every hand, and says that the values are solved.
+struct ByPosition;
+
+impl PositionValues for ByPosition {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        let players = edge.players();
+        let values = (0..players)
+            .map(|position| vec![edge.pot() * share(position, players); CLASSES])
+            .collect();
+        Ok(EdgeValues::new(ValueKind::Solved, values))
+    }
+}
+
+/// A plain walk of every deal: the game as the rules state it, without the
+/// lists of the solver.
+struct Plain<'a> {
+    tree: &'a PreflopTree,
+    solution: &'a MultiwaySolution,
+    deals: Deals,
+    classes: Vec<HandClass>,
+}
+
+impl Plain<'_> {
+    fn seats(&self) -> usize {
+        self.tree.config().players()
+    }
+
+    fn class(&self, deal: usize, seat: usize) -> usize {
+        self.deals.class(deal, seat).unwrap_or(0)
+    }
+
+    /// Returns what a seat has put into the pot at a node.
+    fn paid(&self, node: usize, seat: usize) -> f64 {
+        f64::from(self.tree.nodes()[node].bets()[seat]) + f64::from(self.tree.config().ante())
+    }
+
+    /// Returns the probability of every action of a decision for a class.
+    fn probabilities(&self, node: usize, class: usize) -> Vec<f64> {
+        let Some(decision) = self.solution.decision(node) else {
+            return Vec::new();
+        };
+        (0..decision.actions().len())
+            .filter_map(|action| decision.frequencies(action))
+            .map(|frequencies| frequencies[class])
+            .collect()
+    }
+
+    /// Returns what every seat wins or loses at the end of a line in a
+    /// deal. The pot is cut into slices at every amount that a seat paid.
+    /// A slice goes to the best hand among the seats in the hand that paid
+    /// up to its top. At a flop these seats share it as [`ByPosition`]
+    /// says: the small blind acts first after the flop, then the big blind,
+    /// then the other seats in their order.
+    fn payoffs(&self, node: usize, deal: usize) -> Vec<f64> {
+        let seats = self.seats();
+        let tree_node = &self.tree.nodes()[node];
+        let paid: Vec<f64> = (0..seats).map(|seat| self.paid(node, seat)).collect();
+        let mut payoffs: Vec<f64> = paid.iter().map(|paid| -paid).collect();
+        let left: Vec<usize> = (0..seats)
+            .filter(|&seat| !tree_node.is_folded(seat))
+            .collect();
+        let flop = matches!(tree_node.kind(), PreflopNodeKind::Flop);
+        let mut tops = paid.clone();
+        tops.sort_by(f64::total_cmp);
+        let mut bottom = 0.0;
+        for top in tops {
+            if top <= bottom {
+                continue;
+            }
+            let payers = paid.iter().filter(|&&paid| paid >= top).count();
+            let chips = (top - bottom) * f64::from(u32::try_from(payers).unwrap_or(0));
+            let takers: Vec<usize> = left
+                .iter()
+                .copied()
+                .filter(|&seat| paid[seat] >= top)
+                .collect();
+            if takers.len() == 1 {
+                payoffs[takers[0]] += chips;
+            } else if flop {
+                let mut order: Vec<usize> = match seats {
+                    2 => vec![1, 0],
+                    _ => [seats - 2, seats - 1]
+                        .into_iter()
+                        .chain(0..seats - 2)
+                        .collect(),
+                };
+                order.retain(|seat| takers.contains(seat));
+                for (position, &taker) in order.iter().enumerate() {
+                    payoffs[taker] += chips * share(position, order.len());
+                }
+            } else if let ([first, second], 2) = (&takers[..], left.len()) {
+                // Two seats at a showdown: the exact equity of the classes.
+                let equity = preflop_equity(
+                    self.classes[self.class(deal, *first)],
+                    self.classes[self.class(deal, *second)],
+                );
+                payoffs[*first] += chips * equity;
+                payoffs[*second] += chips * (1.0 - equity);
+            } else {
+                let rank = |seat: usize| self.deals.rank(deal, seat).unwrap_or(u8::MAX);
+                let best = takers.iter().map(|&seat| rank(seat)).min().unwrap_or(0);
+                let winners: Vec<usize> = takers
+                    .iter()
+                    .copied()
+                    .filter(|&seat| rank(seat) == best)
+                    .collect();
+                let count = f64::from(u32::try_from(winners.len()).unwrap_or(1));
+                for winner in winners {
+                    payoffs[winner] += chips / count;
+                }
+            }
+            bottom = top;
+        }
+        payoffs
+    }
+
+    /// Returns what every seat wins or loses below a node in a deal when
+    /// all follow the strategy.
+    fn values(&self, node: usize, deal: usize) -> Vec<f64> {
+        let PreflopNodeKind::Decision { seat, children, .. } = self.tree.nodes()[node].kind()
+        else {
+            return self.payoffs(node, deal);
+        };
+        let probabilities = self.probabilities(node, self.class(deal, *seat));
+        let mut values = vec![0.0; self.seats()];
+        for (&child, probability) in children.iter().zip(probabilities) {
+            if probability > 0.0 {
+                for (value, below) in values.iter_mut().zip(self.values(child, deal)) {
+                    *value += probability * below;
+                }
+            }
+        }
+        values
+    }
+
+    /// Returns the value of every class of a seat below a node when the
+    /// seat plays its best strategy and the others follow theirs. `weights`
+    /// holds, for every deal, the probability that the others come here.
+    fn best(&self, node: usize, hero: usize, weights: &[f64]) -> Vec<f64> {
+        let PreflopNodeKind::Decision { seat, children, .. } = self.tree.nodes()[node].kind()
+        else {
+            let mut values = vec![0.0; CLASSES];
+            for (deal, weight) in weights.iter().enumerate() {
+                if *weight > 0.0 {
+                    values[self.class(deal, hero)] += weight * self.payoffs(node, deal)[hero];
+                }
+            }
+            return values;
+        };
+        if *seat == hero {
+            let mut values = vec![f64::NEG_INFINITY; CLASSES];
+            for &child in children {
+                for (value, below) in values.iter_mut().zip(self.best(child, hero, weights)) {
+                    *value = value.max(below);
+                }
+            }
+            return values;
+        }
+        let mut values = vec![0.0; CLASSES];
+        for (action, &child) in children.iter().enumerate() {
+            let scaled: Vec<f64> = weights
+                .iter()
+                .enumerate()
+                .map(|(deal, weight)| {
+                    weight * self.probabilities(node, self.class(deal, *seat))[action]
+                })
+                .collect();
+            for (value, below) in values.iter_mut().zip(self.best(child, hero, &scaled)) {
+                *value += below;
+            }
+        }
+        values
+    }
+}
+
+/// Checks the values and the gains of a solution against the plain walk.
+fn check_against_the_plain_walk(
+    tree: &PreflopTree,
+    solution: &MultiwaySolution,
+    deals: usize,
+    seed: u64,
+) -> TestResult {
+    let seats = tree.config().players();
+    let plain = Plain {
+        tree,
+        solution,
+        deals: Deals::new(seats, deals, seed).ok_or("a valid number of seats")?,
+        classes: HandClass::all().into_iter().collect(),
+    };
+    let weight = 1.0 / f64::from(u32::try_from(deals)?);
+    let mut values = vec![0.0; seats];
+    for deal in 0..deals {
+        for (value, found) in values.iter_mut().zip(plain.values(0, deal)) {
+            *value += weight * found;
+        }
+    }
+    for (seat, &value) in values.iter().enumerate() {
+        let found = solution.values()[seat];
+        assert!(
+            (found - value).abs() < 1e-9,
+            "seat {seat}: {found} against {value}"
+        );
+        let best: f64 = plain.best(0, seat, &vec![weight; deals]).iter().sum();
+        let gain = solution.gains()[seat];
+        assert!(
+            (gain - (best - value)).abs() < 1e-9,
+            "seat {seat}: a gain of {gain} against {}",
+            best - value
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tree_of_all_in_or_fold_matches_the_multiway_push_fold_solver() -> TestResult {
+    for (seats, stack, ante) in [(3, 1_000u32, 0u32), (4, 800, 10), (5, 1_500, 0)] {
+        let config = table(&vec![stack; seats])?
+            .with_sizes(&RaiseSizes::new(&[], &[], &[]))?
+            .with_ante(ante)?;
+        let tree = PreflopTree::build(&config)?;
+        let solution = solve_multiway(&tree, &EquityModel::new(), &options(1_500, 7, 20))?;
+        assert_eq!(
+            (solution.leaves().solved, solution.leaves().modeled),
+            (0, 0)
+        );
+
+        // The same strategy in the push/fold game, on the same deals.
+        let game = MultiwayGame::new(
+            &vec![f64::from(stack); seats],
+            50.0,
+            100.0,
+            f64::from(ante),
+            StackValue::Chips,
+        )?;
+        let mut strategy = MultiwayStrategy::constant(seats, 0.0)?;
+        let mut decisions = 0;
+        for (node, tree_node) in tree.nodes().iter().enumerate() {
+            let Some(decision) = solution.decision(node) else {
+                continue;
+            };
+            // A fold and one more action: the all-in or the call.
+            assert_eq!(decision.actions().len(), 2);
+            assert_eq!(decision.actions()[0], PreflopAction::Fold);
+            let all_in: Vec<usize> = (0..seats)
+                .filter(|&seat| tree_node.is_all_in(seat))
+                .collect();
+            let frequencies = decision.frequencies(1).ok_or("the second action")?;
+            strategy.set(decision.seat(), &all_in, frequencies)?;
+            decisions += 1;
+        }
+        // Every seat but the big blind decides after every set of all-ins
+        // before it, and the big blind after every set but the empty one.
+        assert_eq!(decisions, (1 << seats) - 2);
+        let sample = reisko_pushfold::MultiwayOptions::new()
+            .with_deals(1_500)
+            .with_seed(7);
+        let evaluation = game.evaluate(&strategy, &sample)?;
+        for seat in 0..seats {
+            let profit = evaluation.values()[seat] - f64::from(stack);
+            let found = solution.values()[seat];
+            assert!(
+                (profit - found).abs() < 1e-9,
+                "{seats} seats, seat {seat}: {found} {profit}"
+            );
+            let gain = evaluation.best_response_gains()[seat];
+            let found = solution.gains()[seat];
+            assert!(
+                (gain - found).abs() < 1e-9,
+                "{seats} seats, seat {seat}: {found} {gain}"
+            );
+        }
+        // Chips are conserved in every deal.
+        assert!(solution.values().iter().sum::<f64>().abs() < 1e-9);
+    }
+    Ok(())
+}
+
+#[test]
+fn values_and_gains_match_a_plain_walk_of_every_deal() -> TestResult {
+    // Three seats with unequal stacks: side pots, flops with two and three
+    // seats, limps and an ante.
+    let config = table(&[900, 2_000, 450])?.with_limp(true).with_ante(10)?;
+    let tree = PreflopTree::build(&config)?;
+    for iterations in [0, 3, 12] {
+        let solution = solve_multiway(&tree, &ByPosition, &options(250, 3, iterations))?;
+        check_against_the_plain_walk(&tree, &solution, 250, 3)?;
+        // The source hands out the whole pot, so chips are conserved.
+        assert!(solution.values().iter().sum::<f64>().abs() < 1e-9);
+    }
+    // Four seats, all-in or fold, with four different stacks.
+    let config = table(&[600, 1_500, 300, 1_000])?.with_sizes(&RaiseSizes::new(&[], &[], &[]))?;
+    let tree = PreflopTree::build(&config)?;
+    let solution = solve_multiway(&tree, &ByPosition, &options(300, 11, 8))?;
+    check_against_the_plain_walk(&tree, &solution, 300, 11)?;
+    assert!(solution.values().iter().sum::<f64>().abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn three_players_come_close_to_an_equilibrium_of_the_sampled_game() -> TestResult {
+    let tree = PreflopTree::build(&table(&[2_000; 3])?)?;
+    let model = EquityModel::new();
+    let early = solve_multiway(&tree, &model, &options(4_000, 1, 10))?;
+    let late = solve_multiway(&tree, &model, &options(4_000, 1, 150))?;
+    assert_eq!((early.iterations(), late.iterations()), (10, 150));
+    assert!(!late.converged());
+    // After 150 iterations no seat gains more than 0.04 big blinds.
+    assert!(late.largest_gain() < 4.0, "{:?}", late.gains());
+    assert!(
+        late.largest_gain() < early.largest_gain() / 5.0,
+        "{:?}",
+        early.gains()
+    );
+    assert!(late.gains().iter().all(|gain| *gain >= 0.0));
+    // The flops are valued by the model. The folds and showdowns are exact.
+    let leaves = late.leaves();
+    assert_eq!(leaves.solved, 0);
+    assert!(leaves.modeled > 0 && leaves.exact > 0);
+    let ends = tree
+        .nodes()
+        .iter()
+        .filter(|node| !matches!(node.kind(), PreflopNodeKind::Decision { .. }))
+        .count();
+    assert_eq!(leaves.exact + leaves.modeled, ends);
+
+    // The first seat never folds aces and folds its worst hand.
+    let root = late.decision(0).ok_or("the root is a decision")?;
+    assert_eq!(root.actions()[0], PreflopAction::Fold);
+    let fold = root.frequencies(0).ok_or("the fold")?;
+    let aces = class_index("AA".parse::<HandClass>()?);
+    let worst = class_index("72o".parse::<HandClass>()?);
+    assert!(
+        fold[aces] < 1e-9 && fold[worst] > 0.99,
+        "{} {}",
+        fold[aces],
+        fold[worst]
+    );
+    // Folding costs the first seat nothing, and aces are worth more.
+    assert!(
+        root.values(0)
+            .ok_or("the fold")?
+            .iter()
+            .all(|value| value.abs() < 1e-9)
+    );
+    let best = (1..root.actions().len())
+        .filter_map(|action| root.values(action))
+        .map(|values| values[aces])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(best > 100.0, "{best}");
+
+    // Every decision has frequencies that sum to one, and no action is
+    // taken less than once in a thousand times.
+    for node in 0..tree.len() {
+        let Some(decision) = late.decision(node) else {
+            assert!(!matches!(
+                tree.nodes()[node].kind(),
+                PreflopNodeKind::Decision { .. }
+            ));
+            continue;
+        };
+        for hand in 0..CLASSES {
+            let mut total = 0.0;
+            for action in 0..decision.actions().len() {
+                let frequency = decision.frequencies(action).ok_or("frequencies")?[hand];
+                assert!(frequency == 0.0 || frequency >= 0.001);
+                total += frequency;
+            }
+            assert!((total - 1.0).abs() < 1e-9);
+        }
+    }
+
+    // The same seed gives the same result, another seed another sample.
+    assert_eq!(
+        solve_multiway(&tree, &model, &options(4_000, 1, 150))?,
+        late
+    );
+    let other = solve_multiway(&tree, &model, &options(4_000, 2, 150))?;
+    assert_ne!(other.values(), late.values());
+    Ok(())
+}
+
+/// A source that records what it is asked and answers like the equity
+/// model.
+struct Recorded {
+    model: EquityModel,
+    /// The pot, the stack and the number of players of every edge.
+    edges: std::sync::Mutex<Vec<(f64, f64, usize)>>,
+}
+
+impl PositionValues for Recorded {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        if let Ok(mut edges) = self.edges.lock() {
+            edges.push((edge.pot(), edge.stack(), edge.players()));
+        }
+        self.model.values(edge)
+    }
+}
+
+#[test]
+fn flops_are_valued_pot_by_pot() -> TestResult {
+    // The button and the small blind have 2,000, the big blind has 450.
+    let tree = PreflopTree::build(&table(&[2_000, 2_000, 450])?)?;
+    let source = Recorded {
+        model: EquityModel::new(),
+        edges: std::sync::Mutex::new(Vec::new()),
+    };
+    solve_multiway(&tree, &source, &options(200, 1, 2))?;
+    let edges = source.edges.lock().map_err(|_| "the list of edges")?;
+    let asked = |pot: f64, stack: f64, players: usize| {
+        edges
+            .iter()
+            .any(|&(found_pot, found_stack, found_players)| {
+                (found_pot - pot).abs() < 1e-9
+                    && (found_stack - stack).abs() < 1e-9
+                    && found_players == players
+            })
+    };
+    // The button opens to 250, the small blind folds and the big blind
+    // calls: a pot of 550, and the big blind has 200 left.
+    assert!(asked(550.0, 200.0, 2), "{edges:?}");
+    // Both blinds call: a pot of 750 for three.
+    assert!(asked(750.0, 200.0, 3));
+    // The small blind raises to 750, the big blind calls all-in for 450
+    // and the button calls. The main pot of 3 * 450 is for three seats,
+    // one of them all-in. The side pot of 2 * 300 is for two seats with
+    // 1,250 left each.
+    assert!(asked(1_350.0, 0.0, 3), "{edges:?}");
+    assert!(asked(600.0, 1_250.0, 2), "{edges:?}");
+    // No pot of a flop is valued for a single seat.
+    assert!(edges.iter().all(|&(_, _, players)| players >= 2));
+    Ok(())
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_number_of_threads() -> TestResult {
+    // Four players with side pots and limps: a tree large enough for
+    // several threads.
+    let config = table(&[10_000, 2_500, 10_000, 600])?.with_limp(true);
+    let tree = PreflopTree::build(&config)?;
+    assert!(tree.len() > 1_000, "{}", tree.len());
+    let model = EquityModel::new().with_position_edge(0.05)?;
+    let one = solve_multiway(&tree, &model, &options(200, 9, 8))?;
+    for threads in [2, 3, 8] {
+        let several = solve_multiway(&tree, &model, &options(200, 9, 8).with_threads(threads))?;
+        assert_eq!(several, one, "{threads} threads");
+    }
+    // No threads means one thread.
+    assert_eq!(MultiwayOptions::new().with_threads(0).threads(), 1);
+    assert_eq!(MultiwayOptions::new().threads(), 1);
+    Ok(())
+}
+
+/// A source that covers nothing.
+struct Nothing;
+
+impl PositionValues for Nothing {
+    fn values(&self, _edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        Err(ValueError::NotCovered)
+    }
+}
+
+#[test]
+fn options_and_limits_are_checked() -> TestResult {
+    let tree = PreflopTree::build(&table(&[1_500; 3])?)?;
+    let model = EquityModel::new();
+    assert_eq!(
+        solve_multiway(&tree, &model, &options(0, 1, 5)),
+        Err(PreflopError::InvalidDeals(0))
+    );
+    // The tables need 16 bytes per action, decision and hand class, and a
+    // deal needs 2 bytes per seat and 8 more.
+    let entries: usize = tree
+        .nodes()
+        .iter()
+        .map(|node| match node.kind() {
+            PreflopNodeKind::Decision { actions, .. } => actions.len() * CLASSES,
+            _ => 0,
+        })
+        .sum();
+    let needed = entries * 16 + 100 * 14;
+    assert_eq!(
+        solve_multiway(
+            &tree,
+            &model,
+            &options(100, 1, 5).with_memory_limit(needed - 1)
+        ),
+        Err(PreflopError::MemoryLimit {
+            needed,
+            limit: needed - 1
+        })
+    );
+    assert!(solve_multiway(&tree, &model, &options(100, 1, 5).with_memory_limit(needed)).is_ok());
+    // An error of the source is passed on.
+    assert_eq!(
+        solve_multiway(&tree, &Nothing, &options(100, 1, 5)),
+        Err(PreflopError::Values(ValueError::NotCovered))
+    );
+    // A solved source is reported as such.
+    let solution = solve_multiway(&tree, &ByPosition, &options(100, 1, 5))?;
+    assert!(solution.leaves().solved > 0);
+    assert_eq!(solution.leaves().modeled, 0);
+    // Two players are solved on a sample too.
+    let heads_up = PreflopTree::build(&table(&[1_500; 2])?)?;
+    let solution = solve_multiway(&heads_up, &model, &options(500, 1, 5))?;
+    assert_eq!(solution.values().len(), 2);
+
+    let defaults = MultiwayOptions::default();
+    assert_eq!(defaults, MultiwayOptions::new());
+    assert_eq!(
+        (defaults.deals(), defaults.seed(), defaults.max_iterations()),
+        (50_000, 0, 300)
+    );
+    assert!((defaults.target() - 0.01).abs() < 1e-15);
+    assert_eq!(defaults.memory_limit(), 2 << 30);
+    assert_eq!(defaults.discount(), reisko_cfr::Discount::dcfr());
+    let changed = defaults.with_discount(reisko_cfr::Discount::cfr_plus());
+    assert_eq!(changed.discount(), reisko_cfr::Discount::cfr_plus());
+    for error in [
+        PreflopError::InvalidDeals(0),
+        PreflopError::MemoryLimit {
+            needed: 2,
+            limit: 1,
+        },
+    ] {
+        assert!(error.to_string().len() > 10);
+    }
+    Ok(())
+}

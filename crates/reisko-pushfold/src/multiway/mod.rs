@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use reisko_cfr::Discount;
 use reisko_ranges::{HandClass, HandRange};
 
-use self::deals::{Deals, RANK_BITS, rank_of};
+pub use self::deals::Deals;
+use self::deals::{RANK_BITS, rank_of};
 use self::settle::settle;
 use crate::equity_table::class_index;
 use crate::heads_up::range;
@@ -911,8 +912,8 @@ impl<'a> Model<'a> {
             for deal in 0..deals.len() {
                 for low in 0..seats {
                     for high in low + 1..seats {
-                        let hand = classes[deals.class(deal, low)];
-                        let opponent = classes[deals.class(deal, high)];
+                        let hand = classes[deals.class_at(deal, low)];
+                        let opponent = classes[deals.class_at(deal, high)];
                         let tie = preflop_tie(hand, opponent);
                         pair_odds.push([preflop_equity(hand, opponent) - tie / 2.0, tie]);
                     }
@@ -1125,7 +1126,7 @@ impl Walk<'_> {
         if seat == model.seats || (all_in == 0 && seat + 1 == model.seats) {
             return model.terminal(self.deal, all_in);
         }
-        let decision = slot(seat, all_in) * CLASSES + model.deals.class(self.deal, seat);
+        let decision = slot(seat, all_in) * CLASSES + model.deals.class_at(self.deal, seat);
         let frequency = self.frequencies[decision];
         let skipped = [0.0; MAX_PLAYERS];
         let act = if frequency > 0.0 || reach > 0.0 {
@@ -1233,7 +1234,8 @@ mod tests {
         if seat == model.seats || (all_in == 0 && seat + 1 == model.seats) {
             return model.terminal(deal, all_in);
         }
-        let frequency = frequencies[slot(seat, all_in) * CLASSES + model.deals.class(deal, seat)];
+        let frequency =
+            frequencies[slot(seat, all_in) * CLASSES + model.deals.class_at(deal, seat)];
         let act = plain_values(model, frequencies, deal, seat + 1, all_in | (1 << seat));
         let fold = plain_values(model, frequencies, deal, seat + 1, all_in);
         let mut values = [0.0; MAX_PLAYERS];
@@ -1258,7 +1260,7 @@ mod tests {
                     for earlier in 0..seat {
                         let before = all_in & ((1 << earlier) - 1);
                         let decision =
-                            slot(earlier, before) * CLASSES + model.deals.class(deal, earlier);
+                            slot(earlier, before) * CLASSES + model.deals.class_at(deal, earlier);
                         reach *= if (all_in >> earlier) & 1 == 1 {
                             frequencies[decision]
                         } else {
@@ -1268,7 +1270,7 @@ mod tests {
                     let act =
                         plain_values(model, frequencies, deal, seat + 1, all_in | (1 << seat));
                     let fold = plain_values(model, frequencies, deal, seat + 1, all_in);
-                    let decision = slot(seat, all_in) * CLASSES + model.deals.class(deal, seat);
+                    let decision = slot(seat, all_in) * CLASSES + model.deals.class_at(deal, seat);
                     gains[decision] += weight * reach * (act[seat] - fold[seat]);
                 }
             }
