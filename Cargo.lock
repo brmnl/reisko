@@ -592,10 +592,12 @@ dependencies = [
  "reisko-eval",
  "reisko-job",
  "reisko-postflop",
+ "reisko-preflop",
  "reisko-ranges",
  "reisko-reader",
  "reisko-store",
  "reisko-tree",
+ "reisko-values",
  "serde_json",
  "thiserror",
 ]

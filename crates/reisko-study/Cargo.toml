@@ -27,10 +27,13 @@ reisko-reader = { workspace = true }
 # The blocks of a pack, to read a whole range from one block.
 reisko-store = { workspace = true }
 reisko-tree = { workspace = true }
+reisko-values = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# A test solves preflop with the values of a pack.
+reisko-preflop = { workspace = true }
 # The tests solve a small job and write the pack that they read.
 reisko-store = { workspace = true, features = ["write"] }
 serde_json = { workspace = true }
