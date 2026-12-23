@@ -377,6 +377,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-cfr"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-eval"
 version = "0.1.0"
 dependencies = [
