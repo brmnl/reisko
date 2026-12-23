@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use reisko_cards::{Card, canonical_flop};
-use reisko_cli::Job;
+use reisko_job::Job;
 use serde_json::{Value, json};
 
 /// Ranges that treat all suits alike and have hands on every flop.
