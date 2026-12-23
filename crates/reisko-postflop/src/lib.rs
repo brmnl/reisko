@@ -1,0 +1,50 @@
+//! Heads-up postflop solver for the Reisko GTO Solver.
+//!
+//! A [`Subgame`] combines a board, a range for each player and a betting
+//! tree from the `reisko-tree` crate. A [`Solver`] computes an equilibrium
+//! strategy for it with Discounted CFR and measures how far the strategy is
+//! from equilibrium with an exact best response.
+//!
+//! This version solves subgames that start on the river.
+//!
+//! The crate is pure: it does no I/O, uses no randomness and has no global
+//! state. The same subgame and settings always give the same result.
+//!
+//! # Examples
+//!
+//! ```
+//! use reisko_cards::Card;
+//! use reisko_cfr::Discount;
+//! use reisko_postflop::{Solver, Subgame};
+//! use reisko_tree::{BetTree, Street, TreeConfig};
+//!
+//! let hand = |codes: &str| -> Result<([Card; 2], f64), reisko_cards::ParseCardError> {
+//!     let cards = Card::parse_list(codes)?;
+//!     Ok(([cards[0], cards[1]], 1.0))
+//! };
+//! let board = Card::parse_list("Ks 7d 4c 3h 2s")?;
+//! let out_of_position = [hand("Kc Kd")?, hand("Ah Qh")?, hand("Qh Jh")?];
+//! let in_position = [hand("Ad Kh")?, hand("7h 7c")?, hand("9h 8h")?];
+//! // A pot of 100 chips and 200 chips behind, with the default bet sizes.
+//! let tree = BetTree::build(&TreeConfig::new(Street::River, 100, 200))?;
+//!
+//! let subgame = Subgame::new(&board, &out_of_position, &in_position, tree)?;
+//! let mut solver = Solver::new(subgame, Discount::dcfr());
+//! solver.run(500);
+//!
+//! // Less than half a percent of the pot.
+//! assert!(solver.exploitability_share() < 0.005);
+//! // Without rake the two values sum to the starting pot.
+//! let values = solver.values();
+//! assert!((values[0] + values[1] - 100.0).abs() < 1e-6);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod error;
+mod hands;
+mod solver;
+mod subgame;
+
+pub use error::PostflopError;
+pub use solver::{NodeStrategy, Solver};
+pub use subgame::Subgame;
