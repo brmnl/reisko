@@ -13,7 +13,8 @@ Pre-release. Nothing is published on crates.io and the API is unstable.
 Crates so far:
 
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
-- `reisko-eval`: the hand evaluator for 5, 6 and 7 cards.
+- `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
+  enumeration or seeded Monte Carlo.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
 
 The scope, architecture and build order are described in the
