@@ -25,6 +25,9 @@ Crates so far:
 - `reisko-job`: the description of a library job: one situation with its
   ranges, pot, stack, rake and betting tree, and the flops it is solved on.
   The manifest of a pack holds its job.
+- `reisko-player`: a player that chooses actions with the frequencies of a
+  stored strategy, with a seed, a mapping of bet sizes outside the tree and
+  style profiles.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9
