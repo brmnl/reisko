@@ -95,7 +95,7 @@ pub use heads_up::{
 };
 pub use icm::{IcmError, MAX_PLAYERS, icm};
 pub use multiway::{
-    MultiwayError, MultiwayEvaluation, MultiwayGame, MultiwayOptions, MultiwaySolution,
+    Deals, MultiwayError, MultiwayEvaluation, MultiwayGame, MultiwayOptions, MultiwaySolution,
     MultiwayStrategy,
 };
 pub use value::StackValue;
