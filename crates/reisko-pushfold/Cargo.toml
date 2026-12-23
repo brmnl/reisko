@@ -18,15 +18,24 @@ all-features = true
 bench = false
 
 [dependencies]
+reisko-ranges = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
+reisko-cards = { workspace = true }
+reisko-eval = { workspace = true }
 
 [[bench]]
 name = "icm"
 harness = false
+
+# The generator of the embedded equity table. Its unit tests run with the
+# other tests.
+[[example]]
+name = "generate_equity_table"
+test = true
 
 [lints]
 workspace = true
