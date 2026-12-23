@@ -1,0 +1,7 @@
+# Configuration for the typos spell checker. Run with `typos`.
+
+[files]
+extend-exclude = ["LICENSE", "Cargo.lock", "*.snap"]
+
+# Project terms that the checker would otherwise flag are added here.
+[default.extend-words]

@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+# Crates live in `crates/<name>` and are listed here when they are added.
+members = []
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/brmnl/reisko"
+homepage = "https://github.com/brmnl/reisko"
+description = "No-Limit Hold'em poker solver library and command-line tool"
+keywords = ["poker", "holdem", "solver", "game-theory", "cfr"]
+categories = ["algorithms", "games", "mathematics", "science"]
+readme = "README.md"
+
+# Shared dependency versions. Crates refer to them with `workspace = true`.
+[workspace.dependencies]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Restriction lints. Tests are exempt through clippy.toml.
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+todo = "warn"
+unimplemented = "warn"

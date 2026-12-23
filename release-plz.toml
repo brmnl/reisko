@@ -1,0 +1,17 @@
+# Configuration for release-plz.
+#
+# All crates inherit their version from [workspace.package] in Cargo.toml, so
+# the workspace is released in lockstep under one version.
+
+[workspace]
+# The changelog follows Keep a Changelog, the release-plz default format.
+changelog_update = true
+# Check public APIs for semver violations in every release pull request.
+semver_check = true
+# Publishing to crates.io is disabled until the maintainer enables it.
+publish = false
+# One tag and one GitHub release per version. Both are switched on for a
+# single package once crates exist, so that the tag is created only once.
+git_tag_name = "v{{ version }}"
+git_tag_enable = false
+git_release_enable = false
