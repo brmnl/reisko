@@ -23,6 +23,8 @@ Crates so far:
   with chip or ICM values, ICM prize equity (Malmuth-Harville) for 2 to 9
   players, and the exact preflop all-in equity between the 169 hand classes.
 - `reisko-ranges`: range notation, weights, hand classes and card removal.
+- `reisko-reader`: lookups in pack files for applications that do not need
+  the solver, with few dependencies.
 - `reisko-store`: the storage of strategy data: the pack format with its
   writer and parser, and the quantization of frequencies and values to 8 or
   16 bits with stated error bounds.
