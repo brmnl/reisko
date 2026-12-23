@@ -35,6 +35,7 @@ changelog_include = [
     "reisko-eval",
     "reisko-pushfold",
     "reisko-ranges",
+    "reisko-tree",
 ]
 git_tag_enable = true
 git_release_enable = true
