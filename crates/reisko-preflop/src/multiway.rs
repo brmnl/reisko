@@ -1,13 +1,16 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 use std::thread;
 
 use reisko_cfr::{Discount, DiscountFactors};
-use reisko_pushfold::{Deals, preflop_equity};
+use reisko_pushfold::{Deals, StackValue, preflop_equity, preflop_tie};
 use reisko_ranges::HandClass;
 use reisko_values::{Edge, PositionValues, ValueKind};
 
 use crate::heads_up::{Decision, Leaves, Table};
 use crate::pots::{Layer, layers};
+use crate::prize::Worth;
 use crate::tree::{PreflopNodeKind, PreflopTree};
 use crate::{PreflopAction, PreflopError};
 
@@ -26,13 +29,13 @@ const FORK_NODES: usize = 256;
 /// The options of [`solve_multiway`].
 ///
 /// The defaults are 50,000 deals with seed 0, a target of 0.01 big blinds,
-/// at most 300 iterations, [`Discount::dcfr`], a memory limit of 2 GiB and
-/// one thread.
+/// at most 300 iterations, [`Discount::dcfr`], a memory limit of 2 GiB, one
+/// thread and stacks valued as chips.
 ///
 /// With three or more players the largest gain often stops falling before
 /// it reaches the target. The solver then runs to the iteration limit, and
 /// the result states the gains that were reached.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MultiwayOptions {
     deals: usize,
     seed: u64,
@@ -41,6 +44,7 @@ pub struct MultiwayOptions {
     discount: Discount,
     memory_limit: usize,
     threads: usize,
+    stack_value: StackValue,
 }
 
 impl MultiwayOptions {
@@ -55,6 +59,7 @@ impl MultiwayOptions {
             discount: Discount::dcfr(),
             memory_limit: 2 << 30,
             threads: 1,
+            stack_value: StackValue::Chips,
         }
     }
 
@@ -116,6 +121,21 @@ impl MultiwayOptions {
         self.threads
     }
 
+    /// Sets how the final stacks are valued: as chips, which is the
+    /// default, or as prize equity in a tournament. See [`solve_multiway`]
+    /// for what a tournament changes.
+    #[must_use]
+    pub fn with_stack_value(mut self, stack_value: StackValue) -> MultiwayOptions {
+        self.stack_value = stack_value;
+        self
+    }
+
+    /// Returns how the final stacks are valued.
+    #[must_use]
+    pub const fn stack_value(&self) -> &StackValue {
+        &self.stack_value
+    }
+
     /// Returns the number of deals in the sample.
     #[must_use]
     pub const fn deals(&self) -> usize {
@@ -169,6 +189,7 @@ pub struct MultiwaySolution {
     iterations: u64,
     converged: bool,
     leaves: Leaves,
+    prize_equity: bool,
 }
 
 impl MultiwaySolution {
@@ -179,15 +200,17 @@ impl MultiwaySolution {
         self.decisions.get(node)?.as_ref()
     }
 
-    /// Returns what each seat wins or loses per hand on average, in chips,
-    /// over the deals of the sample.
+    /// Returns what each seat wins or loses per hand on average, over the
+    /// deals of the sample: in chips, or in prize equity if
+    /// [`MultiwaySolution::is_prize_equity`] says so.
     #[must_use]
     pub fn values(&self) -> &[f64] {
         &self.values
     }
 
-    /// Returns what each seat gains in chips by switching to its best
-    /// strategy while the others keep theirs. A gain is never negative.
+    /// Returns what each seat gains by switching to its best strategy while
+    /// the others keep theirs, in the unit of the values. A gain is never
+    /// negative.
     ///
     /// The gains are exact for the deals of the sample and for the values
     /// that the flops have with the ranges of the strategy. If every gain
@@ -197,7 +220,7 @@ impl MultiwaySolution {
         &self.gains
     }
 
-    /// Returns the largest gain of a seat, in chips.
+    /// Returns the largest gain of a seat, in the unit of the values.
     #[must_use]
     pub fn largest_gain(&self) -> f64 {
         self.gains.iter().copied().fold(0.0, f64::max)
@@ -219,6 +242,13 @@ impl MultiwaySolution {
     #[must_use]
     pub const fn leaves(&self) -> Leaves {
         self.leaves
+    }
+
+    /// Returns `true` if the values and the gains are prize equity in a
+    /// tournament, in the unit of its prizes, and not chips.
+    #[must_use]
+    pub const fn is_prize_equity(&self) -> bool {
+        self.prize_equity
     }
 }
 
@@ -246,6 +276,24 @@ impl MultiwaySolution {
 /// - With unequal stacks the pot is cut into a main pot and side pots. Each
 ///   of them is settled or valued on its own, among the seats that can win
 ///   it. At a flop this ignores that the seats play for all pots at once.
+///
+/// # Tournaments
+///
+/// With [`StackValue::Icm`] every seat maximizes its prize equity under the
+/// Independent Chip Model, and all values are in the unit of the prizes.
+/// The stacks of the table are in chips, and so are the other stacks of
+/// the tournament.
+///
+/// - A fold and a showdown give final stacks, which are valued exactly.
+///   The result of a hand then matters to the seats that folded too.
+/// - A flop is valued at the average chips that a hand class gets from the
+///   pot, with the rest of the pot going to the other seats in proportion
+///   to their averages. The position values state no more than averages,
+///   so the spread of the results after the flop is ignored. This is an
+///   approximation, and it makes a flop look better than it is to a seat
+///   that should avoid risk.
+/// - The target counts a big blind with its share of the prizes: the sum
+///   of the prizes divided by all chips in play, times the big blind.
 ///
 /// # Algorithm
 ///
@@ -282,8 +330,9 @@ impl MultiwaySolution {
 ///
 /// Returns [`PreflopError::InvalidDeals`] if the sample is empty or too
 /// large, [`PreflopError::MemoryLimit`] if the tables and the sample need
-/// more memory than the limit allows, and [`PreflopError::Values`] if a
-/// flop cannot be valued.
+/// more memory than the limit allows, [`PreflopError::Icm`] if the
+/// tournament is not valid, and [`PreflopError::Values`] if a flop cannot
+/// be valued.
 ///
 /// # Examples
 ///
@@ -319,7 +368,8 @@ pub fn solve_multiway(
     }
     let deals =
         Deals::new(seats, options.deals, options.seed).ok_or(PreflopError::PlayerCount(seats))?;
-    let model = Model::new(tree, values, Sample::drawn(&deals), options.threads);
+    let worth = Worth::new(tree.config().stacks(), &options.stack_value)?;
+    let model = Model::new(tree, values, Sample::drawn(&deals), options.threads, worth)?;
     model.solve(options)
 }
 
@@ -452,12 +502,32 @@ struct Scaled {
     of_seat: Vec<Option<usize>>,
 }
 
+/// What every seat wins or loses at a showdown, by the order of the hands
+/// of the seats in the hand. An order is four bits per seat.
+type Seen = RwLock<HashMap<u64, Vec<f64>>>;
+
 /// The end of a line, prepared once.
 enum Leaf {
-    /// All seats but one folded. The winner gains what the others paid.
-    Fold { gain: f64 },
-    /// A showdown or a flop: the layers of the pot.
+    /// All seats but one folded. What each seat with a value wins or
+    /// loses.
+    Fold { values: Vec<f64> },
+    /// A flop, or a showdown for chips: the layers of the pot.
     Pots { layers: Vec<Layer>, flop: bool },
+    /// A showdown of two seats in a tournament: what every seat wins or
+    /// loses if the first seat wins, if they tie and if the second wins.
+    Duel {
+        first: usize,
+        second: usize,
+        outcomes: [Vec<f64>; 3],
+    },
+    /// A showdown of three or more seats in a tournament: the layers of
+    /// the pot, the seats in the hand, and what every seat wins or loses
+    /// for the orders of their hands that were seen so far.
+    Ranked {
+        layers: Vec<Layer>,
+        contenders: Vec<usize>,
+        seen: Seen,
+    },
 }
 
 /// What an update needs to know about the iteration.
@@ -531,6 +601,11 @@ struct Model<'a> {
     end: Vec<usize>,
     /// The number of threads that may still be started.
     spare: AtomicUsize,
+    /// What final stacks are worth.
+    worth: Worth,
+    /// The share of ties of the first class against the second at
+    /// `first * 169 + second`. Only a tournament needs it.
+    tie: Vec<f64>,
 }
 
 impl<'a> Model<'a> {
@@ -539,13 +614,16 @@ impl<'a> Model<'a> {
         values: &'a (dyn PositionValues + Sync),
         sample: Sample,
         threads: usize,
-    ) -> Model<'a> {
+        worth: Worth,
+    ) -> Result<Model<'a>, PreflopError> {
         let seats = tree.config().players();
         let classes = HandClass::all();
         let mut equity = Vec::with_capacity(CLASSES * CLASSES);
+        let mut tie = Vec::with_capacity(CLASSES * CLASSES);
         for &hand in &classes {
             for &other in &classes {
                 equity.push(preflop_equity(hand, other));
+                tie.push(preflop_tie(hand, other));
             }
         }
         // The small blind acts first after the flop, then the big blind,
@@ -559,7 +637,13 @@ impl<'a> Model<'a> {
         let alive = tree
             .nodes()
             .iter()
-            .map(|node| (0..seats).filter(|&seat| !node.is_folded(seat)).collect())
+            .map(|node| {
+                // In a tournament the result of a hand matters to the
+                // seats that folded too.
+                (0..seats)
+                    .filter(|&seat| !worth.is_chips() || !node.is_folded(seat))
+                    .collect()
+            })
             .collect();
         // Children come after their parent, so a pass from the back sees
         // every child first.
@@ -581,9 +665,13 @@ impl<'a> Model<'a> {
             alive,
             end,
             spare: AtomicUsize::new(threads.saturating_sub(1)),
+            worth,
+            tie,
         };
-        model.leaves = (0..tree.len()).map(|node| model.prepare(node)).collect();
-        model
+        model.leaves = (0..tree.len())
+            .map(|node| model.prepare(node))
+            .collect::<Result<_, _>>()?;
+        Ok(model)
     }
 
     /// Returns what a seat has put into the pot at a node: bet and ante.
@@ -592,24 +680,63 @@ impl<'a> Model<'a> {
     }
 
     /// Prepares the end of a line, or returns `None` for a decision.
-    fn prepare(&self, node: usize) -> Option<Leaf> {
+    fn prepare(&self, node: usize) -> Result<Option<Leaf>, PreflopError> {
         let seats = self.tree.config().players();
         let tree_node = &self.tree.nodes()[node];
-        let flop = match tree_node.kind() {
-            PreflopNodeKind::Decision { .. } => return None,
-            PreflopNodeKind::Fold { winner } => {
-                let gain = f64::from(tree_node.pot()) - self.paid(node, *winner);
-                return Some(Leaf::Fold { gain });
-            }
-            PreflopNodeKind::Showdown => false,
-            PreflopNodeKind::Flop => true,
-        };
         let paid: Vec<f64> = (0..seats).map(|seat| self.paid(node, seat)).collect();
         let in_hand: Vec<bool> = (0..seats).map(|seat| !tree_node.is_folded(seat)).collect();
-        Some(Leaf::Pots {
-            layers: layers(&paid, &in_hand),
-            flop,
-        })
+        let layers = layers(&paid, &in_hand);
+        let chips = self.worth.is_chips();
+        Ok(Some(match tree_node.kind() {
+            PreflopNodeKind::Decision { .. } => return Ok(None),
+            PreflopNodeKind::Fold { winner } if chips => Leaf::Fold {
+                values: vec![f64::from(tree_node.pot()) - paid[*winner]],
+            },
+            PreflopNodeKind::Fold { .. } => {
+                // The winner is the only taker of every layer.
+                let finals = self.worth.finals(&paid, &layers, |_| vec![1.0]);
+                Leaf::Fold {
+                    values: self.worth.of(&finals)?,
+                }
+            }
+            PreflopNodeKind::Flop => Leaf::Pots { layers, flop: true },
+            PreflopNodeKind::Showdown if chips => Leaf::Pots {
+                layers,
+                flop: false,
+            },
+            PreflopNodeKind::Showdown => {
+                let contenders: Vec<usize> = (0..seats).filter(|&seat| in_hand[seat]).collect();
+                if let [first, second] = contenders[..] {
+                    // A layer for both seats is shared as the showdown
+                    // says. The takers of a layer are in rising order.
+                    let outcome = |shares: [f64; 2]| {
+                        let finals = self.worth.finals(&paid, &layers, |layer| {
+                            if layer.takers.len() == 2 {
+                                shares.to_vec()
+                            } else {
+                                vec![1.0]
+                            }
+                        });
+                        self.worth.of(&finals)
+                    };
+                    Leaf::Duel {
+                        first,
+                        second,
+                        outcomes: [
+                            outcome([1.0, 0.0])?,
+                            outcome([0.5, 0.5])?,
+                            outcome([0.0, 1.0])?,
+                        ],
+                    }
+                } else {
+                    Leaf::Ranked {
+                        layers,
+                        contenders,
+                        seen: RwLock::new(HashMap::new()),
+                    }
+                }
+            }
+        }))
     }
 
     /// Runs jobs, some of them on other threads if the subtree is large
@@ -673,8 +800,8 @@ impl<'a> Model<'a> {
         false
     }
 
-    /// Returns the counterfactual value of every class of every seat in
-    /// the hand at the end of a line, seat by seat in rising order, and
+    /// Returns the counterfactual value of every class of every seat with
+    /// a value at the end of a line, seat by seat in rising order, and
     /// where the values of a flop come from.
     fn leaf(
         &self,
@@ -685,39 +812,147 @@ impl<'a> Model<'a> {
         let alive = &self.alive[node];
         let mut values = vec![0.0; alive.len() * CLASSES];
         let mut kind = None;
-        if let Leaf::Pots { layers, flop: true } = leaf {
-            values = self.flop(node, layers, path, &mut kind)?;
-        }
-        for (&seat, slot) in alive.iter().zip(values.chunks_mut(CLASSES)) {
-            let Some(reach) = path.reach[seat] else {
-                continue;
-            };
-            match leaf {
-                Leaf::Fold { gain } => {
-                    let bins = reach.bins(&self.sample.classes[seat]);
-                    for (value, bin) in slot.iter_mut().zip(bins) {
-                        *value = gain * bin;
+        let bins =
+            |seat: usize| path.reach[seat].map(|reach| reach.bins(&self.sample.classes[seat]));
+        let slots = alive.iter().zip(values.chunks_mut(CLASSES));
+        match leaf {
+            Leaf::Fold { values: won } => {
+                for ((&seat, slot), won) in slots.zip(won) {
+                    for (value, bin) in slot.iter_mut().zip(bins(seat).iter().flatten()) {
+                        *value = won * bin;
                     }
                 }
-                Leaf::Pots { flop: true, .. } => {
-                    let bins = reach.bins(&self.sample.classes[seat]);
-                    for (value, bin) in slot.iter_mut().zip(bins) {
-                        *value *= bin;
+            }
+            Leaf::Pots { layers, flop: true } => {
+                let reached: Vec<Option<Vec<f64>>> = alive.iter().map(|&seat| bins(seat)).collect();
+                let worth = self.flop(node, layers, path, &reached, &mut kind)?;
+                for ((_, slot), (worth, bins)) in slots.zip(worth.chunks(CLASSES).zip(&reached)) {
+                    for ((value, worth), bin) in
+                        slot.iter_mut().zip(worth).zip(bins.iter().flatten())
+                    {
+                        *value = worth * bin;
                     }
                 }
-                Leaf::Pots { layers, .. } => self.showdown(node, layers, seat, reach, slot),
+            }
+            Leaf::Pots { layers, .. } => {
+                for (&seat, slot) in slots {
+                    if let Some(reach) = path.reach[seat] {
+                        self.showdown(node, layers, seat, reach, slot);
+                    }
+                }
+            }
+            Leaf::Duel {
+                first,
+                second,
+                outcomes,
+            } => {
+                for (&seat, slot) in slots {
+                    if let Some(reach) = path.reach[seat] {
+                        self.duel([*first, *second], outcomes, seat, reach, slot);
+                    }
+                }
+            }
+            Leaf::Ranked {
+                layers,
+                contenders,
+                seen,
+            } => {
+                for (&seat, slot) in slots {
+                    if let Some(reach) = path.reach[seat] {
+                        self.ranked(node, (layers, contenders, seen), seat, reach, slot)?;
+                    }
+                }
             }
         }
         Ok((values, kind))
     }
 
-    /// Returns what a flop is worth for every class of every seat in the
-    /// hand, in chips won or lost, seat by seat in rising order.
+    /// Adds up what a showdown of two seats in a tournament is worth for
+    /// every class of a seat, over the deals of its reach. The seat may be
+    /// one of the two or a seat that folded.
+    fn duel(
+        &self,
+        pair: [usize; 2],
+        outcomes: &[Vec<f64>; 3],
+        seat: usize,
+        reach: &Reach,
+        slot: &mut [f64],
+    ) {
+        let classes = &self.sample.classes;
+        let [win, tie, lose] = [outcomes[0][seat], outcomes[1][seat], outcomes[2][seat]];
+        for (&deal, &weight) in reach.deals.iter().zip(&reach.weights) {
+            let deal = deal as usize;
+            let hands =
+                usize::from(classes[pair[0]][deal]) * CLASSES + usize::from(classes[pair[1]][deal]);
+            // How often the first seat wins and how often the two tie.
+            let tied = self.tie[hands];
+            let won = self.equity[hands] - tied / 2.0;
+            let value = won * win + tied * tie + (1.0 - won - tied) * lose;
+            slot[usize::from(classes[seat][deal])] += weight * value;
+        }
+    }
+
+    /// Adds up what a showdown of three or more seats in a tournament is
+    /// worth for every class of a seat, over the deals of its reach. The
+    /// board of a deal decides, and every order of the hands is valued
+    /// once.
+    fn ranked(
+        &self,
+        node: usize,
+        (layers, contenders, seen): (&[Layer], &[usize], &Seen),
+        seat: usize,
+        reach: &Reach,
+        slot: &mut [f64],
+    ) -> Result<(), PreflopError> {
+        let ranks = &self.sample.ranks;
+        let seats = self.tree.config().players();
+        for (&deal, &weight) in reach.deals.iter().zip(&reach.weights) {
+            let deal = deal as usize;
+            let order = contenders.iter().fold(0, |order, &taker| {
+                order << 4 | u64::from(ranks[taker][deal])
+            });
+            let known = seen
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&order)
+                .map(|values| values[seat]);
+            let value = if let Some(value) = known {
+                value
+            } else {
+                // The best hand among the takers of a layer wins it, in
+                // equal parts if several hands tie.
+                let paid: Vec<f64> = (0..seats).map(|seat| self.paid(node, seat)).collect();
+                let finals = self.worth.finals(&paid, layers, |layer| {
+                    let rank = |taker: &usize| ranks[*taker][deal];
+                    let best = layer.takers.iter().map(rank).min().unwrap_or(0);
+                    let ties = layer.takers.iter().filter(|taker| rank(taker) == best);
+                    let part = 1.0 / f64::from(u8::try_from(ties.count()).unwrap_or(1));
+                    let won = |taker| if rank(taker) == best { part } else { 0.0 };
+                    layer.takers.iter().map(won).collect()
+                });
+                let values = self.worth.of(&finals)?;
+                let value = values[seat];
+                seen.write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(order, values);
+                value
+            };
+            slot[usize::from(self.sample.classes[seat][deal])] += weight * value;
+        }
+        Ok(())
+    }
+
+    /// Returns what a flop is worth for every class of every seat with a
+    /// value, in chips or prize equity won or lost, seat by seat in rising
+    /// order. `reached` holds, for each of these seats, the reach of the
+    /// others by the class of the seat. In a tournament only the classes
+    /// with a reach are valued.
     fn flop(
         &self,
         node: usize,
         layers: &[Layer],
         path: &Path<'_>,
+        reached: &[Option<Vec<f64>>],
         kind: &mut Option<ValueKind>,
     ) -> Result<Vec<f64>, PreflopError> {
         let config = self.tree.config();
@@ -776,6 +1011,38 @@ impl<'a> Model<'a> {
                 for (value, own) in worth[slot * CLASSES..][..CLASSES].iter_mut().zip(own) {
                     *value += own;
                 }
+            }
+        }
+        if self.worth.is_chips() {
+            return Ok(worth);
+        }
+        // A tournament: every seat has a value, so a seat is its own slot.
+        // What a seat in the hand gets from the pot is turned into prize
+        // equity, and the seats that folded get the value of the average
+        // result.
+        let tree_node = &self.tree.nodes()[node];
+        let seats = config.players();
+        let paid: Vec<f64> = (0..seats).map(|seat| self.paid(node, seat)).collect();
+        let takers: Vec<usize> = (0..seats)
+            .filter(|&seat| !tree_node.is_folded(seat))
+            .collect();
+        let gets: Vec<Vec<f64>> = takers
+            .iter()
+            .map(|&seat| {
+                let chips = &worth[seat * CLASSES..(seat + 1) * CLASSES];
+                chips.iter().map(|chips| chips + paid[seat]).collect()
+            })
+            .collect();
+        let ranges: Vec<&[f64]> = takers.iter().map(|&seat| path.ranges[seat]).collect();
+        let wanted = |taker: usize, class: usize| {
+            let bins = reached.get(takers[taker]).and_then(Option::as_ref);
+            bins.is_some_and(|bins| bins[class] > 0.0)
+        };
+        let (values, mean) = self.worth.flop(&paid, &takers, &gets, &ranges, wanted)?;
+        for (seat, slot) in worth.chunks_mut(CLASSES).enumerate() {
+            match takers.iter().position(|&taker| taker == seat) {
+                Some(taker) => slot.copy_from_slice(&values[taker]),
+                None => slot.fill(mean[seat]),
             }
         }
         Ok(worth)
@@ -911,7 +1178,10 @@ impl<'a> Model<'a> {
             .zip(probabilities)
             .map(|(reach, probability)| reach * probability)
             .collect();
-        below(&Model::child(path, seat, folds, &scaled, &range))
+        // A fold settles what the seat wins or loses, unless the stacks
+        // are valued as prize equity.
+        let settled = folds && self.worth.is_chips();
+        below(&Model::child(path, seat, settled, &scaled, &range))
     }
 
     /// Returns the part of the values of a child that belongs to each seat
@@ -1275,13 +1545,15 @@ impl<'a> Model<'a> {
     fn label(&self, node: usize, path: &Path<'_>) -> Result<ValueKind, PreflopError> {
         let mut kind = None;
         if let Some(Leaf::Pots { layers, .. }) = &self.leaves[node] {
-            self.flop(node, layers, path, &mut kind)?;
+            let nobody = vec![None; self.alive[node].len()];
+            self.flop(node, layers, path, &nobody, &mut kind)?;
         }
         Ok(kind.unwrap_or(ValueKind::Model))
     }
 
     fn solve(&self, options: &MultiwayOptions) -> Result<MultiwaySolution, PreflopError> {
-        let target = options.target * f64::from(self.tree.config().big_blind());
+        let big_blind = f64::from(self.tree.config().big_blind());
+        let target = options.target * self.worth.unit(big_blind);
         let mut tables: Vec<Table> = self
             .tree
             .nodes()
@@ -1324,6 +1596,7 @@ impl<'a> Model<'a> {
                     iterations: iteration,
                     converged,
                     leaves: evaluation.leaves,
+                    prize_equity: !self.worth.is_chips(),
                 });
             }
         }
@@ -1367,6 +1640,10 @@ mod tests {
     use super::*;
     use crate::{PreflopConfig, SolveOptions, solve_heads_up};
 
+    fn chips(tree: &PreflopTree) -> Worth {
+        Worth::new(tree.config().stacks(), &StackValue::Chips).unwrap()
+    }
+
     /// Every pair of hand classes of two seats, with its exact probability.
     fn every_pair() -> Sample {
         let classes = HandClass::all();
@@ -1391,7 +1668,7 @@ mod tests {
 
     /// On the full list of pairs of two seats, the evaluation of a strategy
     /// is that of the heads-up solver, which works on the table of class
-    /// pairs.
+    /// pairs. This holds for chips and for a tournament.
     #[test]
     fn two_seats_on_every_pair_match_the_heads_up_solver() {
         let tables = [
@@ -1404,10 +1681,23 @@ mod tests {
                 .with_ante(10)
                 .unwrap(),
         ];
-        for (config, edge) in tables.iter().zip([0.0, 0.1]) {
+        let tournament = StackValue::Icm {
+            other_stacks: vec![1_500.0, 4_000.0],
+            payouts: vec![50.0, 30.0, 20.0],
+        };
+        let cases = [
+            (&tables[0], 0.0, StackValue::Chips),
+            (&tables[1], 0.1, StackValue::Chips),
+            (&tables[1], 0.1, tournament.clone()),
+            (&tables[0], 0.0, tournament),
+        ];
+        for (config, edge, stack_value) in cases {
             let tree = PreflopTree::build(config).unwrap();
             let values = EquityModel::new().with_position_edge(edge).unwrap();
-            let options = SolveOptions::new().with_target(0.0).with_max_iterations(15);
+            let options = SolveOptions::new()
+                .with_target(0.0)
+                .with_max_iterations(15)
+                .with_stack_value(stack_value.clone());
             let reference = solve_heads_up(&tree, &values, &options).unwrap();
             let strategies: Vec<Vec<f64>> = (0..tree.len())
                 .map(|node| {
@@ -1417,7 +1707,8 @@ mod tests {
                 })
                 .collect();
 
-            let model = Model::new(&tree, &values, every_pair(), 1);
+            let worth = Worth::new(config.stacks(), &stack_value).unwrap();
+            let model = Model::new(&tree, &values, every_pair(), 1, worth).unwrap();
             let evaluation = model.evaluate(&strategies).unwrap();
             for seat in 0..2 {
                 let value = evaluation.values[seat];
@@ -1445,7 +1736,7 @@ mod tests {
     fn two_seats_on_every_pair_are_solved_to_the_target() {
         let tree = PreflopTree::build(&PreflopConfig::new(2, 10_000, 50, 100).unwrap()).unwrap();
         let values = EquityModel::new();
-        let model = Model::new(&tree, &values, every_pair(), 1);
+        let model = Model::new(&tree, &values, every_pair(), 1, chips(&tree)).unwrap();
         let options = MultiwayOptions::new()
             .with_target(0.001)
             .with_max_iterations(1_000);
@@ -1465,7 +1756,7 @@ mod tests {
     fn the_second_strategy_follows_the_regrets_of_the_first() {
         let tree = PreflopTree::build(&PreflopConfig::new(2, 4_000, 50, 100).unwrap()).unwrap();
         let values = EquityModel::new();
-        let model = Model::new(&tree, &values, every_pair(), 1);
+        let model = Model::new(&tree, &values, every_pair(), 1, chips(&tree)).unwrap();
         let one = MultiwayOptions::new()
             .with_target(0.0)
             .with_max_iterations(1);

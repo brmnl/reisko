@@ -18,6 +18,7 @@ path = "src/main.rs"
 clap = { workspace = true }
 reisko-cards = { workspace = true }
 reisko-cfr = { workspace = true }
+reisko-job = { workspace = true }
 reisko-postflop = { workspace = true }
 reisko-pushfold = { workspace = true }
 reisko-ranges = { workspace = true }

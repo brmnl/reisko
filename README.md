@@ -22,13 +22,17 @@ Crates so far:
   job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
+- `reisko-job`: the description of a library job: one situation with its
+  ranges, pot, stack, rake and betting tree, and the flops it is solved on.
+  The manifest of a pack holds its job.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9
   players, with blinds, antes, a straddle and raise sizes per seat, a
   solver for two players on the 169 hand classes that reports its
   exploitability, and a solver for up to nine players on a seeded sample of
-  deals that reports what each seat could gain by deviating.
+  deals that reports what each seat could gain by deviating. Both value
+  stacks as chips or as prize equity in a tournament.
 - `reisko-pushfold`: push/fold solvers for heads-up and for 3 to 9 players
   with chip or ICM values, ICM prize equity (Malmuth-Harville) for 2 to 9
   players, and the exact preflop all-in equity between the 169 hand classes.

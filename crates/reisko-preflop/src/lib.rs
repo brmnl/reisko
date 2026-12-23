@@ -12,6 +12,9 @@
 //! [`solve_multiway`] solves a tree of up to nine players on a seeded
 //! sample of deals and reports what each seat could gain by deviating.
 //!
+//! Both solvers value the final stacks as chips or, for a tournament, as
+//! prize equity under the Independent Chip Model.
+//!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same configuration always gives the same tree.
 //!
@@ -40,6 +43,7 @@ mod config;
 mod heads_up;
 mod multiway;
 mod pots;
+mod prize;
 mod tree;
 
 pub use config::{PreflopConfig, PreflopError, RaiseSizes};
