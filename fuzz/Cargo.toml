@@ -12,10 +12,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 reisko-ranges = { path = "../crates/reisko-ranges" }
+reisko-store = { path = "../crates/reisko-store", features = ["write"] }
 
 [[bin]]
 name = "range_notation"
 path = "fuzz_targets/range_notation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pack_parse"
+path = "fuzz_targets/pack_parse.rs"
 test = false
 doc = false
 bench = false
