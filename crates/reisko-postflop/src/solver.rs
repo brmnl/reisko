@@ -547,10 +547,82 @@ impl Solver {
         let NodeKind::Decision { actions, .. } = tree_node.kind() else {
             return None;
         };
-        let Located {
-            contexts,
-            renamings,
-        } = self.locate(tree_node.street(), dealt)?;
+        let located = self.locate(tree_node.street(), dealt)?;
+        let solved = self.values_from(node, children, &located, player, false)?;
+        Some(NodeValues {
+            player,
+            actions: actions.clone(),
+            hands: self.subgame.hands[player.index()].len(),
+            values: self.renamed(player, &located.renamings, &solved),
+        })
+    }
+
+    /// Returns the value of every hand of a player at a node on a given
+    /// board.
+    ///
+    /// The value of a hand is the expected result in chips of the player
+    /// who holds the hand at the node, when both players follow the average
+    /// strategy from there on. The node can be any node of the tree, and the
+    /// player either of the two. The expectation and the special cases are
+    /// those of [`Solver::action_values_at`].
+    ///
+    /// These are the values that a later re-solve of the subgame below the
+    /// node needs: what each hand of a player can expect there under the
+    /// stored solution.
+    ///
+    /// `dealt` is as in [`Solver::strategy_at`]. Returns `None` if there is
+    /// no node with this identifier, if the number of cards does not fit the
+    /// street of the node, or if a card is on the board already.
+    #[must_use]
+    pub fn hand_values_at(
+        &self,
+        node: NodeId,
+        dealt: &[Card],
+        player: Position,
+    ) -> Option<Vec<f64>> {
+        let tree_node = self.subgame.tree().node(node)?;
+        let located = self.locate(tree_node.street(), dealt)?;
+        let solved = self.values_from(node, &[node], &located, player, false)?;
+        Some(self.renamed(player, &located.renamings, &solved))
+    }
+
+    /// Returns the best response value of every hand of a player at a node
+    /// on a given board.
+    ///
+    /// It is the value of [`Solver::hand_values_at`] with one difference:
+    /// from the node on, the player follows a best response against the
+    /// other player's average strategy instead of the average strategy. A
+    /// best response value is never below the value of the hand.
+    ///
+    /// `dealt` is as in [`Solver::strategy_at`]. Returns `None` in the same
+    /// cases as [`Solver::hand_values_at`].
+    #[must_use]
+    pub fn best_response_hand_values_at(
+        &self,
+        node: NodeId,
+        dealt: &[Card],
+        player: Position,
+    ) -> Option<Vec<f64>> {
+        let tree_node = self.subgame.tree().node(node)?;
+        let located = self.locate(tree_node.street(), dealt)?;
+        let solved = self.values_from(node, &[node], &located, player, true)?;
+        Some(self.renamed(player, &located.renamings, &solved))
+    }
+
+    /// Returns the value of every hand of a player from each of the given
+    /// nodes on, target by target, for the hands as they were solved. The
+    /// targets are `node` itself or its children, and the other player
+    /// comes to them as to `node`. With `best_response` the player follows
+    /// a best response from the target on.
+    fn values_from(
+        &self,
+        node: NodeId,
+        targets: &[NodeId],
+        located: &Located,
+        player: Position,
+        best_response: bool,
+    ) -> Option<Vec<f64>> {
+        let contexts = &located.contexts;
         let context = contexts.last().copied()?;
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
@@ -590,10 +662,15 @@ impl Solver {
         let store = self.store_of(context)?;
         let removal = Removal::new(other, &reach);
         let board = self.subgame.contexts[context].dealt;
-        let mut solved = Vec::with_capacity(children.len() * own.len());
-        for &child in children {
-            let below = plan.walk(store, branches, (child, context), player, &reach);
-            for (hand, value) in below.average.iter().enumerate() {
+        let mut solved = Vec::with_capacity(targets.len() * own.len());
+        for &target in targets {
+            let below = plan.walk(store, branches, (target, context), player, &reach);
+            let below = if best_response {
+                below.best
+            } else {
+                below.average
+            };
+            for (hand, value) in below.iter().enumerate() {
                 let weight = removal.compatible(own, hand, &reach);
                 let held = own.masks[hand] & board == 0;
                 solved.push(if held && weight > 0.0 {
@@ -603,12 +680,7 @@ impl Solver {
                 });
             }
         }
-        Some(NodeValues {
-            player,
-            actions: actions.clone(),
-            hands: own.len(),
-            values: self.renamed(player, &renamings, &solved),
-        })
+        Some(solved)
     }
 
     /// Returns the store that holds the values of a board.
