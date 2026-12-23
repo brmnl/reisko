@@ -17,8 +17,11 @@ all-features = true
 # The seeded generator of the choices.
 rand = { workspace = true }
 reisko-cards = { workspace = true }
+reisko-preflop = { workspace = true }
+reisko-ranges = { workspace = true }
 reisko-study = { workspace = true }
 reisko-tree = { workspace = true }
+reisko-values = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

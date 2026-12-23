@@ -1,3 +1,4 @@
+use reisko_preflop::PreflopAction;
 use reisko_study::{Group, HandCategory};
 use reisko_tree::Action;
 
@@ -152,37 +153,57 @@ impl Profile {
         category: &HandCategory,
     ) -> Vec<f64> {
         let made = category.group() == Group::Made;
-        let mut adjusted: Vec<f64> = actions
-            .iter()
-            .zip(reference)
-            .map(|(action, frequency)| {
-                let factor = match action {
-                    Action::Fold => self.fold,
-                    Action::Check | Action::Call => 1.0,
-                    Action::Bet(_) | Action::Raise(_) | Action::AllIn(_) => {
-                        self.aggression * if made { 1.0 } else { self.bluff }
-                    }
-                };
-                frequency * factor
-            })
-            .collect();
-        // Factors of one leave the reference as it is, to the last bit.
-        let unchanged = adjusted
-            .iter()
-            .zip(reference)
-            .all(|(adjusted, stored)| adjusted.to_bits() == stored.to_bits());
-        if unchanged {
-            return reference.to_vec();
-        }
-        let total: f64 = adjusted.iter().sum();
-        if total > 0.0 && total.is_finite() {
-            for frequency in &mut adjusted {
-                *frequency /= total;
+        let factors = actions.iter().map(|action| match action {
+            Action::Fold => self.fold,
+            Action::Check | Action::Call => 1.0,
+            Action::Bet(_) | Action::Raise(_) | Action::AllIn(_) => {
+                self.aggression * if made { 1.0 } else { self.bluff }
             }
-            adjusted
-        } else {
-            reference.to_vec()
+        });
+        scaled(reference, factors)
+    }
+
+    /// Returns the frequencies of a hand class before the flop after the
+    /// profile, from the frequencies of the reference for the actions of a
+    /// decision. The factor for folds applies to folds and the factor for
+    /// aggression to raises and all-ins. Before the flop no hand has made
+    /// anything, so the factor for bluffs is not used.
+    #[must_use]
+    pub fn apply_preflop(&self, actions: &[PreflopAction], reference: &[f64]) -> Vec<f64> {
+        let factors = actions.iter().map(|action| match action {
+            PreflopAction::Fold => self.fold,
+            PreflopAction::Check | PreflopAction::Call => 1.0,
+            PreflopAction::Raise(_) | PreflopAction::AllIn(_) => self.aggression,
+        });
+        scaled(reference, factors)
+    }
+}
+
+/// Returns frequencies times their factors, scaled to sum to one. If no
+/// factor changes a frequency, or the factors leave no action, the
+/// frequencies are returned as they are.
+fn scaled(reference: &[f64], factors: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut adjusted: Vec<f64> = reference
+        .iter()
+        .zip(factors)
+        .map(|(frequency, factor)| frequency * factor)
+        .collect();
+    // Factors of one leave the reference as it is, to the last bit.
+    let unchanged = adjusted
+        .iter()
+        .zip(reference)
+        .all(|(adjusted, stored)| adjusted.to_bits() == stored.to_bits());
+    if unchanged {
+        return reference.to_vec();
+    }
+    let total: f64 = adjusted.iter().sum();
+    if total > 0.0 && total.is_finite() {
+        for frequency in &mut adjusted {
+            *frequency /= total;
         }
+        adjusted
+    } else {
+        reference.to_vec()
     }
 }
 
@@ -296,5 +317,36 @@ mod tests {
         assert!(Profile::tight().fold() > 1.0 && Profile::loose().fold() < 1.0);
         assert!(Profile::aggressive().aggression() > 1.0 && Profile::passive().aggression() < 1.0);
         assert!(Profile::honest().bluff() < 1.0);
+    }
+
+    #[test]
+    fn before_the_flop_folds_and_raises_are_scaled() {
+        let actions = [
+            PreflopAction::Fold,
+            PreflopAction::Call,
+            PreflopAction::Raise(750),
+        ];
+        let reference = [0.5, 0.3, 0.2];
+        close(
+            &Profile::reference().apply_preflop(&actions, &reference),
+            &reference,
+        );
+        let tight = Profile::new(2.0, 1.0, 1.0).unwrap();
+        close(
+            &tight.apply_preflop(&actions, &reference),
+            &[1.0 / 1.5, 0.3 / 1.5, 0.2 / 1.5],
+        );
+        let passive = Profile::new(1.0, 0.5, 0.0).unwrap();
+        // The factor for bluffs is not used before the flop.
+        close(
+            &passive.apply_preflop(&actions, &reference),
+            &[0.5 / 0.9, 0.3 / 0.9, 0.1 / 0.9],
+        );
+        let all_in = [PreflopAction::Check, PreflopAction::AllIn(2_000)];
+        let aggressive = Profile::new(1.0, 3.0, 1.0).unwrap();
+        close(
+            &aggressive.apply_preflop(&all_in, &[0.5, 0.5]),
+            &[0.25, 0.75],
+        );
     }
 }
