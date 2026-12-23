@@ -399,7 +399,7 @@ fn a_pack_without_a_job_is_refused() -> TestResult {
         .with_license("CC-BY-4.0")
         .with_origin("Example Lab", "none.json");
     let path = common::path("no-job");
-    std::fs::write(&path, PackWriter::new().finish(&info)?)?;
+    common::write(&path, &PackWriter::new().finish(&info)?)?;
     let error = Library::new(PackReader::open(&path)?);
     let Err(StudyError::Settings(message)) = error else {
         return Err("the settings are refused".into());
@@ -410,6 +410,5 @@ fn a_pack_without_a_job_is_refused() -> TestResult {
         text.starts_with("the settings of the manifest are not a job: "),
         "{text}"
     );
-    std::fs::remove_file(&path)?;
     Ok(())
 }
