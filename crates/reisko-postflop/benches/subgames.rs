@@ -1,4 +1,4 @@
-//! Benchmarks for river subgames.
+//! Benchmarks for river and turn subgames.
 //!
 //! Run with `cargo bench -p reisko-postflop`.
 
@@ -13,7 +13,7 @@ use reisko_cfr::Discount;
 use reisko_eval::WeightedHand;
 use reisko_postflop::{Solver, Subgame};
 use reisko_ranges::HandRange;
-use reisko_tree::{BetTree, Street, TreeConfig};
+use reisko_tree::{BetSizes, BetTree, Street, TreeConfig};
 
 fn range(notation: &str) -> Vec<WeightedHand> {
     notation
@@ -53,5 +53,46 @@ fn bench_river(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_river);
+/// A turn subgame with a strong range against a medium range, a pot of
+/// 1,000 chips, 2,000 chips behind, one bet size and one raise.
+fn turn_ranges() -> Option<Subgame> {
+    let board = Card::parse_list("Ks 7d 4c 3h").ok()?;
+    let config = TreeConfig::new(Street::Turn, 1_000, 2_000)
+        .with_sizes(&BetSizes::new(&[0.75], &[1.0]))
+        .with_max_raises(1);
+    let tree = BetTree::build(&config).ok()?;
+    Subgame::new(
+        &board,
+        &range("TT+, AQs+, AKo, KQs, 76s"),
+        &range("JJ-66, AJs+, KQ, QJs, JTs, 65s"),
+        tree,
+    )
+    .ok()
+}
+
+fn bench_turn(c: &mut Criterion) {
+    let Some(subgame) = turn_ranges() else {
+        return;
+    };
+    let mut group = c.benchmark_group("turn/narrow_ranges");
+    group.sample_size(10);
+
+    group.bench_function("5_iterations", |b| {
+        b.iter(|| {
+            let mut solver = Solver::new(subgame.clone(), Discount::dcfr());
+            solver.run(5);
+            black_box(solver.iterations())
+        });
+    });
+
+    let mut solver = Solver::new(subgame, Discount::dcfr());
+    solver.run(5);
+    group.bench_function("exploitability", |b| {
+        b.iter(|| black_box(solver.exploitability()));
+    });
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_river, bench_turn);
 criterion_main!(benches);

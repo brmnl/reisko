@@ -1,8 +1,9 @@
+use reisko_cards::Card;
 use reisko_cfr::Discount;
 use reisko_tree::{Action, NodeId, NodeKind, Position};
 
-use crate::Subgame;
-use crate::hands::{Removal, fold_values, showdown_values};
+use crate::hands::{Hands, Removal, fold_values, showdown_values};
+use crate::{PostflopError, Subgame};
 
 /// A node of the betting tree in the form the solver walks.
 #[derive(Debug, Clone)]
@@ -17,8 +18,8 @@ enum Step {
     Fold([f64; 2]),
     /// A showdown with each player's payoffs for a win, a tie and a loss.
     Showdown([[f64; 3]; 2]),
-    /// A chance node. River subgames have none.
-    Chance,
+    /// The next board card is dealt.
+    Chance { child: NodeId },
 }
 
 /// The strategy of one decision node: a probability for every action and
@@ -147,7 +148,9 @@ impl Solver {
                     player, children, ..
                 } => {
                     let offset = total;
-                    total += children.len() * subgame.hands[player.index()].len();
+                    total += children.len()
+                        * subgame.hands[player.index()].len()
+                        * subgame.slots_of(node.street());
                     Step::Decision {
                         player: *player,
                         children: children.clone(),
@@ -165,7 +168,7 @@ impl Solver {
                         [second[1], split[1], first[1]],
                     ])
                 }
-                NodeKind::Chance { .. } => Step::Chance,
+                NodeKind::Chance { child } => Step::Chance { child: *child },
             });
         }
         Solver {
@@ -177,6 +180,27 @@ impl Solver {
             iterations: 0,
             time: 0.0,
         }
+    }
+
+    /// Creates a solver if its memory stays within a limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PostflopError::MemoryLimit`] if [`Subgame::memory_bytes`] is
+    /// above `max_bytes`. Nothing is allocated in that case.
+    pub fn with_memory_limit(
+        subgame: Subgame,
+        discount: Discount,
+        max_bytes: u64,
+    ) -> Result<Solver, PostflopError> {
+        let needed = subgame.memory_bytes();
+        if needed > max_bytes {
+            return Err(PostflopError::MemoryLimit {
+                needed,
+                limit: max_bytes,
+            });
+        }
+        Ok(Solver::new(subgame, discount))
     }
 
     /// Returns the subgame the solver works on.
@@ -201,7 +225,7 @@ impl Solver {
                 let other = self.subgame.hands[player.opponent().index()]
                     .weights
                     .clone();
-                self.update(0, player, &own, &other);
+                self.update(0, 0, player, &own, &other);
             }
             let factors = self.discount.factors(self.time);
             for regret in &mut self.regrets {
@@ -218,13 +242,29 @@ impl Solver {
         }
     }
 
-    /// Returns the average strategy of a decision node, or `None` if the node
-    /// is not a decision.
+    /// Returns the average strategy of a decision node on the starting
+    /// street, or `None` if the node is not such a decision.
     ///
     /// A hand that never reached the node plays every action with equal
     /// probability.
     #[must_use]
     pub fn strategy(&self, node: NodeId) -> Option<NodeStrategy> {
+        self.strategy_at(node, &[])
+    }
+
+    /// Returns the average strategy of a decision node on a given board.
+    ///
+    /// `dealt` holds the cards that were dealt after the start of the
+    /// subgame on the way to the node, in order: nothing for a node on the
+    /// starting street, and the river card for a river node of a turn
+    /// subgame.
+    ///
+    /// Returns `None` if the node is not a decision, if the number of cards
+    /// does not fit the street of the node, or if a card is on the board
+    /// already. Hands that contain a dealt card cannot be held on this board.
+    /// Their probabilities carry no meaning.
+    #[must_use]
+    pub fn strategy_at(&self, node: NodeId, dealt: &[Card]) -> Option<NodeStrategy> {
         let Step::Decision {
             player,
             children,
@@ -233,16 +273,29 @@ impl Solver {
         else {
             return None;
         };
-        let NodeKind::Decision { actions, .. } = self.subgame.tree().node(node)?.kind() else {
+        let tree_node = self.subgame.tree().node(node)?;
+        let NodeKind::Decision { actions, .. } = tree_node.kind() else {
             return None;
         };
+        let start = self.subgame.tree().config().start_street();
+        if tree_node.street().index() - start.index() != dealt.len() {
+            return None;
+        }
+        let mut context = 0;
+        for card in dealt {
+            let wanted = self.subgame.contexts[context].dealt | card.mask();
+            context = *self.subgame.contexts[context]
+                .children
+                .iter()
+                .find(|&&child| self.subgame.contexts[child].dealt == wanted)?;
+        }
         let hands = self.subgame.hands[player.index()].len();
-        let sums = &self.strategy_sums[*offset..*offset + children.len() * hands];
+        let range = self.range(*offset, context, children.len(), hands);
         Some(NodeStrategy {
             player: *player,
             actions: actions.clone(),
             hands,
-            probabilities: normalized(sums, children.len(), hands),
+            probabilities: normalized(&self.strategy_sums[range], children.len(), hands),
         })
     }
 
@@ -293,7 +346,7 @@ impl Solver {
     pub fn hand_values(&self, player: Position) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        let values = self.walk(0, player, &other.weights, false);
+        let values = self.walk(0, 0, player, &other.weights, false);
         let removal = Removal::new(other, &other.weights);
         values
             .iter()
@@ -309,7 +362,7 @@ impl Solver {
     fn evaluate(&self, player: Position, best_response: bool) -> f64 {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
-        let values = self.walk(0, player, &other.weights, best_response);
+        let values = self.walk(0, 0, player, &other.weights, best_response);
         let total: f64 = values
             .iter()
             .zip(&own.weights)
@@ -318,13 +371,80 @@ impl Solver {
         total / self.subgame.normalizer
     }
 
-    /// Returns the value of a terminal node for every hand of a player.
-    fn terminal(&self, node: NodeId, player: Position, reach_other: &[f64]) -> Option<Vec<f64>> {
+    /// Returns where the values of a decision node on a board are stored.
+    fn range(
+        &self,
+        offset: usize,
+        context: usize,
+        actions: usize,
+        hands: usize,
+    ) -> std::ops::Range<usize> {
+        let start = offset + self.subgame.contexts[context].slot * actions * hands;
+        start..start + actions * hands
+    }
+
+    /// Returns the bit of the card that leads from a board to a next board.
+    fn dealt_card(&self, context: usize, next: usize) -> u64 {
+        self.subgame.contexts[next].dealt & !self.subgame.contexts[context].dealt
+    }
+
+    /// Returns the probability of each next card of a board. Both players
+    /// hold two cards, so the card comes from the deck without the board and
+    /// four more cards.
+    fn deal_probability(&self, context: usize) -> f64 {
+        let cards = 48_u32
+            .saturating_sub(u32::try_from(self.subgame.contexts[context].board_len).unwrap_or(48));
+        1.0 / f64::from(cards.max(1))
+    }
+
+    /// Returns the value of a showdown for every hand of a player. Before
+    /// the river the remaining cards are dealt first.
+    fn showdown(
+        &self,
+        context: usize,
+        player: Position,
+        payoffs: [f64; 3],
+        reach_other: &[f64],
+    ) -> Vec<f64> {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
         let mut values = vec![0.0; own.len()];
+        if let Some(rankings) = &self.subgame.contexts[context].rankings {
+            showdown_values(
+                payoffs,
+                (own, &rankings[player.index()]),
+                (other, &rankings[player.opponent().index()]),
+                reach_other,
+                &mut values,
+            );
+            return values;
+        }
+        for &next in &self.subgame.contexts[context].children {
+            let card = self.dealt_card(context, next);
+            let below = self.showdown(next, player, payoffs, &without(reach_other, other, card));
+            add_alive(&mut values, &below, own, card);
+        }
+        let probability = self.deal_probability(context);
+        for value in &mut values {
+            *value *= probability;
+        }
+        values
+    }
+
+    /// Returns the value of a terminal node for every hand of a player, or
+    /// `None` if the node is not terminal.
+    fn terminal(
+        &self,
+        node: NodeId,
+        context: usize,
+        player: Position,
+        reach_other: &[f64],
+    ) -> Option<Vec<f64>> {
         match &self.steps[node] {
             Step::Fold(payoffs) => {
+                let own = &self.subgame.hands[player.index()];
+                let other = &self.subgame.hands[player.opponent().index()];
+                let mut values = vec![0.0; own.len()];
                 fold_values(
                     payoffs[player.index()],
                     own,
@@ -332,52 +452,69 @@ impl Solver {
                     reach_other,
                     &mut values,
                 );
+                Some(values)
             }
             Step::Showdown(payoffs) => {
-                showdown_values(
-                    payoffs[player.index()],
-                    own,
-                    other,
-                    reach_other,
-                    &mut values,
-                );
+                Some(self.showdown(context, player, payoffs[player.index()], reach_other))
             }
-            Step::Chance => {}
-            Step::Decision { .. } => return None,
+            Step::Decision { .. } | Step::Chance { .. } => None,
         }
-        Some(values)
     }
 
-    /// One CFR update of a player below a node.
+    /// One CFR update of a player below a node on a board.
     ///
     /// `reach_own` and `reach_other` hold, per hand, the range weight times
-    /// the probability that the player's own actions lead to the node.
-    /// Returns the counterfactual value of every hand of the player.
+    /// the probability that the player's own actions lead to the node. Hands
+    /// that contain a dealt card have a reach of 0. Returns the
+    /// counterfactual value of every hand of the player.
     fn update(
         &mut self,
         node: NodeId,
+        context: usize,
         player: Position,
         reach_own: &[f64],
         reach_other: &[f64],
     ) -> Vec<f64> {
-        if let Some(values) = self.terminal(node, player, reach_other) {
+        if let Some(values) = self.terminal(node, context, player, reach_other) {
             return values;
         }
-        let Step::Decision {
-            player: acting,
-            children,
-            offset,
-        } = self.steps[node].clone()
-        else {
-            return Vec::new();
+        let (acting, children, offset) = match self.steps[node].clone() {
+            Step::Decision {
+                player,
+                children,
+                offset,
+            } => (player, children, offset),
+            Step::Chance { child } => {
+                let next_contexts = self.subgame.contexts[context].children.clone();
+                let mut values = vec![0.0; reach_own.len()];
+                for next in next_contexts {
+                    let card = self.dealt_card(context, next);
+                    let own = without(reach_own, &self.subgame.hands[player.index()], card);
+                    let other = without(
+                        reach_other,
+                        &self.subgame.hands[player.opponent().index()],
+                        card,
+                    );
+                    let below = self.update(child, next, player, &own, &other);
+                    add_alive(
+                        &mut values,
+                        &below,
+                        &self.subgame.hands[player.index()],
+                        card,
+                    );
+                }
+                let probability = self.deal_probability(context);
+                for value in &mut values {
+                    *value *= probability;
+                }
+                return values;
+            }
+            Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
         };
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
-        let strategy = matched(
-            &self.regrets[offset..offset + actions * hands],
-            actions,
-            hands,
-        );
+        let range = self.range(offset, context, actions, hands);
+        let strategy = matched(&self.regrets[range.clone()], actions, hands);
 
         if acting != player {
             // The other player acts: their strategy scales their reach.
@@ -389,7 +526,7 @@ impl Solver {
                     .zip(probabilities)
                     .map(|(reach, probability)| reach * probability)
                     .collect();
-                let below = self.update(child, player, reach_own, &reach);
+                let below = self.update(child, context, player, reach_own, &reach);
                 for (value, below) in values.iter_mut().zip(below) {
                     *value += below;
                 }
@@ -406,14 +543,14 @@ impl Solver {
                 .zip(probabilities)
                 .map(|(reach, probability)| reach * probability)
                 .collect();
-            let below = self.update(child, player, &reach, reach_other);
+            let below = self.update(child, context, player, &reach, reach_other);
             for ((value, below), probability) in values.iter_mut().zip(&below).zip(probabilities) {
                 *value += below * probability;
             }
             action_values.push(below);
         }
         for (action, below) in action_values.iter().enumerate() {
-            let start = offset + action * hands;
+            let start = range.start + action * hands;
             let probabilities = &strategy[action * hands..(action + 1) * hands];
             for hand in 0..hands {
                 let regret = &mut self.regrets[start + hand];
@@ -426,37 +563,53 @@ impl Solver {
     }
 
     /// Returns the counterfactual value of every hand of a player below a
-    /// node when the other player follows the average strategy. The player
-    /// follows the average strategy too, or a best response.
+    /// node on a board when the other player follows the average strategy.
+    /// The player follows the average strategy too, or a best response.
     fn walk(
         &self,
         node: NodeId,
+        context: usize,
         player: Position,
         reach_other: &[f64],
         best_response: bool,
     ) -> Vec<f64> {
-        if let Some(values) = self.terminal(node, player, reach_other) {
+        if let Some(values) = self.terminal(node, context, player, reach_other) {
             return values;
         }
-        let Step::Decision {
-            player: acting,
-            children,
-            offset,
-        } = &self.steps[node]
-        else {
-            return Vec::new();
+        let own = &self.subgame.hands[player.index()];
+        let other = &self.subgame.hands[player.opponent().index()];
+        let (acting, children, offset) = match &self.steps[node] {
+            Step::Decision {
+                player,
+                children,
+                offset,
+            } => (*player, children, *offset),
+            Step::Chance { child } => {
+                let mut values = vec![0.0; own.len()];
+                for &next in &self.subgame.contexts[context].children {
+                    let card = self.dealt_card(context, next);
+                    let reach = without(reach_other, other, card);
+                    let below = self.walk(*child, next, player, &reach, best_response);
+                    add_alive(&mut values, &below, own, card);
+                }
+                let probability = self.deal_probability(context);
+                for value in &mut values {
+                    *value *= probability;
+                }
+                return values;
+            }
+            Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
         };
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
         let strategy = normalized(
-            &self.strategy_sums[*offset..*offset + actions * hands],
+            &self.strategy_sums[self.range(offset, context, actions, hands)],
             actions,
             hands,
         );
-        let own_hands = self.subgame.hands[player.index()].len();
 
-        if *acting != player {
-            let mut values = vec![0.0; own_hands];
+        if acting != player {
+            let mut values = vec![0.0; own.len()];
             for (action, &child) in children.iter().enumerate() {
                 let probabilities = &strategy[action * hands..(action + 1) * hands];
                 let reach: Vec<f64> = reach_other
@@ -464,7 +617,7 @@ impl Solver {
                     .zip(probabilities)
                     .map(|(reach, probability)| reach * probability)
                     .collect();
-                let below = self.walk(child, player, &reach, best_response);
+                let below = self.walk(child, context, player, &reach, best_response);
                 for (value, below) in values.iter_mut().zip(below) {
                     *value += below;
                 }
@@ -481,12 +634,12 @@ impl Solver {
             hands
         ];
         for (action, &child) in children.iter().enumerate() {
-            let below = self.walk(child, player, reach_other, best_response);
+            let below = self.walk(child, context, player, reach_other, best_response);
             let probabilities = &strategy[action * hands..(action + 1) * hands];
             for ((value, below), probability) in values.iter_mut().zip(below).zip(probabilities) {
                 if best_response {
-                    // A hand is an information set of its own, so the best
-                    // response picks the best action hand by hand.
+                    // A hand on a board is an information set of its own, so
+                    // the best response picks the best action hand by hand.
                     *value = value.max(below);
                 } else {
                     *value += below * probability;
@@ -494,6 +647,24 @@ impl Solver {
             }
         }
         values
+    }
+}
+
+/// Returns a copy of the reach with 0 for every hand that contains the card.
+fn without(reach: &[f64], hands: &Hands, card: u64) -> Vec<f64> {
+    reach
+        .iter()
+        .zip(&hands.masks)
+        .map(|(&reach, &mask)| if mask & card == 0 { reach } else { 0.0 })
+        .collect()
+}
+
+/// Adds the values below a dealt card for the hands that do not contain it.
+fn add_alive(values: &mut [f64], below: &[f64], hands: &Hands, card: u64) {
+    for ((value, below), &mask) in values.iter_mut().zip(below).zip(&hands.masks) {
+        if mask & card == 0 {
+            *value += below;
+        }
     }
 }
 

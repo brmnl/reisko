@@ -6,37 +6,13 @@
 
 mod common;
 
-use common::{Explicit, range};
+use common::{Explicit, range, transfer};
 use proptest::prelude::*;
 use reisko_cards::Card;
 use reisko_cfr::{Discount, GameTree, Limits};
 use reisko_eval::WeightedHand;
 use reisko_postflop::{Solver, Subgame};
-use reisko_tree::{BetSizes, BetTree, Node, NodeKind, Position, Street, TreeConfig};
-
-/// Loads the average strategy of the vector solver into a strategy of the
-/// generic tree.
-fn transfer(solver: &Solver, tree: &GameTree) -> reisko_cfr::Strategy {
-    let mut strategy = tree.uniform_strategy();
-    let subgame = solver.subgame();
-    for (node, kind) in subgame.tree().nodes().iter().map(Node::kind).enumerate() {
-        let NodeKind::Decision { player, .. } = kind else {
-            continue;
-        };
-        let Some(node_strategy) = solver.strategy(node) else {
-            continue;
-        };
-        for hand in 0..subgame.hands(*player).len() {
-            let Some(probabilities) = node_strategy.hand(hand) else {
-                continue;
-            };
-            // A hand that is blocked by every hand of the other player is
-            // never dealt and has no information set in the generic game.
-            let _ = strategy.set(&Explicit::key(*player, hand, node), &probabilities);
-        }
-    }
-    strategy
-}
+use reisko_tree::{BetSizes, BetTree, Position, Street, TreeConfig};
 
 /// Turns an error of the generic engine into a failed test case.
 fn fail(error: &reisko_cfr::CfrError) -> TestCaseError {

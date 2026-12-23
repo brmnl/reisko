@@ -170,10 +170,19 @@ fn invalid_subgames_are_rejected() {
         error("Ks 7d 4c 3h 3h", &hands, &other, river()),
         PostflopError::DuplicateCard(Card::parse_list("3h").unwrap()[0])
     );
+    // A tree that starts on the turn needs four board cards.
     let turn = BetTree::build(&TreeConfig::new(Street::Turn, 100, 200)).unwrap();
     assert_eq!(
         error("Ks 7d 4c 3h 2s", &hands, &other, turn),
-        PostflopError::UnsupportedStreet(Street::Turn)
+        PostflopError::BoardSize {
+            expected: 4,
+            found: 5
+        }
+    );
+    let flop = BetTree::build(&TreeConfig::new(Street::Flop, 100, 200)).unwrap();
+    assert_eq!(
+        error("Ks 7d 4c", &hands, &other, flop),
+        PostflopError::UnsupportedStreet(Street::Flop)
     );
     let raked = BetTree::build(
         &TreeConfig::new(Street::River, 100, 200).with_rake(Rake::new(0.05, 10, false).unwrap()),
