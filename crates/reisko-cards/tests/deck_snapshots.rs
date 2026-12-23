@@ -5,6 +5,8 @@
 //! old seeds no longer replay. Do not update the snapshots to make the tests
 //! pass.
 
+#![cfg(feature = "shuffle")]
+
 use reisko_cards::Deck;
 
 fn shuffled(seed: u64) -> String {
