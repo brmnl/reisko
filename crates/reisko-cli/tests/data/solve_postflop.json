@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "kind": "postflop",
+  "settings": {
+    "board": [
+      "Ks",
+      "7d",
+      "4c",
+      "3h",
+      "2s"
+    ],
+    "street": "river",
+    "ranges": {
+      "out_of_position": "KcKd:0.5,QhJh:0.5",
+      "in_position": "AhKh"
+    },
+    "pot": 100,
+    "stack": 100000,
+    "sizes": {
+      "out_of_position": {
+        "bets": [
+          0.75
+        ],
+        "raises": []
+      },
+      "in_position": {
+        "bets": [],
+        "raises": []
+      }
+    },
+    "max_raises": 0,
+    "all_in": false,
+    "rake": 0.0,
+    "rake_cap": null,
+    "target": 0.0,
+    "max_iterations": 100
+  },
+  "report": {
+    "iterations": 100,
+    "converged": false,
+    "exploitability": "<number>",
+    "exploitability_share": "<number>",
+    "values": {
+      "out_of_position": "<number>",
+      "in_position": "<number>"
+    },
+    "gains": {
+      "out_of_position": "<number>",
+      "in_position": "<number>"
+    },
+    "memory_bytes": 56
+  },
+  "hands": {
+    "out_of_position": [
+      {
+        "hand": "KdKc",
+        "weight": "<number>",
+        "value": "<number>"
+      },
+      {
+        "hand": "QhJh",
+        "weight": "<number>",
+        "value": "<number>"
+      }
+    ],
+    "in_position": [
+      {
+        "hand": "AhKh",
+        "weight": "<number>",
+        "value": "<number>"
+      }
+    ]
+  },
+  "decisions": [
+    {
+      "node": 0,
+      "path": [],
+      "player": "out_of_position",
+      "pot": 100,
+      "actions": [
+        {
+          "action": "check",
+          "amount": null,
+          "frequencies": [
+            "<2 numbers>"
+          ],
+          "values": [
+            "<2 numbers>"
+          ]
+        },
+        {
+          "action": "bet",
+          "amount": 75,
+          "frequencies": [
+            "<2 numbers>"
+          ],
+          "values": [
+            "<2 numbers>"
+          ]
+        }
+      ]
+    },
+    {
+      "node": 1,
+      "path": [
+        {
+          "action": "check",
+          "amount": null
+        }
+      ],
+      "player": "in_position",
+      "pot": 100,
+      "actions": [
+        {
+          "action": "check",
+          "amount": null,
+          "frequencies": [
+            "<1 numbers>"
+          ],
+          "values": [
+            "<1 numbers>"
+          ]
+        }
+      ]
+    },
+    {
+      "node": 3,
+      "path": [
+        {
+          "action": "bet",
+          "amount": 75
+        }
+      ],
+      "player": "in_position",
+      "pot": 175,
+      "actions": [
+        {
+          "action": "fold",
+          "amount": null,
+          "frequencies": [
+            "<1 numbers>"
+          ],
+          "values": [
+            "<1 numbers>"
+          ]
+        },
+        {
+          "action": "call",
+          "amount": null,
+          "frequencies": [
+            "<1 numbers>"
+          ],
+          "values": [
+            "<1 numbers>"
+          ]
+        }
+      ]
+    }
+  ]
+}
