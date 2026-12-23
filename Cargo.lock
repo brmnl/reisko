@@ -131,6 +131,7 @@ version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
+ "chacha20",
  "getrandom",
  "rand_core",
 ]
@@ -161,6 +162,7 @@ name = "reisko-cards"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rand",
  "serde",
  "serde_json",
  "thiserror",
