@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
 use reisko_cfr::{Discount, DiscountFactors};
 use reisko_pushfold::{Deals, preflop_equity};
 use reisko_ranges::HandClass;
@@ -17,10 +20,14 @@ const CHECK_EVERY: u64 = 10;
 /// the result.
 const SMALLEST_FREQUENCY: f64 = 0.001;
 
+/// The smallest subtree, in nodes, whose children may run on other threads.
+const FORK_NODES: usize = 256;
+
 /// The options of [`solve_multiway`].
 ///
 /// The defaults are 50,000 deals with seed 0, a target of 0.01 big blinds,
-/// at most 300 iterations, [`Discount::dcfr`] and a memory limit of 2 GiB.
+/// at most 300 iterations, [`Discount::dcfr`], a memory limit of 2 GiB and
+/// one thread.
 ///
 /// With three or more players the largest gain often stops falling before
 /// it reaches the target. The solver then runs to the iteration limit, and
@@ -33,6 +40,7 @@ pub struct MultiwayOptions {
     max_iterations: u64,
     discount: Discount,
     memory_limit: usize,
+    threads: usize,
 }
 
 impl MultiwayOptions {
@@ -46,6 +54,7 @@ impl MultiwayOptions {
             max_iterations: 300,
             discount: Discount::dcfr(),
             memory_limit: 2 << 30,
+            threads: 1,
         }
     }
 
@@ -91,6 +100,20 @@ impl MultiwayOptions {
     pub const fn with_memory_limit(mut self, memory_limit: usize) -> MultiwayOptions {
         self.memory_limit = memory_limit;
         self
+    }
+
+    /// Sets the number of threads that work on the tree. The result is the
+    /// same for every number of threads. The default is one thread.
+    #[must_use]
+    pub const fn with_threads(mut self, threads: usize) -> MultiwayOptions {
+        self.threads = if threads == 0 { 1 } else { threads };
+        self
+    }
+
+    /// Returns the number of threads.
+    #[must_use]
+    pub const fn threads(&self) -> usize {
+        self.threads
     }
 
     /// Returns the number of deals in the sample.
@@ -232,6 +255,10 @@ impl MultiwaySolution {
 /// when its weight is zero. Parts of the tree that no deal reaches are
 /// skipped. Their regrets are discounted when they are reached again.
 ///
+/// [`MultiwayOptions::with_threads`] lets several threads work on parts of
+/// the tree that share no tables. The result is the same for every number
+/// of threads.
+///
 /// # What the result means
 ///
 /// With three or more players a game can have many equilibria with
@@ -276,7 +303,7 @@ impl MultiwaySolution {
 /// ```
 pub fn solve_multiway(
     tree: &PreflopTree,
-    values: &dyn PositionValues,
+    values: &(dyn PositionValues + Sync),
     options: &MultiwayOptions,
 ) -> Result<MultiwaySolution, PreflopError> {
     let seats = tree.config().players();
@@ -292,7 +319,7 @@ pub fn solve_multiway(
     }
     let deals =
         Deals::new(seats, options.deals, options.seed).ok_or(PreflopError::PlayerCount(seats))?;
-    let model = Model::new(tree, values, Sample::drawn(&deals));
+    let model = Model::new(tree, values, Sample::drawn(&deals), options.threads);
     model.solve(options)
 }
 
@@ -428,44 +455,43 @@ struct Scaled {
 /// The end of a line, prepared once.
 enum Leaf {
     /// All seats but one folded. The winner gains what the others paid.
-    Fold { winner: usize, gain: f64 },
+    Fold { gain: f64 },
     /// A showdown or a flop: the layers of the pot.
     Pots { layers: Vec<Layer>, flop: bool },
 }
 
-/// The tables of a solve and what the lazy discount needs.
-struct Training {
-    tables: Vec<Table>,
-    /// The iteration of the last update of every node, or 0.
-    last: Vec<u64>,
+/// What an update needs to know about the iteration.
+struct Step<'a> {
     iteration: u64,
     /// The discount factors after each iteration so far.
-    factors: Vec<DiscountFactors>,
+    factors: &'a [DiscountFactors],
 }
 
-impl Training {
+impl Step<'_> {
     /// Returns the discount that a node has missed since its last update,
-    /// and marks it as updated.
-    fn missed(&mut self, node: usize) -> DiscountFactors {
+    /// and marks it as updated. `last` is the iteration of that update, or
+    /// 0.
+    fn missed(&self, last: &mut u64) -> DiscountFactors {
         let mut missed = DiscountFactors {
             positive: 1.0,
             negative: 1.0,
             strategy: 1.0,
         };
-        let last = usize::try_from(self.last[node]).unwrap_or(usize::MAX);
-        if last > 0 {
-            for factors in self.factors.iter().skip(last - 1) {
+        let since = usize::try_from(*last).unwrap_or(usize::MAX);
+        if since > 0 {
+            for factors in self.factors.iter().skip(since - 1) {
                 missed.positive *= factors.positive;
                 missed.negative *= factors.negative;
                 missed.strategy *= factors.strategy;
             }
         }
-        self.last[node] = self.iteration;
+        *last = self.iteration;
         missed
     }
 }
 
-/// The values of every class of every seat below a node, seat by seat.
+/// The values of every class of every seat in the hand below a node, seat
+/// by seat in rising order.
 struct Pair {
     /// With the average strategy.
     average: Vec<f64>,
@@ -473,16 +499,24 @@ struct Pair {
     best: Vec<f64>,
 }
 
-/// What the walk of an evaluation fills in, by node.
-struct Report {
-    decisions: Vec<Option<Decision>>,
-    kinds: Vec<Option<ValueKind>>,
+/// What the merge of an evaluation needs to know about the acting seat and
+/// one of its actions.
+struct Own<'a> {
+    seat: usize,
+    /// Whether the action is the first one of the decision.
+    first: bool,
+    /// How often each class takes the action.
+    probabilities: &'a [f64],
+    /// What a fold is worth: minus what the seat has paid.
+    fold: f64,
+    /// The reach of the other seats by the class of the seat.
+    bins: Option<&'a [f64]>,
 }
 
 /// The game as the solver sees it.
 struct Model<'a> {
     tree: &'a PreflopTree,
-    values: &'a dyn PositionValues,
+    values: &'a (dyn PositionValues + Sync),
     sample: Sample,
     /// The equity of the first class against the second at
     /// `first * 169 + second`.
@@ -491,10 +525,21 @@ struct Model<'a> {
     leaves: Vec<Option<Leaf>>,
     /// The seats in the order in which they act after the flop.
     order: Vec<usize>,
+    /// The seats that have not folded, by node, in rising order.
+    alive: Vec<Vec<usize>>,
+    /// The first node behind the subtree of every node.
+    end: Vec<usize>,
+    /// The number of threads that may still be started.
+    spare: AtomicUsize,
 }
 
 impl<'a> Model<'a> {
-    fn new(tree: &'a PreflopTree, values: &'a dyn PositionValues, sample: Sample) -> Model<'a> {
+    fn new(
+        tree: &'a PreflopTree,
+        values: &'a (dyn PositionValues + Sync),
+        sample: Sample,
+        threads: usize,
+    ) -> Model<'a> {
         let seats = tree.config().players();
         let classes = HandClass::all();
         let mut equity = Vec::with_capacity(CLASSES * CLASSES);
@@ -511,6 +556,21 @@ impl<'a> Model<'a> {
         } else {
             (0..seats).map(|step| (seats - 2 + step) % seats).collect()
         };
+        let alive = tree
+            .nodes()
+            .iter()
+            .map(|node| (0..seats).filter(|&seat| !node.is_folded(seat)).collect())
+            .collect();
+        // Children come after their parent, so a pass from the back sees
+        // every child first.
+        let mut end: Vec<usize> = (1..=tree.len()).collect();
+        for (node, tree_node) in tree.nodes().iter().enumerate().rev() {
+            if let PreflopNodeKind::Decision { children, .. } = tree_node.kind()
+                && let Some(&last) = children.last()
+            {
+                end[node] = end[last];
+            }
+        }
         let mut model = Model {
             tree,
             values,
@@ -518,6 +578,9 @@ impl<'a> Model<'a> {
             equity,
             leaves: Vec::new(),
             order,
+            alive,
+            end,
+            spare: AtomicUsize::new(threads.saturating_sub(1)),
         };
         model.leaves = (0..tree.len()).map(|node| model.prepare(node)).collect();
         model
@@ -536,10 +599,7 @@ impl<'a> Model<'a> {
             PreflopNodeKind::Decision { .. } => return None,
             PreflopNodeKind::Fold { winner } => {
                 let gain = f64::from(tree_node.pot()) - self.paid(node, *winner);
-                return Some(Leaf::Fold {
-                    winner: *winner,
-                    gain,
-                });
+                return Some(Leaf::Fold { gain });
             }
             PreflopNodeKind::Showdown => false,
             PreflopNodeKind::Flop => true,
@@ -552,58 +612,107 @@ impl<'a> Model<'a> {
         })
     }
 
-    /// Returns the counterfactual value of every class of every seat at the
-    /// end of a line, seat by seat, and where the values of a flop come
-    /// from.
+    /// Runs jobs, some of them on other threads if the subtree is large
+    /// and threads are left. Returns the results in the order of the jobs.
+    /// The results do not depend on which jobs ran on which thread.
+    fn fan_out<J: Send, T: Send>(
+        &self,
+        size: usize,
+        jobs: Vec<J>,
+        run: impl Fn(J) -> T + Sync,
+    ) -> Vec<T> {
+        if size < FORK_NODES || jobs.len() < 2 || self.spare.load(Ordering::Relaxed) == 0 {
+            return jobs.into_iter().map(run).collect();
+        }
+        let run = &run;
+        let count = jobs.len();
+        thread::scope(|scope| {
+            let mut results: Vec<Option<T>> = (0..count).map(|_| None).collect();
+            let mut started = Vec::new();
+            let mut kept = Vec::new();
+            for (index, job) in jobs.into_iter().enumerate() {
+                // The last job always runs on this thread.
+                if index + 1 < count && self.take_thread() {
+                    let handle = scope.spawn(move || {
+                        let result = run(job);
+                        self.spare.fetch_add(1, Ordering::Relaxed);
+                        result
+                    });
+                    started.push((index, handle));
+                } else {
+                    kept.push((index, job));
+                }
+            }
+            for (index, job) in kept {
+                results[index] = Some(run(job));
+            }
+            for (index, handle) in started {
+                match handle.join() {
+                    Ok(result) => results[index] = Some(result),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            results.into_iter().flatten().collect()
+        })
+    }
+
+    /// Takes one of the threads that may still be started, if any is left.
+    fn take_thread(&self) -> bool {
+        let mut spare = self.spare.load(Ordering::Relaxed);
+        while spare > 0 {
+            match self.spare.compare_exchange_weak(
+                spare,
+                spare - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(found) => spare = found,
+            }
+        }
+        false
+    }
+
+    /// Returns the counterfactual value of every class of every seat in
+    /// the hand at the end of a line, seat by seat in rising order, and
+    /// where the values of a flop come from.
     fn leaf(
         &self,
         node: usize,
         leaf: &Leaf,
         path: &Path<'_>,
     ) -> Result<(Vec<f64>, Option<ValueKind>), PreflopError> {
-        let seats = self.tree.config().players();
-        let mut values = vec![0.0; seats * CLASSES];
+        let alive = &self.alive[node];
+        let mut values = vec![0.0; alive.len() * CLASSES];
         let mut kind = None;
-        match leaf {
-            Leaf::Fold { winner, gain } => {
-                if let Some(reach) = path.reach[*winner] {
-                    let bins = reach.bins(&self.sample.classes[*winner]);
-                    for (value, bin) in values[winner * CLASSES..][..CLASSES].iter_mut().zip(bins) {
+        if let Leaf::Pots { layers, flop: true } = leaf {
+            values = self.flop(node, layers, path, &mut kind)?;
+        }
+        for (&seat, slot) in alive.iter().zip(values.chunks_mut(CLASSES)) {
+            let Some(reach) = path.reach[seat] else {
+                continue;
+            };
+            match leaf {
+                Leaf::Fold { gain } => {
+                    let bins = reach.bins(&self.sample.classes[seat]);
+                    for (value, bin) in slot.iter_mut().zip(bins) {
                         *value = gain * bin;
                     }
                 }
-            }
-            Leaf::Pots { layers, flop: true } => {
-                let worth = self.flop(node, layers, path, &mut kind)?;
-                for (seat, reach) in path.reach.iter().enumerate() {
-                    let Some(reach) = reach else { continue };
+                Leaf::Pots { flop: true, .. } => {
                     let bins = reach.bins(&self.sample.classes[seat]);
-                    let range = seat * CLASSES..(seat + 1) * CLASSES;
-                    for ((value, worth), bin) in values[range.clone()]
-                        .iter_mut()
-                        .zip(&worth[range])
-                        .zip(bins)
-                    {
-                        *value = worth * bin;
+                    for (value, bin) in slot.iter_mut().zip(bins) {
+                        *value *= bin;
                     }
                 }
-            }
-            Leaf::Pots {
-                layers,
-                flop: false,
-            } => {
-                for (seat, reach) in path.reach.iter().enumerate() {
-                    let Some(reach) = reach else { continue };
-                    let slot = &mut values[seat * CLASSES..][..CLASSES];
-                    self.showdown(node, layers, seat, reach, slot);
-                }
+                Leaf::Pots { layers, .. } => self.showdown(node, layers, seat, reach, slot),
             }
         }
         Ok((values, kind))
     }
 
     /// Returns what a flop is worth for every class of every seat in the
-    /// hand, in chips won or lost, seat by seat.
+    /// hand, in chips won or lost, seat by seat in rising order.
     fn flop(
         &self,
         node: usize,
@@ -612,21 +721,22 @@ impl<'a> Model<'a> {
         kind: &mut Option<ValueKind>,
     ) -> Result<Vec<f64>, PreflopError> {
         let config = self.tree.config();
-        let seats = config.players();
+        let alive = &self.alive[node];
         let ones = [1.0; CLASSES];
-        let mut worth = vec![0.0; seats * CLASSES];
-        for seat in 0..seats {
-            if path.reach[seat].is_some() {
-                worth[seat * CLASSES..][..CLASSES].fill(-self.paid(node, seat));
-            }
+        let mut worth = vec![0.0; alive.len() * CLASSES];
+        for (&seat, slot) in alive.iter().zip(worth.chunks_mut(CLASSES)) {
+            slot.fill(-self.paid(node, seat));
         }
+        let slot_of = |seat: usize| alive.iter().position(|&other| other == seat);
         for layer in layers {
             // A pot with one taker goes back to it. With the rules of the
             // betting a flop has no such pot: the seats with chips behind
             // have matched the largest bet.
             if let [alone] = layer.takers[..] {
-                for value in &mut worth[alone * CLASSES..][..CLASSES] {
-                    *value += layer.amount;
+                if let Some(slot) = slot_of(alone) {
+                    for value in &mut worth[slot * CLASSES..][..CLASSES] {
+                        *value += layer.amount;
+                    }
                 }
                 continue;
             }
@@ -662,7 +772,8 @@ impl<'a> Model<'a> {
             };
             for (index, &seat) in takers.iter().enumerate() {
                 let own = values.player(index).unwrap_or(&[]);
-                for (value, own) in worth[seat * CLASSES..][..CLASSES].iter_mut().zip(own) {
+                let Some(slot) = slot_of(seat) else { continue };
+                for (value, own) in worth[slot * CLASSES..][..CLASSES].iter_mut().zip(own) {
                     *value += own;
                 }
             }
@@ -784,17 +895,60 @@ impl<'a> Model<'a> {
         scaled
     }
 
-    /// One update of all seats below a node. Returns the counterfactual
-    /// value of every class of every seat, seat by seat.
+    /// Walks into the child of a decision for one action and hands the
+    /// path of the child to `below`.
+    fn descend<T>(
+        &self,
+        path: &Path<'_>,
+        seat: usize,
+        folds: bool,
+        probabilities: &[f64],
+        below: impl FnOnce(&Path<'_>) -> T,
+    ) -> T {
+        let scaled = self.scale(path, seat, probabilities);
+        let range: Vec<f64> = path.ranges[seat]
+            .iter()
+            .zip(probabilities)
+            .map(|(reach, probability)| reach * probability)
+            .collect();
+        below(&Model::child(path, seat, folds, &scaled, &range))
+    }
+
+    /// Returns the part of the values of a child that belongs to each seat
+    /// of the parent, or `None` for a seat that is not in the hand below.
+    fn parts<'v>(
+        &self,
+        node: usize,
+        child: usize,
+        below: &'v [f64],
+    ) -> impl Iterator<Item = (usize, Option<&'v [f64]>)> {
+        let kept = &self.alive[child];
+        let mut next = 0;
+        self.alive[node].iter().map(move |&seat| {
+            let part = (kept.get(next) == Some(&seat)).then(|| {
+                next += 1;
+                &below[(next - 1) * CLASSES..next * CLASSES]
+            });
+            (seat, part)
+        })
+    }
+
+    /// One update of all seats below a node. `tables` and `last` hold the
+    /// tables and the iterations of the last update of the node and of
+    /// everything below it. Returns the counterfactual value of every
+    /// class of every seat in the hand, seat by seat in rising order.
     fn update(
         &self,
-        training: &mut Training,
+        step: &Step<'_>,
+        tables: &mut [Table],
+        last: &mut [u64],
         node: usize,
         path: &Path<'_>,
     ) -> Result<Vec<f64>, PreflopError> {
-        let seats = self.tree.config().players();
+        let alive = &self.alive[node];
+        let mut values = vec![0.0; alive.len() * CLASSES];
         if path.is_dead() {
-            return Ok(vec![0.0; seats * CLASSES]);
+            return Ok(values);
         }
         if let Some(leaf) = &self.leaves[node] {
             return Ok(self.leaf(node, leaf, path)?.0);
@@ -805,55 +959,78 @@ impl<'a> Model<'a> {
             children,
         } = self.tree.nodes()[node].kind()
         else {
-            return Ok(vec![0.0; seats * CLASSES]);
+            return Ok(values);
         };
         let seat = *seat;
-        let strategy = training.tables[node].current();
-        let own = seat * CLASSES..(seat + 1) * CLASSES;
-        let bins = path.reach[seat].map(|reach| reach.bins(&self.sample.classes[seat]));
-        let mut values = vec![0.0; seats * CLASSES];
-        let mut by_action = Vec::with_capacity(children.len());
-        for ((&child, &action), probabilities) in
-            children.iter().zip(actions).zip(strategy.chunks(CLASSES))
-        {
-            let folds = action == PreflopAction::Fold;
-            let scaled = self.scale(path, seat, probabilities);
-            let range: Vec<f64> = path.ranges[seat]
-                .iter()
-                .zip(probabilities)
-                .map(|(reach, probability)| reach * probability)
-                .collect();
-            let next = Model::child(path, seat, folds, &scaled, &range);
-            let mut below = self.update(training, child, &next)?;
-            if let (true, Some(bins)) = (folds, &bins) {
-                // A fold loses what the seat has paid, whatever follows.
-                let lost = -self.paid(node, seat);
-                for (value, bin) in below[own.clone()].iter_mut().zip(bins) {
-                    *value = lost * bin;
-                }
-            }
-            for (other, (value, below)) in values.iter_mut().zip(&below).enumerate() {
-                if !own.contains(&other) {
-                    *value += below;
-                }
-            }
-            for ((value, below), probability) in values[own.clone()]
-                .iter_mut()
-                .zip(&below[own.clone()])
-                .zip(probabilities)
-            {
-                *value += below * probability;
-            }
-            by_action.push(below[own.clone()].to_vec());
+        let (Some((table, mut tables)), Some((last, mut lasts))) =
+            (tables.split_first_mut(), last.split_first_mut())
+        else {
+            return Ok(values);
+        };
+        let strategy = table.current();
+        // One job per child, with the tables of its subtree.
+        let mut jobs = Vec::with_capacity(children.len());
+        for (index, &child) in children.iter().enumerate() {
+            let size = self.end[child] - child;
+            let (Some((own_tables, other_tables)), Some((own_lasts, other_lasts))) = (
+                tables.split_at_mut_checked(size),
+                lasts.split_at_mut_checked(size),
+            ) else {
+                return Ok(values);
+            };
+            jobs.push((index, own_tables, own_lasts));
+            tables = other_tables;
+            lasts = other_lasts;
         }
-        let missed = training.missed(node);
-        let table = &mut training.tables[node];
+        let results = self.fan_out(self.end[node] - node, jobs, |(index, tables, lasts)| {
+            let probabilities = &strategy[index * CLASSES..(index + 1) * CLASSES];
+            let folds = actions[index] == PreflopAction::Fold;
+            self.descend(path, seat, folds, probabilities, |next| {
+                self.update(step, tables, lasts, children[index], next)
+            })
+        });
+
+        // A fold loses what the seat has paid, whatever follows.
+        let fold = -self.paid(node, seat);
+        let bins = path.reach[seat].map(|reach| reach.bins(&self.sample.classes[seat]));
+        let mut own = vec![0.0; CLASSES];
+        let mut by_action = Vec::with_capacity(children.len());
+        for ((result, &child), probabilities) in results
+            .into_iter()
+            .zip(children)
+            .zip(strategy.chunks(CLASSES))
+        {
+            let below = result?;
+            for ((other, part), slot) in self
+                .parts(node, child, &below)
+                .zip(values.chunks_mut(CLASSES))
+            {
+                if other != seat {
+                    if let Some(part) = part {
+                        for (value, below) in slot.iter_mut().zip(part) {
+                            *value += below;
+                        }
+                    }
+                    continue;
+                }
+                let taken: Vec<f64> = match (part, &bins) {
+                    (Some(part), _) => part.to_vec(),
+                    (None, Some(bins)) => bins.iter().map(|bin| fold * bin).collect(),
+                    (None, None) => vec![0.0; CLASSES],
+                };
+                for ((value, taken), probability) in slot.iter_mut().zip(&taken).zip(probabilities)
+                {
+                    *value += taken * probability;
+                }
+                own.copy_from_slice(slot);
+                by_action.push(taken);
+            }
+        }
+        let missed = step.missed(last);
         for (action, below) in by_action.iter().enumerate() {
             let row = action * CLASSES..(action + 1) * CLASSES;
-            for ((regret, below), value) in table.regrets[row.clone()]
-                .iter_mut()
-                .zip(below)
-                .zip(&values[own.clone()])
+            for ((regret, below), value) in
+                table.regrets[row.clone()].iter_mut().zip(below).zip(&own)
             {
                 let factor = if *regret > 0.0 {
                     missed.positive
@@ -873,27 +1050,34 @@ impl<'a> Model<'a> {
         Ok(values)
     }
 
-    /// Returns the values of every class of every seat below a node, with
-    /// the given strategy and with a best response of each seat, and fills
-    /// in the decisions on the way.
+    /// Returns the values of every class of every seat in the hand below a
+    /// node, with the given strategy and with a best response of each
+    /// seat, and fills in the decisions and the kinds of the flops of the
+    /// node and of everything below it.
     fn walk(
         &self,
         strategies: &[Vec<f64>],
+        decisions: &mut [Option<Decision>],
+        kinds: &mut [Option<ValueKind>],
         node: usize,
         path: &Path<'_>,
-        report: &mut Report,
     ) -> Result<Pair, PreflopError> {
-        let seats = self.tree.config().players();
-        let zeros = || Pair {
-            average: vec![0.0; seats * CLASSES],
-            best: vec![0.0; seats * CLASSES],
+        let alive = &self.alive[node];
+        let mut pair = Pair {
+            average: vec![0.0; alive.len() * CLASSES],
+            best: vec![0.0; alive.len() * CLASSES],
         };
         if path.is_dead() {
-            return Ok(zeros());
+            return Ok(pair);
         }
+        let (Some((decision, mut decisions)), Some((kind, mut kinds))) =
+            (decisions.split_first_mut(), kinds.split_first_mut())
+        else {
+            return Ok(pair);
+        };
         if let Some(leaf) = &self.leaves[node] {
-            let (values, kind) = self.leaf(node, leaf, path)?;
-            report.kinds[node] = kind;
+            let (values, found) = self.leaf(node, leaf, path)?;
+            *kind = found;
             return Ok(Pair {
                 best: values.clone(),
                 average: values,
@@ -905,45 +1089,49 @@ impl<'a> Model<'a> {
             children,
         } = self.tree.nodes()[node].kind()
         else {
-            return Ok(zeros());
+            return Ok(pair);
         };
         let seat = *seat;
         let strategy = &strategies[node];
-        let own = seat * CLASSES..(seat + 1) * CLASSES;
+        let mut jobs = Vec::with_capacity(children.len());
+        for (index, &child) in children.iter().enumerate() {
+            let size = self.end[child] - child;
+            let (Some((own_decisions, other_decisions)), Some((own_kinds, other_kinds))) = (
+                decisions.split_at_mut_checked(size),
+                kinds.split_at_mut_checked(size),
+            ) else {
+                return Ok(pair);
+            };
+            jobs.push((index, own_decisions, own_kinds));
+            decisions = other_decisions;
+            kinds = other_kinds;
+        }
+        let results = self.fan_out(self.end[node] - node, jobs, |(index, decisions, kinds)| {
+            let probabilities = &strategy[index * CLASSES..(index + 1) * CLASSES];
+            let folds = actions[index] == PreflopAction::Fold;
+            self.descend(path, seat, folds, probabilities, |next| {
+                self.walk(strategies, decisions, kinds, children[index], next)
+            })
+        });
+
         let bins = path.reach[seat].map(|reach| reach.bins(&self.sample.classes[seat]));
-        let mut pair = zeros();
-        pair.best[own.clone()].fill(f64::NEG_INFINITY);
         let mut action_values = Vec::with_capacity(strategy.len());
-        for ((&child, &action), probabilities) in
-            children.iter().zip(actions).zip(strategy.chunks(CLASSES))
+        for (index, ((result, &child), probabilities)) in results
+            .into_iter()
+            .zip(children)
+            .zip(strategy.chunks(CLASSES))
+            .enumerate()
         {
-            let folds = action == PreflopAction::Fold;
-            let scaled = self.scale(path, seat, probabilities);
-            let range: Vec<f64> = path.ranges[seat]
-                .iter()
-                .zip(probabilities)
-                .map(|(reach, probability)| reach * probability)
-                .collect();
-            let next = Model::child(path, seat, folds, &scaled, &range);
-            let mut below = self.walk(strategies, child, &next, report)?;
-            if let (true, Some(bins)) = (folds, &bins) {
-                let lost = -self.paid(node, seat);
-                for (index, bin) in own.clone().zip(bins) {
-                    below.average[index] = lost * bin;
-                    below.best[index] = lost * bin;
-                }
-            }
-            for index in 0..seats * CLASSES {
-                if own.contains(&index) {
-                    let probability = probabilities[index - own.start];
-                    pair.average[index] += below.average[index] * probability;
-                    pair.best[index] = pair.best[index].max(below.best[index]);
-                } else {
-                    pair.average[index] += below.average[index];
-                    pair.best[index] += below.best[index];
-                }
-            }
-            action_values.extend_from_slice(&below.average[own.clone()]);
+            let below = result?;
+            let own = Own {
+                seat,
+                first: index == 0,
+                probabilities,
+                // A fold loses what the seat has paid, whatever follows.
+                fold: -self.paid(node, seat),
+                bins: bins.as_deref(),
+            };
+            self.merge(node, child, &below, &own, &mut pair, &mut action_values);
         }
         // The value of an action for a class, for the deals in which the
         // other seats come to the decision.
@@ -954,7 +1142,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        report.decisions[node] = Some(Decision {
+        *decision = Some(Decision {
             seat,
             actions: actions.clone(),
             frequencies: strategy.clone(),
@@ -963,21 +1151,75 @@ impl<'a> Model<'a> {
         Ok(pair)
     }
 
+    /// Adds the values below one action of a decision to the values of the
+    /// decision, and the values of the acting seat to `action_values`.
+    fn merge(
+        &self,
+        node: usize,
+        child: usize,
+        below: &Pair,
+        own: &Own<'_>,
+        pair: &mut Pair,
+        action_values: &mut Vec<f64>,
+    ) {
+        let averages = self.parts(node, child, &below.average);
+        let bests = self.parts(node, child, &below.best);
+        for (slot, ((other, average), (_, best))) in averages.zip(bests).enumerate() {
+            let range = slot * CLASSES..(slot + 1) * CLASSES;
+            if other != own.seat {
+                if let (Some(average), Some(best)) = (average, best) {
+                    for (value, below) in pair.average[range.clone()].iter_mut().zip(average) {
+                        *value += below;
+                    }
+                    for (value, below) in pair.best[range].iter_mut().zip(best) {
+                        *value += below;
+                    }
+                }
+                continue;
+            }
+            let folded: Vec<f64> = own
+                .bins
+                .iter()
+                .flat_map(|bins| bins.iter())
+                .map(|bin| own.fold * bin)
+                .chain(std::iter::repeat(0.0))
+                .take(CLASSES)
+                .collect();
+            let average = average.unwrap_or(&folded);
+            let best = best.unwrap_or(&folded);
+            for ((value, below), probability) in pair.average[range.clone()]
+                .iter_mut()
+                .zip(average)
+                .zip(own.probabilities)
+            {
+                *value += below * probability;
+            }
+            for (value, below) in pair.best[range].iter_mut().zip(best) {
+                *value = if own.first { *below } else { value.max(*below) };
+            }
+            action_values.extend_from_slice(average);
+        }
+    }
+
+    /// Returns the path at the root: every deal with its probability, and
+    /// full ranges.
+    fn root<'p>(&self, reach: &'p Reach, ones: &'p [f64]) -> Path<'p> {
+        let seats = self.tree.config().players();
+        Path {
+            reach: vec![Some(reach); seats],
+            ranges: vec![ones; seats],
+        }
+    }
+
     /// Evaluates a strategy: the decisions, the value of each seat, what
     /// each seat gains with a best response, and the kinds of the leaves.
     fn evaluate(&self, strategies: &[Vec<f64>]) -> Result<Evaluation, PreflopError> {
-        let seats = self.tree.config().players();
-        let mut report = Report {
-            decisions: vec![None; self.tree.len()],
-            kinds: vec![None; self.tree.len()],
-        };
-        let root = Reach::root(&self.sample);
+        let mut decisions = vec![None; self.tree.len()];
+        let mut kinds = vec![None; self.tree.len()];
+        let reach = Reach::root(&self.sample);
         let ones = vec![1.0; CLASSES];
-        let path = Path {
-            reach: vec![Some(&root); seats],
-            ranges: vec![&ones[..]; seats],
-        };
-        let pair = self.walk(strategies, 0, &path, &mut report)?;
+        let path = self.root(&reach, &ones);
+        let pair = self.walk(strategies, &mut decisions, &mut kinds, 0, &path)?;
         let values: Vec<f64> = pair
             .average
             .chunks(CLASSES)
@@ -995,8 +1237,8 @@ impl<'a> Model<'a> {
                 PreflopNodeKind::Decision { seat, actions, .. } => {
                     // A decision that no deal reaches: the strategy, and
                     // no values.
-                    if report.decisions[node].is_none() {
-                        report.decisions[node] = Some(Decision {
+                    if decisions[node].is_none() {
+                        decisions[node] = Some(Decision {
                             seat: *seat,
                             actions: actions.clone(),
                             frequencies: strategies[node].clone(),
@@ -1006,7 +1248,7 @@ impl<'a> Model<'a> {
                 }
                 PreflopNodeKind::Fold { .. } | PreflopNodeKind::Showdown => leaves.exact += 1,
                 PreflopNodeKind::Flop => {
-                    let kind = match report.kinds[node] {
+                    let kind = match kinds[node] {
                         Some(kind) => kind,
                         // A flop that no deal reaches is labeled by what
                         // the source gives for full ranges.
@@ -1021,7 +1263,7 @@ impl<'a> Model<'a> {
             }
         }
         Ok(Evaluation {
-            decisions: report.decisions,
+            decisions,
             values,
             gains,
             leaves,
@@ -1033,62 +1275,53 @@ impl<'a> Model<'a> {
     fn label(&self, node: usize, path: &Path<'_>) -> Result<ValueKind, PreflopError> {
         let mut kind = None;
         if let Some(Leaf::Pots { layers, .. }) = &self.leaves[node] {
-            let mut at_flop = path.clone();
-            for (seat, reach) in at_flop.reach.iter_mut().enumerate() {
-                if self.tree.nodes()[node].is_folded(seat) {
-                    *reach = None;
-                }
-            }
-            self.flop(node, layers, &at_flop, &mut kind)?;
+            self.flop(node, layers, path, &mut kind)?;
         }
         Ok(kind.unwrap_or(ValueKind::Model))
     }
 
     fn solve(&self, options: &MultiwayOptions) -> Result<MultiwaySolution, PreflopError> {
-        let seats = self.tree.config().players();
         let target = options.target * f64::from(self.tree.config().big_blind());
-        let mut training = Training {
-            tables: self
-                .tree
-                .nodes()
-                .iter()
-                .map(|node| match node.kind() {
-                    PreflopNodeKind::Decision { actions, .. } => Table::new(actions.len()),
-                    _ => Table::new(0),
-                })
-                .collect(),
-            last: vec![0; self.tree.len()],
-            iteration: 0,
-            factors: Vec::new(),
-        };
-        let root = Reach::root(&self.sample);
+        let mut tables: Vec<Table> = self
+            .tree
+            .nodes()
+            .iter()
+            .map(|node| match node.kind() {
+                PreflopNodeKind::Decision { actions, .. } => Table::new(actions.len()),
+                _ => Table::new(0),
+            })
+            .collect();
+        let mut last = vec![0; self.tree.len()];
+        let mut factors = Vec::new();
+        let mut iteration = 0;
+        let reach = Reach::root(&self.sample);
         let ones = vec![1.0; CLASSES];
-        let path = Path {
-            reach: vec![Some(&root); seats],
-            ranges: vec![&ones[..]; seats],
-        };
+        let path = self.root(&reach, &ones);
         let mut time = 0.0;
         loop {
-            for _ in 0..CHECK_EVERY.min(options.max_iterations - training.iteration) {
-                training.iteration += 1;
+            for _ in 0..CHECK_EVERY.min(options.max_iterations - iteration) {
+                iteration += 1;
                 time += 1.0;
-                self.update(&mut training, 0, &path)?;
-                training.factors.push(options.discount.factors(time));
+                let step = Step {
+                    iteration,
+                    factors: &factors,
+                };
+                self.update(&step, &mut tables, &mut last, 0, &path)?;
+                factors.push(options.discount.factors(time));
             }
-            let strategies: Vec<Vec<f64>> = training
-                .tables
+            let strategies: Vec<Vec<f64>> = tables
                 .iter()
                 .map(|table| cleaned(table.average()))
                 .collect();
             let evaluation = self.evaluate(&strategies)?;
             let largest = evaluation.gains.iter().copied().fold(0.0, f64::max);
             let converged = largest <= target;
-            if converged || training.iteration >= options.max_iterations {
+            if converged || iteration >= options.max_iterations {
                 return Ok(MultiwaySolution {
                     decisions: evaluation.decisions,
                     values: evaluation.values,
                     gains: evaluation.gains,
-                    iterations: training.iteration,
+                    iterations: iteration,
                     converged,
                     leaves: evaluation.leaves,
                 });
@@ -1184,7 +1417,7 @@ mod tests {
                 })
                 .collect();
 
-            let model = Model::new(&tree, &values, every_pair());
+            let model = Model::new(&tree, &values, every_pair(), 1);
             let evaluation = model.evaluate(&strategies).unwrap();
             for seat in 0..2 {
                 let value = evaluation.values[seat];
@@ -1212,7 +1445,7 @@ mod tests {
     fn two_seats_on_every_pair_are_solved_to_the_target() {
         let tree = PreflopTree::build(&PreflopConfig::new(2, 10_000, 50, 100).unwrap()).unwrap();
         let values = EquityModel::new();
-        let model = Model::new(&tree, &values, every_pair());
+        let model = Model::new(&tree, &values, every_pair(), 1);
         let options = MultiwayOptions::new()
             .with_target(0.001)
             .with_max_iterations(1_000);
@@ -1232,7 +1465,7 @@ mod tests {
     fn the_second_strategy_follows_the_regrets_of_the_first() {
         let tree = PreflopTree::build(&PreflopConfig::new(2, 4_000, 50, 100).unwrap()).unwrap();
         let values = EquityModel::new();
-        let model = Model::new(&tree, &values, every_pair());
+        let model = Model::new(&tree, &values, every_pair(), 1);
         let one = MultiwayOptions::new()
             .with_target(0.0)
             .with_max_iterations(1);

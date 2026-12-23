@@ -22,22 +22,28 @@ fn bench_multiway(c: &mut Criterion) {
     let mut group = c.benchmark_group("preflop/multiway_100bb");
     group.sample_size(10);
     // A few iterations and one evaluation on a small sample: 2,000 deals
-    // for three players, 500 deals for six.
-    for (players, deals, iterations) in [(3, 2_000, 10), (6, 500, 5)] {
+    // for three players, 500 deals for six, with one and with four threads.
+    for (players, deals, iterations, threads) in [(3, 2_000, 10, 1), (6, 500, 5, 1), (6, 500, 5, 4)]
+    {
         let Some(tree) = tree(players) else {
             continue;
         };
         let options = MultiwayOptions::new()
             .with_deals(deals)
             .with_target(0.0)
-            .with_max_iterations(iterations);
-        group.bench_function(format!("{players}_players_{iterations}_iterations"), |b| {
-            b.iter(|| {
-                black_box(
-                    solve_multiway(&tree, &model, &options).map(|solution| solution.iterations()),
-                )
-            });
-        });
+            .with_max_iterations(iterations)
+            .with_threads(threads);
+        group.bench_function(
+            format!("{players}_players_{iterations}_iterations_{threads}_threads"),
+            |b| {
+                b.iter(|| {
+                    black_box(
+                        solve_multiway(&tree, &model, &options)
+                            .map(|solution| solution.iterations()),
+                    )
+                });
+            },
+        );
     }
     group.finish();
 }
