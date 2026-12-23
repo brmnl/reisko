@@ -21,10 +21,15 @@ readme = "README.md"
 reisko-cards = { version = "0.1.0", path = "crates/reisko-cards", default-features = false }
 reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
+reisko-postflop = { version = "0.1.0", path = "crates/reisko-postflop" }
+reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
 reisko-store = { version = "0.1.0", path = "crates/reisko-store" }
 reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
 
+# Without colors, suggestions and terminal detection, which need more
+# packages.
+clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 rand = { version = "0.10", features = ["chacha"] }

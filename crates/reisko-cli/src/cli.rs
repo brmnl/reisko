@@ -1,0 +1,444 @@
+//! The command line: commands, arguments and help texts.
+
+use clap::{Args, Parser, Subcommand};
+
+use crate::parse::{self, Board, RangeArg, SizeList};
+
+/// The largest number of sampled deals that `solve pushfold` accepts.
+///
+/// The push/fold solver has no memory limit of its own. It keeps the hand
+/// classes, the showdown ranks and the odds of every pair of seats for each
+/// deal: about 100 bytes for three seats and about 700 bytes for nine. This
+/// limit keeps the sample of a game of nine seats below 1 GB.
+pub(crate) const MAX_DEALS: i64 = 1_000_000;
+
+/// Reisko GTO Solver: a No-Limit Hold'em solver
+///
+/// Results are written to standard output as JSON. Messages are written to
+/// standard error. The exit status is 0 on success, 1 if a spot cannot be
+/// solved as given and 2 if the command line is invalid.
+#[derive(Debug, Parser)]
+#[command(
+    name = "reisko",
+    version,
+    propagate_version = true,
+    verbatim_doc_comment
+)]
+pub(crate) struct Cli {
+    /// The command to run.
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+/// The commands of the tool.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Solve a single spot and print the result as JSON
+    #[command(verbatim_doc_comment)]
+    Solve {
+        /// The kind of spot.
+        #[command(subcommand)]
+        spot: Spot,
+    },
+}
+
+/// The kinds of spot that `solve` knows.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Spot {
+    /// Solve an all-in or fold game before the flop for 2 to 9 players
+    ///
+    /// Every seat acts once, in the order of the stacks. A seat moves all-in
+    /// or folds. After an all-in a seat calls all-in or folds. The last two
+    /// seats are the small blind and the big blind. With two seats the first
+    /// seat is the small blind.
+    ///
+    /// A game of two players is solved exactly on the 169 hand classes. A
+    /// game of three or more players is solved on a seeded sample of deals,
+    /// and the result states the standard error of each value.
+    ///
+    /// Without payouts a stack is worth its chips. With payouts a stack is
+    /// worth its prize equity under the Independent Chip Model.
+    #[command(verbatim_doc_comment)]
+    Pushfold(PushfoldArgs),
+    /// Solve a heads-up subgame that starts on the flop, the turn or the river
+    ///
+    /// The board has three cards for a flop, four for a turn and five for a
+    /// river. Later board cards are dealt as chance events. Ranges are in
+    /// range notation, such as "TT+, AKs, A5s-A2s, KQo:0.5" or "AsKs, QhJh".
+    ///
+    /// Bet sizes are shares of the pot. Raise sizes are shares of the pot
+    /// after a call. The sizes apply to every street.
+    ///
+    /// The solve stops when the exploitability is at most the target or at
+    /// the iteration limit. The exploitability comes from an exact best
+    /// response.
+    #[command(verbatim_doc_comment)]
+    #[expect(
+        clippy::doc_markdown,
+        reason = "the text is printed as help, where backticks would show"
+    )]
+    Postflop(Box<PostflopArgs>),
+}
+
+/// Options for the form of the output.
+#[derive(Debug, Args)]
+pub(crate) struct OutputArgs {
+    /// Indent the JSON instead of writing it on one line
+    #[arg(long)]
+    pub(crate) pretty: bool,
+}
+
+/// The arguments of `solve pushfold`.
+#[derive(Debug, Args)]
+pub(crate) struct PushfoldArgs {
+    /// Stacks of the seats in the order in which they act
+    ///
+    /// Two to nine numbers separated by commas, such as 10,10 for two
+    /// players with 10 big blinds each. A stack counts the chips before
+    /// blinds and antes are posted.
+    #[arg(
+        long,
+        value_name = "LIST",
+        required = true,
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        value_parser = parse::finite,
+        verbatim_doc_comment,
+    )]
+    pub(crate) stacks: Vec<f64>,
+
+    /// Small blind, in the unit of the stacks
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "0.5",
+        allow_negative_numbers = true,
+        value_parser = parse::finite,
+    )]
+    pub(crate) small_blind: f64,
+
+    /// Big blind, in the unit of the stacks
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "1",
+        allow_negative_numbers = true,
+        value_parser = parse::finite,
+    )]
+    pub(crate) big_blind: f64,
+
+    /// Ante that every seat posts, in the unit of the stacks
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "0",
+        allow_negative_numbers = true,
+        value_parser = parse::finite,
+    )]
+    pub(crate) ante: f64,
+
+    /// Prizes of a tournament, starting with first place
+    ///
+    /// Numbers separated by commas, such as 50,30,20. With payouts the
+    /// values of the result are prize equities, in the unit of the
+    /// payouts.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        value_parser = parse::finite,
+        verbatim_doc_comment,
+    )]
+    pub(crate) payouts: Option<Vec<f64>>,
+
+    /// Stacks of the tournament players who are not in the hand
+    ///
+    /// A tournament has at most nine players in total.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        requires = "payouts",
+        allow_hyphen_values = true,
+        value_parser = parse::finite,
+        verbatim_doc_comment,
+    )]
+    pub(crate) other_stacks: Vec<f64>,
+
+    /// Target exploitability as a share of the blinds and antes
+    ///
+    /// The default is 0.000001 for two players and 0.01 for three or
+    /// more. With two players the exploitability is the mean of the two
+    /// gains from deviating. With more players it is the largest gain.
+    #[arg(
+        long,
+        value_name = "SHARE",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+        verbatim_doc_comment,
+    )]
+    pub(crate) target: Option<f64>,
+
+    /// Largest number of iterations
+    ///
+    /// The default is 10000 for two players and 200 for three or more.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) max_iterations: Option<u64>,
+
+    /// Number of sampled deals, for three or more players [default: 50000]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=MAX_DEALS),
+    )]
+    pub(crate) deals: Option<u32>,
+
+    /// Seed of the sample of deals, for three or more players [default: 0]
+    #[arg(long, value_name = "NUMBER", allow_negative_numbers = true)]
+    pub(crate) seed: Option<u64>,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
+}
+
+/// The arguments of `solve postflop`.
+#[derive(Debug, Args)]
+pub(crate) struct PostflopArgs {
+    /// Board cards, such as "Ks 7d 4c" or Ks7d4c3h2s
+    #[arg(long, value_name = "CARDS", value_parser = parse::board)]
+    pub(crate) board: Board,
+
+    /// Range of the player out of position, who acts first
+    #[arg(long, value_name = "RANGE", value_parser = parse::range)]
+    pub(crate) oop: RangeArg,
+
+    /// Range of the player in position, who acts last
+    #[arg(long, value_name = "RANGE", value_parser = parse::range)]
+    pub(crate) ip: RangeArg,
+
+    /// Chips in the pot at the start
+    #[arg(long, value_name = "CHIPS", allow_negative_numbers = true)]
+    pub(crate) pot: u32,
+
+    /// Chips that each player has behind at the start
+    #[arg(long, value_name = "CHIPS", allow_negative_numbers = true)]
+    pub(crate) stack: u32,
+
+    /// Bet sizes of both players, or "none"
+    #[arg(
+        long,
+        value_name = "LIST",
+        default_value = "0.33,0.75",
+        allow_hyphen_values = true,
+        value_parser = parse::sizes,
+    )]
+    pub(crate) bet_sizes: SizeList,
+
+    /// Raise sizes of both players, or "none"
+    #[arg(
+        long,
+        value_name = "LIST",
+        default_value = "0.5,1",
+        allow_hyphen_values = true,
+        value_parser = parse::sizes,
+    )]
+    pub(crate) raise_sizes: SizeList,
+
+    /// Bet sizes of the player out of position, in place of --bet-sizes
+    #[arg(long, value_name = "LIST", allow_hyphen_values = true, value_parser = parse::sizes)]
+    pub(crate) oop_bet_sizes: Option<SizeList>,
+
+    /// Raise sizes of the player out of position, in place of --raise-sizes
+    #[arg(long, value_name = "LIST", allow_hyphen_values = true, value_parser = parse::sizes)]
+    pub(crate) oop_raise_sizes: Option<SizeList>,
+
+    /// Bet sizes of the player in position, in place of --bet-sizes
+    #[arg(long, value_name = "LIST", allow_hyphen_values = true, value_parser = parse::sizes)]
+    pub(crate) ip_bet_sizes: Option<SizeList>,
+
+    /// Raise sizes of the player in position, in place of --raise-sizes
+    #[arg(long, value_name = "LIST", allow_hyphen_values = true, value_parser = parse::sizes)]
+    pub(crate) ip_raise_sizes: Option<SizeList>,
+
+    /// Raises per street, not counting the first bet
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "3",
+        allow_negative_numbers = true
+    )]
+    pub(crate) max_raises: u8,
+
+    /// Do not add an all-in to the sizes of every bet and raise
+    #[arg(long)]
+    pub(crate) no_all_in: bool,
+
+    /// Share of the pot that the house takes, from 0 to 1
+    #[arg(
+        long,
+        value_name = "RATE",
+        default_value = "0",
+        allow_negative_numbers = true,
+        value_parser = parse::finite,
+    )]
+    pub(crate) rake: f64,
+
+    /// Largest rake in chips [default: no cap]
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        requires = "rake",
+        allow_negative_numbers = true
+    )]
+    pub(crate) rake_cap: Option<u32>,
+
+    /// Target exploitability as a share of the pot
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value = "0.003",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) target: f64,
+
+    /// Largest number of iterations
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "1000",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+    )]
+    pub(crate) max_iterations: u64,
+
+    /// Largest memory of the solve
+    ///
+    /// A number of bytes with an optional unit: kB, MB and GB count in
+    /// powers of 1000, and KiB, MiB and GiB in powers of 1024. The
+    /// memory is computed before the solve starts. A spot that needs
+    /// more is refused with a message that names the needed bytes.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "1GiB",
+        value_parser = parse::memory,
+        verbatim_doc_comment,
+    )]
+    pub(crate) memory_limit: u64,
+
+    /// Number of threads
+    ///
+    /// The result does not depend on it.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "1",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) threads: u32,
+
+    /// Print only the first decision of the starting street
+    ///
+    /// Without this flag every decision of the starting street is
+    /// printed. Decisions after a dealt card are never printed.
+    #[arg(long, verbatim_doc_comment)]
+    pub(crate) root_only: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) output: OutputArgs,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn the_command_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn solve_postflop_has_the_documented_defaults() {
+        let cli = Cli::try_parse_from([
+            "reisko",
+            "solve",
+            "postflop",
+            "--board",
+            "Ks7d4c3h2s",
+            "--oop",
+            "KK",
+            "--ip",
+            "AK",
+            "--pot",
+            "100",
+            "--stack",
+            "200",
+        ])
+        .unwrap();
+        let Command::Solve {
+            spot: Spot::Postflop(args),
+        } = cli.command
+        else {
+            panic!("expected a postflop spot");
+        };
+        assert_eq!(args.bet_sizes, SizeList(vec![0.33, 0.75]));
+        assert_eq!(args.raise_sizes, SizeList(vec![0.5, 1.0]));
+        assert_eq!(args.max_raises, 3);
+        assert!(!args.no_all_in);
+        assert_eq!(args.rake.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(args.rake_cap, None);
+        assert_eq!(args.target.to_bits(), 0.003_f64.to_bits());
+        assert_eq!(args.max_iterations, 1_000);
+        assert_eq!(args.memory_limit, 1 << 30);
+        assert_eq!(args.threads, 1);
+        assert!(!args.root_only);
+        assert!(!args.output.pretty);
+    }
+
+    #[test]
+    fn solve_pushfold_reads_lists() {
+        let cli = Cli::try_parse_from([
+            "reisko",
+            "solve",
+            "pushfold",
+            "--stacks",
+            "10,12.5,8",
+            "--payouts",
+            "50,30,20",
+            "--other-stacks",
+            "20",
+        ])
+        .unwrap();
+        let Command::Solve {
+            spot: Spot::Pushfold(args),
+        } = cli.command
+        else {
+            panic!("expected a push/fold spot");
+        };
+        assert_eq!(args.stacks, [10.0, 12.5, 8.0]);
+        assert_eq!(args.payouts, Some(vec![50.0, 30.0, 20.0]));
+        assert_eq!(args.other_stacks, [20.0]);
+        assert_eq!(args.small_blind.to_bits(), 0.5_f64.to_bits());
+        assert_eq!(args.big_blind.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(args.ante.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(args.target, None);
+        assert_eq!(args.max_iterations, None);
+        assert_eq!(args.deals, None);
+        assert_eq!(args.seed, None);
+    }
+}

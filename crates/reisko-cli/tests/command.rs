@@ -1,0 +1,153 @@
+//! Tests of the command as a whole: help, version, exit status and streams.
+
+mod common;
+
+use std::process::{Command, Stdio};
+
+use common::{REISKO, TestResult, reisko};
+
+/// The arguments of `solve pushfold` as the help lists them.
+const PUSHFOLD: [&str; 11] = [
+    "--stacks <LIST>",
+    "--small-blind <CHIPS>",
+    "--big-blind <CHIPS>",
+    "--ante <CHIPS>",
+    "--payouts <LIST>",
+    "--other-stacks <LIST>",
+    "--target <SHARE>",
+    "--max-iterations <COUNT>",
+    "--deals <COUNT>",
+    "--seed <NUMBER>",
+    "--pretty",
+];
+
+/// The arguments of `solve postflop` as the help lists them.
+const POSTFLOP: [&str; 21] = [
+    "--board <CARDS>",
+    "--oop <RANGE>",
+    "--ip <RANGE>",
+    "--pot <CHIPS>",
+    "--stack <CHIPS>",
+    "--bet-sizes <LIST>",
+    "--raise-sizes <LIST>",
+    "--oop-bet-sizes <LIST>",
+    "--oop-raise-sizes <LIST>",
+    "--ip-bet-sizes <LIST>",
+    "--ip-raise-sizes <LIST>",
+    "--max-raises <COUNT>",
+    "--no-all-in",
+    "--rake <RATE>",
+    "--rake-cap <CHIPS>",
+    "--target <SHARE>",
+    "--max-iterations <COUNT>",
+    "--memory-limit <SIZE>",
+    "--threads <COUNT>",
+    "--root-only",
+    "--pretty",
+];
+
+#[test]
+fn help_goes_to_standard_output() -> TestResult {
+    let run = reisko("--help")?;
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.stderr, "");
+    assert!(run.stdout.contains("Usage: reisko <COMMAND>"), "{run:?}");
+    assert!(
+        run.stdout
+            .contains("solve  Solve a single spot and print the result as JSON")
+    );
+    assert!(run.stdout.contains("The exit status is 0 on success"));
+
+    let run = reisko("solve --help")?;
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.stderr, "");
+    assert!(
+        run.stdout
+            .contains("pushfold  Solve an all-in or fold game"),
+        "{run:?}"
+    );
+    assert!(
+        run.stdout.contains("postflop  Solve a heads-up subgame"),
+        "{run:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn every_argument_of_solve_has_a_help_text() -> TestResult {
+    for (spot, names) in [("pushfold", &PUSHFOLD[..]), ("postflop", &POSTFLOP[..])] {
+        // The short help has one line per argument: its name and its text.
+        let short = reisko(&format!("solve {spot} -h"))?;
+        assert_eq!(short.status, Some(0), "{short:?}");
+        assert_eq!(short.stderr, "");
+        for name in names {
+            let line = short
+                .stdout
+                .lines()
+                .find(|line| line.trim_start().starts_with(name))
+                .ok_or_else(|| format!("{spot} does not list {name}"))?;
+            let text = line.trim_start().trim_start_matches(name).trim();
+            assert!(text.len() > 10, "{spot} {name}: {line}");
+        }
+        // The help lists no argument that this test does not know.
+        let listed = short
+            .stdout
+            .lines()
+            .filter(|line| line.trim_start().starts_with("--"))
+            .count();
+        assert_eq!(listed, names.len(), "{spot}");
+
+        // No line of the help is wider than 100 columns, apart from the
+        // usage line.
+        let long = reisko(&format!("solve {spot} --help"))?;
+        assert_eq!(long.status, Some(0));
+        assert_eq!(long.stderr, "");
+        for line in short.stdout.lines().chain(long.stdout.lines()) {
+            assert!(line.len() <= 100 || line.starts_with("Usage: "), "{line}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_version_is_that_of_the_crate() -> TestResult {
+    let run = reisko("--version")?;
+    assert_eq!(run.status, Some(0));
+    assert_eq!(run.stderr, "");
+    assert_eq!(
+        run.stdout,
+        format!("reisko {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_command_line_without_a_known_command_is_rejected() -> TestResult {
+    for line in ["", "solve", "solve preflop", "frobnicate", "--pretty"] {
+        let run = reisko(line)?;
+        assert_eq!(run.status, Some(2), "{line}: {run:?}");
+        assert_eq!(run.stdout, "", "{line}");
+        assert!(run.stderr.contains("Usage: reisko"), "{line}: {run:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_closed_output_ends_the_command_quietly() -> TestResult {
+    // The reader closes its end of the pipe before the result is written.
+    for line in [
+        "solve pushfold --stacks 10,10,10 --deals 2000",
+        "solve postflop --help",
+    ] {
+        let mut child = Command::new(REISKO)
+            .args(line.split_whitespace())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        drop(child.stdout.take());
+        let output = child.wait_with_output()?;
+        assert_eq!(output.status.code(), Some(0), "{line}");
+        assert_eq!(String::from_utf8(output.stderr)?, "", "{line}");
+    }
+    Ok(())
+}

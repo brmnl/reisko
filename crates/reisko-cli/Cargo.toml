@@ -1,0 +1,30 @@
+[package]
+name = "reisko-cli"
+description = "Command-line tool of the Reisko GTO Solver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[[bin]]
+name = "reisko"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+reisko-cards = { workspace = true }
+reisko-cfr = { workspace = true }
+reisko-postflop = { workspace = true }
+reisko-pushfold = { workspace = true }
+reisko-ranges = { workspace = true }
+reisko-tree = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

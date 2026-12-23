@@ -1,0 +1,57 @@
+//! The error of a command.
+
+use std::io;
+
+use reisko_postflop::PostflopError;
+use reisko_pushfold::{HeadsUpError, MultiwayError};
+use reisko_tree::TreeError;
+
+/// The reason why a command failed after its command line was read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CliError {
+    /// A push/fold game of two players is invalid.
+    #[error("{0}")]
+    HeadsUp(#[from] HeadsUpError),
+    /// A push/fold game of three or more players is invalid.
+    #[error("{0}")]
+    Multiway(#[from] MultiwayError),
+    /// An option of the sample of deals was given for a game of two
+    /// players, which is solved without a sample.
+    #[error(
+        "{0} applies to three or more players; a game of two players is solved without a sample"
+    )]
+    SampleOption(&'static str),
+    /// The betting tree cannot be built.
+    #[error("the betting tree is invalid: {0}")]
+    Tree(#[from] TreeError),
+    /// The betting tree alone is larger than the memory limit.
+    #[error(
+        "the betting tree has {nodes} nodes and needs about {needed} bytes, above the memory \
+         limit of {limit} bytes; raise --memory-limit or use fewer sizes or raises"
+    )]
+    TreeMemory {
+        /// The number of nodes of the tree.
+        nodes: usize,
+        /// The estimated number of bytes of the tree.
+        needed: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+    /// The subgame cannot be set up from the board and the ranges.
+    #[error("{0}")]
+    Subgame(#[from] PostflopError),
+    /// The solve needs more memory than the limit.
+    #[error(
+        "the solve needs {needed} bytes, above the memory limit of {limit} bytes; raise \
+         --memory-limit or use fewer sizes, fewer raises or narrower ranges"
+    )]
+    SolveMemory {
+        /// The number of bytes the solve would allocate.
+        needed: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+    /// The result could not be written to standard output.
+    #[error("cannot write the result: {0}")]
+    Output(#[source] io::Error),
+}

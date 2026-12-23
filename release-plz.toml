@@ -32,6 +32,7 @@ changelog_update = true
 changelog_path = "CHANGELOG.md"
 changelog_include = [
     "reisko-cfr",
+    "reisko-cli",
     "reisko-eval",
     "reisko-postflop",
     "reisko-pushfold",
