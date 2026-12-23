@@ -145,6 +145,21 @@ impl EquityModel {
     /// Returns the equity of every hand class against a range, and 0 for a
     /// class that fits no hand of the range.
     fn equities(&self, range: &[f64]) -> Vec<f64> {
+        self.against(range).0
+    }
+
+    /// Returns the equity of every hand class against a range, and whether
+    /// the class fits a hand of the range. The equity of a class that fits
+    /// no hand is 0.
+    fn against(&self, range: &[f64]) -> (Vec<f64>, Vec<bool>) {
+        // Only the classes of the range with a weight take part. Leaving
+        // out the others does not change the sums.
+        let held: Vec<(usize, f64)> = range
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, weight)| weight > 0.0)
+            .collect();
         let rows = self
             .pairs
             .as_chunks::<CLASSES>()
@@ -153,13 +168,17 @@ impl EquityModel {
             .zip(self.wins.as_chunks::<CLASSES>().0.iter());
         rows.map(|(pairs, wins)| {
             let (mut fitting, mut won) = (0.0, 0.0);
-            for ((pairs, wins), weight) in pairs.iter().zip(wins).zip(range) {
-                fitting += pairs * weight;
-                won += wins * weight;
+            for &(class, weight) in &held {
+                fitting += pairs[class] * weight;
+                won += wins[class] * weight;
             }
-            if fitting > 0.0 { won / fitting } else { 0.0 }
+            if fitting > 0.0 {
+                (won / fitting, true)
+            } else {
+                (0.0, false)
+            }
         })
-        .collect()
+        .unzip()
     }
 }
 
@@ -184,20 +203,12 @@ impl PositionValues for EquityModel {
                 .iter()
                 .map(|equity| pot * kept * equity)
                 .collect();
-            let fits = self.equities(first);
-            let in_position = self
-                .pairs
-                .as_chunks::<CLASSES>()
-                .0
+            let (equities, fits) = self.against(first);
+            let in_position = equities
                 .iter()
-                .zip(&fits)
-                .map(|(pairs, equity)| {
-                    let fitting: f64 = pairs
-                        .iter()
-                        .zip(*first)
-                        .map(|(pairs, weight)| pairs * weight)
-                        .sum();
-                    if fitting > 0.0 {
+                .zip(fits)
+                .map(|(equity, fits)| {
+                    if fits {
                         pot * (1.0 - kept * (1.0 - equity))
                     } else {
                         0.0

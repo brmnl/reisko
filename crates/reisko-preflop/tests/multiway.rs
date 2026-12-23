@@ -425,14 +425,14 @@ fn three_players_come_close_to_an_equilibrium_of_the_sampled_game() -> TestResul
 struct Recorded {
     model: EquityModel,
     /// The pot, the stack and the number of players of every edge.
-    edges: std::cell::RefCell<Vec<(f64, f64, usize)>>,
+    edges: std::sync::Mutex<Vec<(f64, f64, usize)>>,
 }
 
 impl PositionValues for Recorded {
     fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
-        self.edges
-            .borrow_mut()
-            .push((edge.pot(), edge.stack(), edge.players()));
+        if let Ok(mut edges) = self.edges.lock() {
+            edges.push((edge.pot(), edge.stack(), edge.players()));
+        }
         self.model.values(edge)
     }
 }
@@ -443,10 +443,10 @@ fn flops_are_valued_pot_by_pot() -> TestResult {
     let tree = PreflopTree::build(&table(&[2_000, 2_000, 450])?)?;
     let source = Recorded {
         model: EquityModel::new(),
-        edges: std::cell::RefCell::new(Vec::new()),
+        edges: std::sync::Mutex::new(Vec::new()),
     };
     solve_multiway(&tree, &source, &options(200, 1, 2))?;
-    let edges = source.edges.borrow();
+    let edges = source.edges.lock().map_err(|_| "the list of edges")?;
     let asked = |pot: f64, stack: f64, players: usize| {
         edges
             .iter()
@@ -469,6 +469,25 @@ fn flops_are_valued_pot_by_pot() -> TestResult {
     assert!(asked(600.0, 1_250.0, 2), "{edges:?}");
     // No pot of a flop is valued for a single seat.
     assert!(edges.iter().all(|&(_, _, players)| players >= 2));
+    Ok(())
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_number_of_threads() -> TestResult {
+    // Four players with side pots and limps: a tree large enough for
+    // several threads.
+    let config = table(&[10_000, 2_500, 10_000, 600])?.with_limp(true);
+    let tree = PreflopTree::build(&config)?;
+    assert!(tree.len() > 1_000, "{}", tree.len());
+    let model = EquityModel::new().with_position_edge(0.05)?;
+    let one = solve_multiway(&tree, &model, &options(200, 9, 8))?;
+    for threads in [2, 3, 8] {
+        let several = solve_multiway(&tree, &model, &options(200, 9, 8).with_threads(threads))?;
+        assert_eq!(several, one, "{threads} threads");
+    }
+    // No threads means one thread.
+    assert_eq!(MultiwayOptions::new().with_threads(0).threads(), 1);
+    assert_eq!(MultiwayOptions::new().threads(), 1);
     Ok(())
 }
 
