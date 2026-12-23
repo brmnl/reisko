@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use reisko_cards::Card;
+use reisko_cards::{Card, SuitPermutation};
 use reisko_eval::{HandValue, WeightedHand, evaluate_unchecked};
 use reisko_tree::Position;
 
@@ -73,6 +73,29 @@ impl Hands {
 
     pub(crate) fn len(&self) -> usize {
         self.cards.len()
+    }
+
+    /// Returns, for each hand, the index of the hand after a renaming of
+    /// suits. Returns `None` if the renaming changes the range: a renamed
+    /// hand is missing or has a different weight.
+    pub(crate) fn renamed(&self, permutation: SuitPermutation) -> Option<Vec<usize>> {
+        let index: BTreeMap<[Card; 2], usize> = self
+            .cards
+            .iter()
+            .enumerate()
+            .map(|(index, &hand)| (hand, index))
+            .collect();
+        self.cards
+            .iter()
+            .zip(&self.weights)
+            .map(|(hand, weight)| {
+                let (a, b) = (permutation.apply(hand[0]), permutation.apply(hand[1]));
+                let image = *index.get(&if a > b { [a, b] } else { [b, a] })?;
+                // Weights are compared exactly: two hands are equivalent only
+                // if the range treats them the same.
+                (self.weights[image].to_bits() == weight.to_bits()).then_some(image)
+            })
+            .collect()
     }
 
     /// Records for each hand where the same hand is in the other player's

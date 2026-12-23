@@ -6,7 +6,7 @@
 use reisko_cards::Card;
 use reisko_cfr::{Game, Player, StateKind};
 use reisko_eval::{WeightedHand, evaluate_unchecked};
-use reisko_postflop::{Solver, Subgame};
+use reisko_postflop::{NodeStrategy, Solver, Subgame};
 use reisko_tree::{NodeId, NodeKind, Position};
 
 /// A subgame written out as a game of the generic CFR engine.
@@ -18,14 +18,28 @@ use reisko_tree::{NodeId, NodeKind, Position};
 /// player's information set is their hand, the node of the tree and the
 /// cards dealt so far.
 ///
-/// The generic engine needs a zero-sum game. The payoffs of the subgame sum
-/// to the starting pot, so the utility is the payoff of the player out of
-/// position less half the pot.
+/// The generic engine needs a zero-sum game. See [`Utility`] for how the
+/// payoffs of the subgame become one.
 pub(crate) struct Explicit<'a> {
     subgame: &'a Subgame,
+    utility: Utility,
     /// The pairs of hand indices that can be dealt, with their
     /// probabilities.
     deals: Vec<([usize; 2], f64)>,
+}
+
+/// How the payoffs of a subgame become the utility of the first player of the
+/// generic engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Utility {
+    /// The payoff of the player out of position less half the starting pot.
+    /// Without rake the payoffs sum to the pot, so this game is the subgame.
+    Centered,
+    /// The payoff of one player, with the sign that makes it the first
+    /// player's utility. The other player is the adversary of this player.
+    /// The value and the best response value of this player are those of the
+    /// subgame, also with rake. Those of the other player are not.
+    Of(Position),
 }
 
 /// A state of the explicit game.
@@ -41,6 +55,10 @@ pub(crate) struct ExplicitState {
 
 impl<'a> Explicit<'a> {
     pub(crate) fn new(subgame: &'a Subgame) -> Explicit<'a> {
+        Explicit::with_utility(subgame, Utility::Centered)
+    }
+
+    pub(crate) fn with_utility(subgame: &'a Subgame, utility: Utility) -> Explicit<'a> {
         let first = subgame.hands(Position::OutOfPosition);
         let second = subgame.hands(Position::InPosition);
         let mut deals = Vec::new();
@@ -59,7 +77,11 @@ impl<'a> Explicit<'a> {
         for deal in &mut deals {
             deal.1 /= total;
         }
-        Explicit { subgame, deals }
+        Explicit {
+            subgame,
+            utility,
+            deals,
+        }
     }
 
     /// Returns the key of the information set of a hand at a node, after the
@@ -150,7 +172,11 @@ impl Game for Explicit<'_> {
         let terminal = |winner| {
             let payoffs = tree.payoffs(state.node, winner).unwrap_or([f64::NAN; 2]);
             StateKind::Terminal {
-                utility: payoffs[0] - self.subgame.starting_pot() / 2.0,
+                utility: match self.utility {
+                    Utility::Centered => payoffs[0] - self.subgame.starting_pot() / 2.0,
+                    Utility::Of(Position::OutOfPosition) => payoffs[0],
+                    Utility::Of(Position::InPosition) => -payoffs[1],
+                },
             }
         };
         match tree.nodes()[state.node].kind() {
@@ -212,7 +238,7 @@ impl Game for Explicit<'_> {
 
 /// Returns every ordered list of `count` different cards that are not on the
 /// board.
-fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
+pub(crate) fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
     let mut lists: Vec<Vec<Card>> = vec![Vec::new()];
     for _ in 0..count {
         lists = lists
@@ -235,8 +261,21 @@ fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
 /// Loads the average strategy of the vector solver into a strategy of the
 /// generic tree of the same subgame.
 pub(crate) fn transfer(solver: &Solver, tree: &reisko_cfr::GameTree) -> reisko_cfr::Strategy {
+    transfer_from(
+        solver.subgame(),
+        |node, dealt| solver.strategy_at(node, dealt),
+        tree,
+    )
+}
+
+/// Loads a strategy of a subgame into a strategy of its generic tree.
+/// `strategy_at` returns the strategy of a decision node on a board.
+pub(crate) fn transfer_from(
+    subgame: &Subgame,
+    strategy_at: impl Fn(NodeId, &[Card]) -> Option<NodeStrategy>,
+    tree: &reisko_cfr::GameTree,
+) -> reisko_cfr::Strategy {
     let mut strategy = tree.uniform_strategy();
-    let subgame = solver.subgame();
     let start = subgame.tree().config().start_street();
     for (node, tree_node) in subgame.tree().nodes().iter().enumerate() {
         let NodeKind::Decision { player, .. } = tree_node.kind() else {
@@ -246,7 +285,7 @@ pub(crate) fn transfer(solver: &Solver, tree: &reisko_cfr::GameTree) -> reisko_c
         // start of the subgame.
         let depth = tree_node.street().index() - start.index();
         for dealt in deals_of(subgame.board(), depth) {
-            let Some(node_strategy) = solver.strategy_at(node, &dealt) else {
+            let Some(node_strategy) = strategy_at(node, &dealt) else {
                 continue;
             };
             for hand in 0..subgame.hands(*player).len() {

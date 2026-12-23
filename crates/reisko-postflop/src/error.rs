@@ -17,9 +17,6 @@ pub enum PostflopError {
     /// A card occurs more than once on the board.
     #[error("duplicate card on the board: {0}")]
     DuplicateCard(Card),
-    /// The betting tree has rake, which this solver does not support yet.
-    #[error("betting trees with rake are not supported yet")]
-    RakeNotSupported,
     /// A hand of a player's range has the same card twice.
     #[error("the {0} range has a hand with the same card twice")]
     InvalidHand(Position),
