@@ -395,16 +395,34 @@ impl Solver {
         Position::ALL.map(|player| self.evaluate(player, true))
     }
 
-    /// Returns the exploitability of the average strategy in chips.
-    ///
-    /// It is the mean of what the two players gain by switching to a best
-    /// response. It is never negative, and it is zero exactly for an
-    /// equilibrium.
+    /// Returns what each player gains in chips by switching to a best
+    /// response against the other player's average strategy, the player out
+    /// of position first. A gain is never negative.
     #[must_use]
-    pub fn exploitability(&self) -> f64 {
+    pub fn gains(&self) -> [f64; 2] {
         let values = self.values();
         let best = self.best_response_values();
-        f64::midpoint(best[0] - values[0], best[1] - values[1])
+        [best[0] - values[0], best[1] - values[1]]
+    }
+
+    /// Returns the exploitability of the average strategy in chips.
+    ///
+    /// It is the mean of the two [`Solver::gains`]. It is never negative,
+    /// and it is zero exactly when no player can gain by changing their
+    /// strategy, which is a Nash equilibrium.
+    ///
+    /// # Rake
+    ///
+    /// With rake the game is not zero-sum: the two values sum to less than
+    /// the starting pot, and by a different amount in every line of play.
+    /// The exploitability keeps its meaning as the mean gain from a best
+    /// response. CFR is proven to converge to an equilibrium for zero-sum
+    /// games only. With rake, read the reported exploitability to see how
+    /// close a solve came.
+    #[must_use]
+    pub fn exploitability(&self) -> f64 {
+        let gains = self.gains();
+        f64::midpoint(gains[0], gains[1])
     }
 
     /// Returns the exploitability as a share of the starting pot.

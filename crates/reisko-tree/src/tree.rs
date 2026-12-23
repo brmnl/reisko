@@ -664,12 +664,22 @@ impl BetTree {
 
     /// Returns the rake taken from the pot at a node, in chips.
     ///
+    /// The rake is taken from the chips that both players have matched. The
+    /// part of a bet that was not called goes back to the bettor and pays no
+    /// rake. So after a fold the rake is computed from the starting pot plus
+    /// twice the chips of the player who folded.
+    ///
     /// Returns `None` if there is no node with this identifier.
     #[must_use]
     pub fn rake(&self, id: NodeId) -> Option<u32> {
         let node = self.nodes.get(id)?;
+        let matched = node.invested[0].min(node.invested[1]);
+        let raked_pot = self
+            .config
+            .starting_pot
+            .saturating_add(matched.saturating_mul(2));
         // Every subgame of this tree starts on the flop or later.
-        Some(self.config.rake.amount(node.pot, true))
+        Some(self.config.rake.amount(raked_pot, true))
     }
 
     /// Returns what each player wins or loses at a terminal node, in chips
@@ -691,7 +701,7 @@ impl BetTree {
             NodeKind::Showdown => showdown_winner,
             NodeKind::Decision { .. } | NodeKind::Chance { .. } => return None,
         };
-        let prize = f64::from(node.pot - self.config.rake.amount(node.pot, true));
+        let prize = f64::from(node.pot.saturating_sub(self.rake(id)?));
         let invested = node.invested.map(f64::from);
         Some(match winner {
             Some(Position::OutOfPosition) => [prize - invested[0], -invested[1]],
@@ -1119,11 +1129,12 @@ mod tests {
         assert_eq!(tree.payoffs(id, Some(OOP)), Some([190.0, -100.0]));
         assert_eq!(tree.payoffs(id, None), Some([45.0, 45.0]));
 
-        // After a fold the other player wins, whatever is passed in.
+        // After a fold the other player wins, whatever is passed in. The
+        // all-in was not called, so only the starting pot of 100 is raked.
         let (id, _) = walk(&tree, &[all_in, Action::Fold]);
-        assert_eq!(tree.rake(id), Some(10));
-        assert_eq!(tree.payoffs(id, None), Some([90.0, 0.0]));
-        assert_eq!(tree.payoffs(id, Some(IP)), Some([90.0, 0.0]));
+        assert_eq!(tree.rake(id), Some(5));
+        assert_eq!(tree.payoffs(id, None), Some([95.0, 0.0]));
+        assert_eq!(tree.payoffs(id, Some(IP)), Some([95.0, 0.0]));
 
         // Decisions have no payoffs, and unknown nodes have nothing.
         assert_eq!(tree.payoffs(0, None), None);

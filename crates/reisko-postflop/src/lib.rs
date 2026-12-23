@@ -10,6 +10,10 @@
 //! [`Solver::with_threads`] spreads the work below the first dealt card over
 //! several threads without changing the result.
 //!
+//! A tree can have rake. The game is then not zero-sum, so the solver
+//! reports the value and the best response gain of each player separately.
+//! See [`Solver::gains`] and [`Solver::exploitability`].
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!

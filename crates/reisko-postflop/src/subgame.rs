@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use reisko_cards::Card;
 use reisko_eval::WeightedHand;
-use reisko_tree::{BetTree, NodeKind, Position, Rake, Street};
+use reisko_tree::{BetTree, NodeKind, Position, Street};
 
 use crate::PostflopError;
 use crate::hands::{Hands, Ranking, Removal};
@@ -88,12 +88,11 @@ impl Subgame {
     ///
     /// # Errors
     ///
-    /// Returns a [`PostflopError`] if the tree has rake, if the board does
-    /// not have the number of different cards that the tree needs, if a
-    /// range has an invalid hand, an invalid weight or
-    /// a duplicate hand, if a range is empty after the board cards are
-    /// removed, or if no hand of one player can be dealt together with a
-    /// hand of the other.
+    /// Returns a [`PostflopError`] if the board does not have the number of
+    /// different cards that the tree needs, if a range has an invalid hand,
+    /// an invalid weight or a duplicate hand, if a range is empty after the
+    /// board cards are removed, or if no hand of one player can be dealt
+    /// together with a hand of the other.
     pub fn new(
         board: &[Card],
         out_of_position: &[WeightedHand],
@@ -106,9 +105,6 @@ impl Subgame {
             Street::Turn => 4,
             Street::River => 5,
         };
-        if tree.config().rake() != Rake::NONE {
-            return Err(PostflopError::RakeNotSupported);
-        }
         if board.len() != expected {
             return Err(PostflopError::BoardSize {
                 expected,
