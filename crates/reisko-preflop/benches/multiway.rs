@@ -21,16 +21,17 @@ fn bench_multiway(c: &mut Criterion) {
     let model = EquityModel::new();
     let mut group = c.benchmark_group("preflop/multiway_100bb");
     group.sample_size(10);
-    // Ten iterations and one evaluation on 2,000 deals.
-    let options = MultiwayOptions::new()
-        .with_deals(2_000)
-        .with_target(0.0)
-        .with_max_iterations(10);
-    for players in [3, 6] {
+    // A few iterations and one evaluation on a small sample: 2,000 deals
+    // for three players, 500 deals for six.
+    for (players, deals, iterations) in [(3, 2_000, 10), (6, 500, 5)] {
         let Some(tree) = tree(players) else {
             continue;
         };
-        group.bench_function(format!("{players}_players_10_iterations"), |b| {
+        let options = MultiwayOptions::new()
+            .with_deals(deals)
+            .with_target(0.0)
+            .with_max_iterations(iterations);
+        group.bench_function(format!("{players}_players_{iterations}_iterations"), |b| {
             b.iter(|| {
                 black_box(
                     solve_multiway(&tree, &model, &options).map(|solution| solution.iterations()),
