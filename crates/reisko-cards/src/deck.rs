@@ -1,6 +1,10 @@
+#[cfg(feature = "shuffle")]
 use rand::Rng;
+#[cfg(feature = "shuffle")]
 use rand::SeedableRng;
+#[cfg(feature = "shuffle")]
 use rand::rngs::ChaCha20Rng;
+#[cfg(feature = "shuffle")]
 use rand::seq::SliceRandom;
 
 use crate::{Card, ParseCardError};
@@ -12,26 +16,28 @@ use crate::{Card, ParseCardError};
 ///
 /// # Shuffles
 ///
-/// - [`Deck::shuffled_seeded`] is reproducible. The same seed gives the same
+/// The shuffles need the feature `shuffle`, which is on by default.
+///
+/// - `Deck::shuffled_seeded` is reproducible. The same seed gives the same
 ///   order on every platform and in every version of this crate.
-/// - [`Deck::shuffled_secure`] uses a cryptographically secure generator
+/// - `Deck::shuffled_secure` uses a cryptographically secure generator
 ///   seeded by the operating system. Store the resulting [`Deck::codes`] to
 ///   replay it.
-/// - [`Deck::shuffled_with`] uses a generator supplied by the caller.
+/// - `Deck::shuffled_with` uses a generator supplied by the caller.
 ///
 /// # Examples
 ///
 /// ```
-/// use reisko_cards::Deck;
+/// use reisko_cards::{Card, Deck};
 ///
-/// let mut deck = Deck::shuffled_seeded(42);
+/// let mut deck = Deck::standard();
 /// let hand = deck.draw(2)?;
-/// assert_eq!(hand.len(), 2);
+/// assert_eq!(hand, Card::parse_list("2c 2d")?);
 /// assert_eq!(deck.len(), 50);
 ///
-/// // The same seed gives the same deal.
-/// assert_eq!(Deck::shuffled_seeded(42).draw(2)?, hand);
-/// # Ok::<(), reisko_cards::DrawError>(())
+/// // The order of a deck can be stored and restored.
+/// assert_eq!(Deck::from_codes(&deck.codes())?, deck);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Deck {
@@ -87,6 +93,22 @@ impl Deck {
     /// `seed_from_u64(seed)` drives the Fisher-Yates shuffle of version 0.10
     /// of the `rand` crate over the standard deck. Snapshot tests pin the
     /// output, so a stored seed replays the same deal in later versions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use reisko_cards::Deck;
+    ///
+    /// let mut deck = Deck::shuffled_seeded(42);
+    /// let hand = deck.draw(2)?;
+    /// assert_eq!(hand.len(), 2);
+    /// assert_eq!(deck.len(), 50);
+    ///
+    /// // The same seed gives the same deal.
+    /// assert_eq!(Deck::shuffled_seeded(42).draw(2)?, hand);
+    /// # Ok::<(), reisko_cards::DrawError>(())
+    /// ```
+    #[cfg(feature = "shuffle")]
     #[must_use]
     pub fn shuffled_seeded(seed: u64) -> Deck {
         Deck::shuffled_with(&mut ChaCha20Rng::seed_from_u64(seed))
@@ -96,12 +118,14 @@ impl Deck {
     /// that is seeded by the operating system.
     ///
     /// The result is not reproducible. Store [`Deck::codes`] to replay it.
+    #[cfg(feature = "shuffle")]
     #[must_use]
     pub fn shuffled_secure() -> Deck {
         Deck::shuffled_with(&mut rand::rng())
     }
 
     /// Returns a full deck shuffled with the given random number generator.
+    #[cfg(feature = "shuffle")]
     #[must_use]
     pub fn shuffled_with<R: Rng + ?Sized>(rng: &mut R) -> Deck {
         let mut cards: Vec<Card> = Card::all().collect();
@@ -281,16 +305,28 @@ mod tests {
     }
 
     #[test]
+    fn codes_round_trip_for_a_deck_in_another_order() {
+        let mut cards: Vec<Card> = Card::all().collect();
+        cards.reverse();
+        let deck = Deck::from_cards(cards).unwrap();
+        assert_eq!(deck.codes()[0], "As");
+        assert_eq!(Deck::from_codes(&deck.codes()).unwrap(), deck);
+    }
+
+    #[cfg(feature = "shuffle")]
+    #[test]
     fn codes_round_trip_for_replay() {
         let deck = Deck::shuffled_secure();
         assert_eq!(Deck::from_codes(&deck.codes()).unwrap(), deck);
     }
 
+    #[cfg(feature = "shuffle")]
     #[test]
     fn secure_shuffles_differ() {
         assert_ne!(Deck::shuffled_secure(), Deck::shuffled_secure());
     }
 
+    #[cfg(feature = "shuffle")]
     #[test]
     fn shuffle_with_a_generator_matches_the_seeded_shuffle() {
         let mut rng = ChaCha20Rng::seed_from_u64(7);
