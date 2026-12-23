@@ -285,7 +285,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 | `reisko-cfr` | Generic CFR engine (Discounted CFR) for small games, best response, exploitability | nothing |
 | `reisko-pushfold` | All-in or fold solver with chip EV and ICM | `reisko-eval`, `reisko-ranges` |
 | `reisko-postflop` | Heads-up postflop solver on ranges and live subgame solving | `reisko-cfr`, `reisko-tree`, `reisko-eval` |
-| `reisko-preflop` | Preflop solver with ICM option, library leaves and the multiway estimate | `reisko-cfr`, `reisko-values` |
+| `reisko-preflop` | Preflop solver with ICM option, library leaves and the multiway estimate | `reisko-cfr`, `reisko-ranges`, `reisko-pushfold`, `reisko-values` |
 | `reisko-store` | Storage format: writer, manifest, compression | `reisko-tree`, `reisko-cards` |
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |
 | `reisko-values` | The position-value interface and its library and estimate implementations | `reisko-ranges`, `reisko-pushfold`, `reisko-reader` |

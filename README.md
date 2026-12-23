@@ -22,7 +22,9 @@ Crates so far:
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9
-  players, with blinds, antes, a straddle and raise sizes per seat.
+  players, with blinds, antes, a straddle and raise sizes per seat, and a
+  solver for two players on the 169 hand classes that reports its
+  exploitability.
 - `reisko-pushfold`: push/fold solvers for heads-up and for 3 to 9 players
   with chip or ICM values, ICM prize equity (Malmuth-Harville) for 2 to 9
   players, and the exact preflop all-in equity between the 169 hand classes.

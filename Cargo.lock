@@ -489,7 +489,12 @@ dependencies = [
 name = "reisko-preflop"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "proptest",
+ "reisko-cfr",
+ "reisko-pushfold",
+ "reisko-ranges",
+ "reisko-values",
  "thiserror",
 ]
 

@@ -26,6 +26,7 @@ reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
 reisko-ranges = { version = "0.1.0", path = "crates/reisko-ranges" }
 reisko-store = { version = "0.1.0", path = "crates/reisko-store" }
 reisko-tree = { version = "0.1.0", path = "crates/reisko-tree" }
+reisko-values = { version = "0.1.0", path = "crates/reisko-values" }
 
 # Without colors, suggestions and terminal detection, which need more
 # packages.
@@ -66,6 +67,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.reisko-postflop]
+opt-level = 3
+
+[profile.dev.package.reisko-preflop]
 opt-level = 3
 
 [profile.dev.package.reisko-pushfold]
