@@ -74,6 +74,24 @@ toolchain and `cargo-fuzz`. Run one with
 - Snapshot tests pin outputs that stored data depends on. Do not update a
   snapshot without explaining why the output changed.
 
+## Practical notes
+
+- Clippy also checks tests and benchmarks. `unwrap` and `expect` are allowed
+  only inside `#[test]` functions and `#[cfg(test)]` modules. Helper functions
+  in `tests/` and `benches/` must do without them.
+- Helpers shared by integration tests live in `tests/common/mod.rs`, with
+  `pub(crate)` items and `#![allow(dead_code)]`.
+- A crate with criterion benchmarks sets `bench = false` under `[lib]`, and
+  each benchmark file starts with `#![allow(missing_docs)]`.
+- An `#[allow]` or `#[expect]` carries a reason. Prefer `#[expect]`.
+- Public documentation must not link to private items. Put a definition that
+  users need on a public item.
+- Errors keep only a bounded part of rejected input.
+- A new dependency goes into `[workspace.dependencies]`. Commit the changed
+  `Cargo.lock` and run the cargo commands with `--locked` before pushing.
+- A project term that `typos` flags goes into `_typos.toml` with a comment.
+- Source files are ASCII. Write other characters as escapes.
+
 ## Security
 
 - Never commit secrets, tokens, keys, credentials, `.env` files, personal data
