@@ -35,6 +35,7 @@ changelog_include = [
     "reisko-cli",
     "reisko-eval",
     "reisko-postflop",
+    "reisko-preflop",
     "reisko-pushfold",
     "reisko-ranges",
     "reisko-reader",

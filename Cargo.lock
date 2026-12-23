@@ -486,6 +486,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-preflop"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-pushfold"
 version = "0.1.0"
 dependencies = [
