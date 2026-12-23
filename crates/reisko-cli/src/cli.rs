@@ -328,8 +328,10 @@ pub(crate) struct BenchArgs {
     #[arg(long)]
     pub(crate) quick: bool,
 
-    /// Case to run; can be given more than once [default: all]
-    #[arg(long = "case", value_name = "CASE", value_enum)]
+    /// Case to run [default: all]
+    ///
+    /// The flag can be given more than once.
+    #[arg(long = "case", value_name = "CASE", value_enum, verbatim_doc_comment)]
     pub(crate) cases: Vec<BenchCase>,
 
     /// Number of threads that work on a subgame [default: all cores]

@@ -24,7 +24,7 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
     let cores = std::thread::available_parallelism()?.get();
     assert_eq!(result["machine"]["cores"], json!(cores));
     if cfg!(target_os = "linux") {
-        assert!(!text(&result, "/machine/processor")?.is_empty());
+        assert_ne!(text(&result, "/machine/processor")?, "");
         assert!(number(&result, "/machine/memory_bytes")? > 1e8);
     }
 
@@ -36,7 +36,10 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
     let river = &subgames[0];
     assert_eq!(river["case"], json!("river"));
     assert_eq!(river["board"], json!("Ks7d4c3h2s"));
-    assert_eq!(river["hands"], json!({ "out_of_position": 422, "in_position": 511 }));
+    assert_eq!(
+        river["hands"],
+        json!({ "out_of_position": 422, "in_position": 511 })
+    );
     assert_eq!(river["nodes"], json!(207));
     assert_eq!(river["skipped"], Value::Null);
     assert_eq!(river["seconds_per_iteration"], Value::Null);
@@ -47,7 +50,10 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
     assert_eq!(river["solve"]["converged"], json!(true));
     assert!(number(river, "/solve/exploitability_share")? <= 0.003);
     let iterations = river["solve"]["iterations"].as_u64().ok_or("iterations")?;
-    assert!(iterations >= 100 && iterations <= 1_000 && iterations % 10 == 0, "{iterations}");
+    assert!(
+        (100..=1_000).contains(&iterations) && iterations.is_multiple_of(10),
+        "{iterations}"
+    );
     let seconds = number(river, "/solve/seconds")?;
     assert!(seconds > 0.0 && seconds < 120.0, "{seconds}");
     let per_iteration = number(river, "/solve/seconds_per_iteration")?;
@@ -62,9 +68,16 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
     assert_eq!(lookup["blocks"], json!(60 * 4 * 2));
     assert_eq!(lookup["lookups"], json!(2_000));
     assert!(number(lookup, "/pack_bytes")? > 3e6);
-    for field in ["/open_microseconds", "/frequencies_microseconds", "/values_microseconds"] {
+    for field in [
+        "/open_microseconds",
+        "/frequencies_microseconds",
+        "/values_microseconds",
+    ] {
         let microseconds = number(lookup, field)?;
-        assert!(microseconds > 0.0 && microseconds < 1e6, "{field}: {microseconds}");
+        assert!(
+            microseconds > 0.0 && microseconds < 1e6,
+            "{field}: {microseconds}"
+        );
     }
     Ok(())
 }
@@ -83,9 +96,7 @@ fn a_subgame_above_the_memory_limit_is_not_run() -> TestResult {
     assert_eq!(turn["nodes"], json!(1_716));
     let needed = turn["memory_bytes"].as_u64().ok_or("the memory")?;
     assert!(needed > 100 << 20, "{needed}");
-    let reason = format!(
-        "the solve needs {needed} bytes, above the memory limit of 1048576 bytes"
-    );
+    let reason = format!("the solve needs {needed} bytes, above the memory limit of 1048576 bytes");
     assert_eq!(turn["skipped"], json!(reason));
     assert_eq!(turn["solve"], Value::Null);
     assert_eq!(turn["seconds_per_iteration"], Value::Null);
@@ -119,7 +130,16 @@ fn the_river_is_solved_as_text_and_the_pack_is_removed() -> TestResult {
     // system, which is a directory of this test here.
     let directory = directory("bench")?;
     let output = Command::new(REISKO)
-        .args(["bench", "--quick", "--case", "river", "--case", "lookup", "--threads", "1"])
+        .args([
+            "bench",
+            "--quick",
+            "--case",
+            "river",
+            "--case",
+            "lookup",
+            "--threads",
+            "1",
+        ])
         .env("TMPDIR", &directory)
         .output()?;
     assert_eq!(output.status.code(), Some(0));
@@ -130,8 +150,14 @@ fn the_river_is_solved_as_text_and_the_pack_is_removed() -> TestResult {
     assert!(lines[2].ends_with(" MiB of stored values"), "{}", lines[2]);
     assert!(lines[3].starts_with("  solved to 0.2"), "{}", lines[3]);
     assert!(lines[3].contains(" percent of the pot in "), "{}", lines[3]);
-    assert!(lines[3].ends_with(" s per iteration with its checks"), "{}", lines[3]);
-    let lookup = lines.iter().position(|line| line.starts_with("lookup: pack of "));
+    assert!(
+        lines[3].ends_with(" s per iteration with its checks"),
+        "{}",
+        lines[3]
+    );
+    let lookup = lines
+        .iter()
+        .position(|line| line.starts_with("lookup: pack of "));
     let lookup = lookup.ok_or("the lookup case")?;
     assert!(lines[lookup].contains(" with 480 blocks of 60 flops, opened in "));
     assert!(lines[lookup + 1].contains(" microseconds per lookup of frequencies and "));
@@ -144,9 +170,15 @@ fn the_river_is_solved_as_text_and_the_pack_is_removed() -> TestResult {
 #[test]
 fn invalid_command_lines_are_rejected() -> TestResult {
     let cases = [
-        ("--case preflop", "invalid value 'preflop' for '--case <CASE>'"),
+        (
+            "--case preflop",
+            "invalid value 'preflop' for '--case <CASE>'",
+        ),
         ("--threads 0", "invalid value '0' for '--threads <COUNT>'"),
-        ("--memory-limit much", "expected a number of bytes with an optional unit"),
+        (
+            "--memory-limit much",
+            "expected a number of bytes with an optional unit",
+        ),
         ("river", "unexpected argument 'river'"),
     ];
     for (arguments, message) in cases {
