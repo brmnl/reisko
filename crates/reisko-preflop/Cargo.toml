@@ -32,5 +32,9 @@ proptest = { workspace = true }
 name = "heads_up"
 harness = false
 
+[[bench]]
+name = "multiway"
+harness = false
+
 [lints]
 workspace = true

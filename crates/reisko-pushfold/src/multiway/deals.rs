@@ -12,9 +12,30 @@ use crate::equity_table::class_index;
 /// ranks.
 pub(crate) const RANK_BITS: usize = 4;
 
-/// A list of deals. Each deal gives every seat a hand class and orders the
-/// hands of all seats at a showdown.
-pub(crate) struct Deals {
+/// A seeded sample of deals: the deals that [`MultiwayGame`] is solved on.
+///
+/// Each deal gives every seat a hand and adds a board. The sample keeps the
+/// hand class of every seat and the order of the hands at a showdown on the
+/// board. Every deal is drawn from a full deck, independently of the others.
+/// The same arguments give the same deals on every machine.
+///
+/// [`MultiwayGame`]: crate::MultiwayGame
+///
+/// # Examples
+///
+/// ```
+/// use reisko_pushfold::Deals;
+///
+/// let deals = Deals::new(3, 1_000, 7).ok_or("2 to 9 seats")?;
+/// assert_eq!((deals.seats(), deals.len()), (3, 1_000));
+/// // A class is an index into `HandClass::all()`.
+/// assert!(deals.class(0, 2) < Some(169));
+/// // The best hand of a deal has rank 0.
+/// assert!((0..3).any(|seat| deals.rank(0, seat) == Some(0)));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deals {
     /// The number of seats.
     pub(crate) seats: usize,
     /// The index of the hand class of each seat, deal by deal.
@@ -28,6 +49,55 @@ pub(crate) struct Deals {
 impl Deals {
     /// Deals hole cards to every seat and a board, `count` times, with a
     /// generator seeded by `seed`.
+    ///
+    /// Returns `None` if the number of seats is not from 2 to 9.
+    #[must_use]
+    pub fn new(seats: usize, count: usize, seed: u64) -> Option<Deals> {
+        (2..=crate::MAX_PLAYERS)
+            .contains(&seats)
+            .then(|| Deals::sample(seats, count, seed))
+    }
+
+    /// Returns the number of seats.
+    #[must_use]
+    pub const fn seats(&self) -> usize {
+        self.seats
+    }
+
+    /// Returns the number of deals.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.ranks.len()
+    }
+
+    /// Returns `true` if the sample has no deals.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ranks.is_empty()
+    }
+
+    /// Returns the hand class of a seat in a deal, as its position in
+    /// [`HandClass::all`], or `None` if there is no such deal or seat.
+    #[must_use]
+    pub fn class(&self, deal: usize, seat: usize) -> Option<usize> {
+        (deal < self.len() && seat < self.seats).then(|| self.classes[deal * self.seats + seat])
+    }
+
+    /// Returns the showdown rank of a seat in a deal, or `None` if there is
+    /// no such deal or seat. Rank 0 is the best hand. Equal hands have
+    /// equal ranks, and the ranks of a deal have no gaps.
+    #[must_use]
+    pub fn rank(&self, deal: usize, seat: usize) -> Option<u8> {
+        (deal < self.len() && seat < self.seats).then(|| rank_of(self.ranks[deal], seat))
+    }
+
+    /// Returns the class index of a seat in a deal that exists.
+    pub(crate) fn class_at(&self, deal: usize, seat: usize) -> usize {
+        self.classes[deal * self.seats + seat]
+    }
+
+    /// Deals hole cards to every seat and a board, `count` times, with a
+    /// generator seeded by `seed`. The number of seats must be valid.
     ///
     /// Every deal is drawn from a full deck, independently of the others.
     /// The same arguments give the same deals.
@@ -63,16 +133,6 @@ impl Deals {
             classes,
             ranks,
         }
-    }
-
-    /// Returns the number of deals.
-    pub(crate) fn len(&self) -> usize {
-        self.ranks.len()
-    }
-
-    /// Returns the class index of a seat in a deal.
-    pub(crate) fn class(&self, deal: usize, seat: usize) -> usize {
-        self.classes[deal * self.seats + seat]
     }
 }
 
@@ -165,7 +225,7 @@ mod tests {
         let deals = Deals::sample(5, 20_000, 3);
         let aces = class_index("AA".parse().unwrap());
         for deal in 0..deals.len() {
-            let holders = (0..5).filter(|&seat| deals.class(deal, seat) == aces);
+            let holders = (0..5).filter(|&seat| deals.class_at(deal, seat) == aces);
             assert!(holders.count() <= 2);
 
             let ranks: Vec<u8> = (0..5)
@@ -187,7 +247,7 @@ mod tests {
         let aces = class_index("AA".parse().unwrap());
         let (mut held, mut won) = (0.0, 0.0);
         for deal in 0..deals.len() {
-            if deals.class(deal, 0) == aces && deals.class(deal, 1) != aces {
+            if deals.class_at(deal, 0) == aces && deals.class_at(deal, 1) != aces {
                 held += 1.0;
                 if rank_of(deals.ranks[deal], 0) < rank_of(deals.ranks[deal], 1) {
                     won += 1.0;

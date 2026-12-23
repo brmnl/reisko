@@ -39,6 +39,17 @@ pub enum PreflopError {
     /// players.
     #[error("the tree has {0} players, but this solver needs 2")]
     NotHeadsUp(usize),
+    /// The sample of deals is empty or too large.
+    #[error("a sample needs 1 to 4,294,967,295 deals, not {0}")]
+    InvalidDeals(usize),
+    /// The solve needs more memory than the limit allows.
+    #[error("the solve needs {needed} bytes, but the limit is {limit} bytes")]
+    MemoryLimit {
+        /// The bytes that the tables and the sample need.
+        needed: usize,
+        /// The limit in bytes.
+        limit: usize,
+    },
     /// The source of position values could not value a flop.
     #[error("a flop could not be valued: {0}")]
     Values(#[from] reisko_values::ValueError),

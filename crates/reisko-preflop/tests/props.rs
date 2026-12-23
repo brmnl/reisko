@@ -1,10 +1,10 @@
-//! Property tests of the preflop betting tree and the heads-up solver on
-//! random tables.
+//! Property tests of the preflop betting tree and the solvers on random
+//! tables.
 
 use proptest::prelude::*;
 use reisko_preflop::{
-    PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind, PreflopTree, RaiseSizes,
-    SolveOptions, solve_heads_up,
+    MultiwayOptions, PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind, PreflopTree,
+    RaiseSizes, SolveOptions, solve_heads_up, solve_multiway,
 };
 use reisko_ranges::HandClass;
 use reisko_values::EquityModel;
@@ -292,6 +292,92 @@ proptest! {
         prop_assert!(solution.gains().iter().all(|gain| *gain > -1e-9));
         // The same input gives the same output.
         let again = solve_heads_up(&tree, &model, &options).map_err(|error| fail(&error))?;
+        prop_assert_eq!(again, solution);
+    }
+}
+
+/// A random table of three or four players.
+fn multiway() -> impl Strategy<Value = Option<PreflopConfig>> {
+    (3usize..=4).prop_flat_map(|players| {
+        (
+            proptest::collection::vec(
+                proptest::sample::select(vec![150u32, 400, 1_000, 2_500, 10_000]),
+                players,
+            ),
+            proptest::sample::select(vec![0u32, 10]),
+            sizes(),
+            any::<bool>(),
+            any::<bool>(),
+        )
+            .prop_map(move |(stacks, ante, sizes, limp, all_in)| {
+                PreflopConfig::new(players, 10_000, 50, 100)
+                    .and_then(|config| config.with_ante(ante))
+                    .and_then(|config| config.with_stacks(&stacks))
+                    .and_then(|config| config.with_sizes(&sizes))
+                    .map(|config| {
+                        config
+                            .with_limp(limp)
+                            .with_all_in(all_in)
+                            .with_max_nodes(3_000)
+                    })
+                    .ok()
+            })
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn a_multiway_solution_is_a_strategy_with_consistent_values(
+        table in multiway(),
+        count in 0u64..8,
+        seed in 0u64..1_000,
+        rake in proptest::sample::select(vec![0.0, 0.05]),
+    ) {
+        let Some(config) = table else { return Ok(()); };
+        let fail = |error: &dyn std::fmt::Display| TestCaseError::fail(error.to_string());
+        let tree = match PreflopTree::build(&config) {
+            Ok(tree) => tree,
+            Err(PreflopError::TooManyNodes(_)) => return Ok(()),
+            Err(error) => return Err(fail(&error)),
+        };
+        let model = EquityModel::new().with_rake(rake, 300.0).map_err(|error| fail(&error))?;
+        let options = MultiwayOptions::new()
+            .with_deals(120)
+            .with_seed(seed)
+            .with_target(0.0)
+            .with_max_iterations(count);
+        let solution = solve_multiway(&tree, &model, &options).map_err(|error| fail(&error))?;
+        prop_assert!(solution.converged() || solution.iterations() == count);
+        prop_assert_eq!(solution.values().len(), config.players());
+
+        // Strategies sum to one, and no action is taken less than once in
+        // a thousand times.
+        for node in 0..tree.len() {
+            let Some(decision) = solution.decision(node) else { continue; };
+            for hand in 0..HandClass::COUNT {
+                let mut total = 0.0;
+                for action in 0..decision.actions().len() {
+                    let frequency = decision.frequencies(action).map_or(f64::NAN, |list| list[hand]);
+                    prop_assert!(frequency == 0.0 || (0.001..=1.0).contains(&frequency));
+                    total += frequency;
+                    let value = decision.values(action).map_or(f64::NAN, |list| list[hand]);
+                    prop_assert!(value.is_finite());
+                }
+                prop_assert!((total - 1.0).abs() < 1e-9);
+            }
+        }
+        // A best strategy of a seat never does worse than its strategy.
+        prop_assert!(solution.gains().iter().all(|gain| *gain >= 0.0));
+        prop_assert!(solution.values().iter().all(|value| value.is_finite()));
+        // A tree without flops conserves the chips in every deal.
+        let flops = tree.nodes().iter().any(|node| matches!(node.kind(), PreflopNodeKind::Flop));
+        if !flops {
+            prop_assert!(solution.values().iter().sum::<f64>().abs() < 1e-9);
+        }
+        // The same input gives the same output.
+        let again = solve_multiway(&tree, &model, &options).map_err(|error| fail(&error))?;
         prop_assert_eq!(again, solution);
     }
 }
