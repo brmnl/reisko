@@ -106,6 +106,7 @@ pub struct SolveReport {
     gains: [f64; 2],
     pot: f64,
     converged: bool,
+    stopped: bool,
 }
 
 impl SolveReport {
@@ -148,6 +149,13 @@ impl SolveReport {
     #[must_use]
     pub const fn converged(&self) -> bool {
         self.converged
+    }
+
+    /// Returns `true` if the caller's check stopped the solve before a
+    /// stopping rule of the options applied. See [`Solver::solve_until`].
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.stopped
     }
 }
 
@@ -201,26 +209,93 @@ impl Solver {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn solve(&mut self, options: &SolveOptions) -> SolveReport {
+        self.solve_until(options, |_| false)
+    }
+
+    /// Runs like [`Solver::solve`], and stops early when the caller says so.
+    ///
+    /// `stop` is asked before every iteration, with the number of iterations
+    /// run so far. When it returns `true`, the solve ends at once and
+    /// reports the exploitability that was reached, with
+    /// [`SolveReport::stopped`] set.
+    ///
+    /// This is how a live solve gets a time limit or is canceled: the check
+    /// compares the caller's clock with a deadline, or reads a flag that
+    /// another thread sets. The solver itself reads no clock. One iteration
+    /// is the longest time between two checks.
+    ///
+    /// A solve that was stopped can go on with another call. Its result then
+    /// equals the result of a solve that was never stopped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use reisko_cards::Card;
+    /// use reisko_cfr::Discount;
+    /// use reisko_postflop::{SolveOptions, Solver, Subgame};
+    /// use reisko_tree::{BetTree, Street, TreeConfig};
+    ///
+    /// let hand = |codes: &str| -> Result<([Card; 2], f64), reisko_cards::ParseCardError> {
+    ///     let cards = Card::parse_list(codes)?;
+    ///     Ok(([cards[0], cards[1]], 1.0))
+    /// };
+    /// let subgame = Subgame::new(
+    ///     &Card::parse_list("Ks 7d 4c 3h 2s")?,
+    ///     &[hand("Kc Kd")?, hand("Ah Qh")?, hand("Qh Jh")?],
+    ///     &[hand("Ad Kh")?, hand("7h 7c")?, hand("9h 8h")?],
+    ///     BetTree::build(&TreeConfig::new(Street::River, 100, 200))?,
+    /// )?;
+    /// let mut solver = Solver::new(subgame, Discount::dcfr());
+    ///
+    /// // A budget of 25 iterations, however far the solve has come.
+    /// let options = SolveOptions::new().with_target(0.0);
+    /// let report = solver.solve_until(&options, |iterations| iterations >= 25);
+    /// assert!(report.stopped());
+    /// assert_eq!(report.iterations(), 25);
+    /// assert!(report.exploitability() >= 0.0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn solve_until(
+        &mut self,
+        options: &SolveOptions,
+        mut stop: impl FnMut(u64) -> bool,
+    ) -> SolveReport {
         let interval = options.check_interval.max(1);
         let pot = self.subgame().starting_pot();
-        loop {
-            let (values, best) = self.outcomes();
+        let report = |solver: &Solver, stopped: bool| {
+            let (values, best) = solver.outcomes();
             let gains = [best[0] - values[0], best[1] - values[1]];
-            let converged = f64::midpoint(gains[0], gains[1]) <= options.target * pot;
-            let iterations = self.iterations();
-            if converged || iterations >= options.max_iterations {
-                return SolveReport {
-                    iterations,
-                    values,
-                    gains,
-                    pot,
-                    converged,
-                };
+            SolveReport {
+                iterations: solver.iterations(),
+                values,
+                gains,
+                pot,
+                converged: f64::midpoint(gains[0], gains[1]) <= options.target * pot,
+                stopped,
             }
-            let next_check = (iterations / interval)
+        };
+        loop {
+            let reached = report(self, false);
+            if reached.converged || reached.iterations >= options.max_iterations {
+                return reached;
+            }
+            let next_check = (reached.iterations / interval)
                 .saturating_add(1)
-                .saturating_mul(interval);
-            self.run(next_check.min(options.max_iterations) - iterations);
+                .saturating_mul(interval)
+                .min(options.max_iterations);
+            while self.iterations() < next_check {
+                if stop(self.iterations()) {
+                    // Nothing ran since the check above.
+                    if self.iterations() == reached.iterations {
+                        return SolveReport {
+                            stopped: true,
+                            ..reached
+                        };
+                    }
+                    return report(self, true);
+                }
+                self.run(1);
+            }
         }
     }
 }

@@ -39,6 +39,11 @@
 //! strategy of a player, played after the stored strategy above the node,
 //! cannot be exploited more than the stored solution.
 //!
+//! A live solve has budgets: an iteration limit in [`SolveOptions`], a
+//! memory limit with [`Solver::with_memory_limit`], and a check that the
+//! caller passes to [`Solver::solve_until`] for a time limit or to cancel.
+//! A [`LiveKey`] names a live solve, so that results can be cached.
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
@@ -78,12 +83,14 @@
 mod control;
 mod error;
 mod hands;
+mod live;
 mod simplify;
 mod solver;
 mod subgame;
 
 pub use control::{SolveOptions, SolveReport};
 pub use error::PostflopError;
+pub use live::LiveKey;
 pub use simplify::{Simplification, SimplifiedStrategy};
 pub use solver::{NodeStrategy, NodeValues, Solver};
 pub use subgame::Subgame;

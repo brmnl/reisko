@@ -7,9 +7,9 @@ use proptest::prelude::*;
 use reisko_cards::Card;
 use reisko_cfr::Discount;
 use reisko_eval::WeightedHand;
-use reisko_postflop::{NodeStrategy, SolveOptions, Solver, Subgame};
+use reisko_postflop::{LiveKey, NodeStrategy, SolveOptions, Solver, Subgame};
 use reisko_ranges::HandRange;
-use reisko_tree::{BetSizes, BetTree, Street, TreeConfig};
+use reisko_tree::{Action, BetSizes, BetTree, Position, Street, TreeConfig};
 
 fn notation(text: &str) -> Vec<WeightedHand> {
     text.parse::<HandRange>()
@@ -181,6 +181,199 @@ fn a_solve_is_reproducible_for_every_number_of_threads() {
     assert_eq!(solve(1), expected);
     assert_eq!(solve(2), expected);
     assert_eq!(solve(5), expected);
+}
+
+#[test]
+fn the_caller_can_stop_a_solve() {
+    let options = SolveOptions::new().with_target(0.0);
+    let fresh = || Solver::new(river().unwrap(), Discount::dcfr());
+
+    // A budget of 25 iterations.
+    let mut solver = fresh();
+    let mut asked = Vec::new();
+    let report = solver.solve_until(&options, |iterations| {
+        asked.push(iterations);
+        iterations >= 25
+    });
+    assert!(report.stopped());
+    assert!(!report.converged());
+    assert_eq!(report.iterations(), 25);
+    assert_eq!(solver.iterations(), 25);
+    // The check is asked once before every iteration.
+    assert_eq!(asked, (0..=25).collect::<Vec<u64>>());
+    // The report states what was reached, and the solve is the same as
+    // without the check.
+    assert_eq!(report.values(), solver.values());
+    assert!((report.exploitability() - solver.exploitability()).abs() < 1e-12);
+    let mut plain = fresh();
+    plain.run(25);
+    assert_eq!(strategies(&solver), strategies(&plain));
+
+    // Stopped before the first iteration, and at a check of the
+    // exploitability.
+    for budget in [0, 20] {
+        let mut solver = fresh();
+        let report = solver.solve_until(&options, |iterations| iterations >= budget);
+        assert!(report.stopped());
+        assert_eq!(report.iterations(), budget);
+        assert!((report.exploitability() - solver.exploitability()).abs() < 1e-12);
+    }
+
+    // A time limit is a check against the caller's clock. This clock ticks
+    // three times per question, and the deadline is at 40.
+    let mut clock = 0;
+    let mut solver = fresh();
+    let report = solver.solve_until(&options, |_| {
+        clock += 3;
+        clock > 40
+    });
+    assert!(report.stopped());
+    assert_eq!(report.iterations(), 13);
+}
+
+#[test]
+fn a_stopping_rule_comes_before_the_caller() {
+    let fresh = || Solver::new(river().unwrap(), Discount::dcfr());
+    // The target is reached before the caller would stop.
+    let mut solver = fresh();
+    let expected = fresh().solve(&SolveOptions::new());
+    let report = solver.solve_until(&SolveOptions::new(), |iterations| iterations >= 10_000);
+    assert!(report.converged());
+    assert!(!report.stopped());
+    assert_eq!(report, expected);
+    // The iteration limit is reached before the caller would stop.
+    let options = SolveOptions::new().with_target(0.0).with_max_iterations(30);
+    let mut solver = fresh();
+    let report = solver.solve_until(&options, |iterations| iterations >= 31);
+    assert!(!report.stopped());
+    assert_eq!(report.iterations(), 30);
+    // A check that never stops gives the plain solve.
+    assert_eq!(
+        fresh().solve_until(&options, |_| false),
+        fresh().solve(&options)
+    );
+}
+
+#[test]
+fn a_stopped_solve_goes_on_to_the_same_result() {
+    let options = SolveOptions::new().with_target(0.002);
+    let mut single = Solver::new(river().unwrap(), Discount::dcfr());
+    let expected = single.solve(&options);
+    assert!(expected.converged() && !expected.stopped());
+    assert!(expected.iterations() > 40);
+
+    // Stopped between two checks of the exploitability, twice, then left to
+    // finish.
+    let mut solver = Solver::new(river().unwrap(), Discount::dcfr());
+    let first = solver.solve_until(&options, |iterations| iterations >= 17);
+    assert!(first.stopped());
+    assert_eq!(first.iterations(), 17);
+    let second = solver.solve_until(&options, |iterations| iterations >= 34);
+    assert!(second.stopped());
+    assert_eq!(second.iterations(), 34);
+    let report = solver.solve(&options);
+    assert_eq!(report, expected);
+    assert_eq!(strategies(&solver), strategies(&single));
+}
+
+#[test]
+fn a_live_solve_has_a_stable_key() {
+    let board = Card::parse_list("Ks 7d 4c 2s").unwrap();
+    let line = [
+        Action::Check,
+        Action::Bet(75),
+        Action::Raise(250),
+        Action::Call,
+    ];
+    let options = SolveOptions::new()
+        .with_target(0.005)
+        .with_max_iterations(200);
+    let key = LiveKey::new(
+        "pack-a@1f2e",
+        &board,
+        &line,
+        Position::OutOfPosition,
+        &options,
+    );
+    // The text form is part of what applications store.
+    assert_eq!(
+        key.as_str(),
+        "v1;pack-a@1f2e;Ks7d4c2s;check/bet 75/raise to 250/call;OOP;0.005;200;10"
+    );
+    assert_eq!(key.to_string(), key.as_str());
+    // The same input gives the same key.
+    assert_eq!(
+        key,
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &line,
+            Position::OutOfPosition,
+            &options
+        )
+    );
+
+    // Every part of the input changes the key.
+    let other_board = Card::parse_list("Ks 7d 4c 2h").unwrap();
+    let reordered = Card::parse_list("7d Ks 4c 2s").unwrap();
+    let others = [
+        LiveKey::new(
+            "pack-a@9999",
+            &board,
+            &line,
+            Position::OutOfPosition,
+            &options,
+        ),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &other_board,
+            &line,
+            Position::OutOfPosition,
+            &options,
+        ),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &reordered,
+            &line,
+            Position::OutOfPosition,
+            &options,
+        ),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &line[..3],
+            Position::OutOfPosition,
+            &options,
+        ),
+        LiveKey::new("pack-a@1f2e", &board, &line, Position::InPosition, &options),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &line,
+            Position::OutOfPosition,
+            &options.with_target(0.003),
+        ),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &line,
+            Position::OutOfPosition,
+            &options.with_max_iterations(100),
+        ),
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &line,
+            Position::OutOfPosition,
+            &options.with_check_interval(5),
+        ),
+    ];
+    let mut keys: std::collections::BTreeSet<&LiveKey> = others.iter().collect();
+    keys.insert(&key);
+    assert_eq!(keys.len(), others.len() + 1);
+    // A name cannot break the form of the key.
+    let odd = LiveKey::new("a;b", &[], &[], Position::InPosition, &SolveOptions::new());
+    assert_eq!(odd.as_str(), "v1;a,b;;;IP;0.003;1000;10");
 }
 
 #[test]
