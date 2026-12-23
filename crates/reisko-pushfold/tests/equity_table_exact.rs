@@ -1,5 +1,5 @@
-//! Tests that recompute entries of the preflop equity table from scratch
-//! with the exact equity calculation of `reisko-eval`.
+//! Tests that recompute entries of the preflop equity and tie tables from
+//! scratch with the exact equity calculation of `reisko-eval`.
 //!
 //! One matchup runs with the normal tests. The others take minutes in a
 //! debug build and are ignored by default. Run them with
@@ -9,7 +9,7 @@ use std::error::Error;
 
 use reisko_cards::Card;
 use reisko_eval::{EquityOptions, WeightedHand, equity};
-use reisko_pushfold::preflop_equity;
+use reisko_pushfold::{preflop_equity, preflop_tie};
 use reisko_ranges::HandClass;
 
 /// The allowed difference between a table entry and its recomputation.
@@ -18,16 +18,30 @@ const TOLERANCE: f64 = 1e-9;
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 /// Returns the exact equity of the first range against the second over all
-/// boards.
-fn exact(first: Vec<WeightedHand>, second: Vec<WeightedHand>) -> TestResult<f64> {
+/// boards, and the probability of a split pot.
+fn exact(first: Vec<WeightedHand>, second: Vec<WeightedHand>) -> TestResult<[f64; 2]> {
     let options = EquityOptions::new().with_exhaustive_limit(u64::MAX);
     let result = equity(&[first, second], &[], &[], &options)?;
     assert!(result.is_exact());
-    Ok(result.players()[0].equity())
+    let player = &result.players()[0];
+    Ok([player.equity(), player.tie_rate()])
 }
 
-/// Returns the exact equity of one hand against another.
-fn hand_against_hand(hand: &str, opponent: &str) -> TestResult<f64> {
+/// Asserts that the two table entries of a pair of classes match a
+/// recomputed equity and tie probability.
+fn assert_stored(hand: HandClass, opponent: HandClass, recomputed: [f64; 2]) {
+    let stored = [preflop_equity(hand, opponent), preflop_tie(hand, opponent)];
+    for (stored, recomputed) in stored.into_iter().zip(recomputed) {
+        assert!(
+            (stored - recomputed).abs() <= TOLERANCE,
+            "{hand} against {opponent}: table {stored}, recomputed {recomputed}"
+        );
+    }
+}
+
+/// Returns the exact equity of one hand against another and the probability
+/// of a split pot.
+fn hand_against_hand(hand: &str, opponent: &str) -> TestResult<[f64; 2]> {
     let hand = Card::parse_list(hand)?;
     let opponent = Card::parse_list(opponent)?;
     exact(
@@ -49,12 +63,7 @@ fn assert_matches_recomputation(hand: &str, opponent: &str) -> TestResult {
             .map(|combo| (combo, 1.0))
             .collect()
     };
-    let recomputed = exact(range(hand), range(opponent))?;
-    let stored = preflop_equity(hand, opponent);
-    assert!(
-        (stored - recomputed).abs() <= TOLERANCE,
-        "{hand} against {opponent}: table {stored}, recomputed {recomputed}"
-    );
+    assert_stored(hand, opponent, exact(range(hand), range(opponent))?);
     Ok(())
 }
 
@@ -67,7 +76,7 @@ fn suited_against_suited_matches_its_representative_hands() -> TestResult {
     // - both hands in the same suit: 4 hand pairs, one per suit.
     // - the hands in different suits: 4 * 3 = 12 hand pairs.
     //
-    // The table entry is the mean over the 16 hand pairs. The two
+    // Each table entry is the mean over the 16 hand pairs. The two
     // enumerations run side by side to keep the test short.
     let (same_suit, different_suits) = std::thread::scope(|scope| {
         let worker =
@@ -76,15 +85,11 @@ fn suited_against_suited_matches_its_representative_hands() -> TestResult {
     });
     let same_suit = same_suit?;
     let different_suits = different_suits.map_err(|_| "the worker thread panicked")??;
-    let recomputed = (4.0 * same_suit + 12.0 * different_suits) / 16.0;
+    let mean = |entry: usize| (4.0 * same_suit[entry] + 12.0 * different_suits[entry]) / 16.0;
+    assert_stored("AKs".parse()?, "QJs".parse()?, [mean(0), mean(1)]);
 
-    let stored = preflop_equity("AKs".parse()?, "QJs".parse()?);
-    assert!(
-        (stored - recomputed).abs() <= TOLERANCE,
-        "table {stored}, recomputed {recomputed}"
-    );
     // Sharing the suit takes flushes away from the queen-jack.
-    assert!(same_suit > different_suits);
+    assert!(same_suit[0] > different_suits[0]);
     Ok(())
 }
 

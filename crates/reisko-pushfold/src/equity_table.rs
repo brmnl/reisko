@@ -1,19 +1,21 @@
-//! Preflop all-in equities between the 169 hand classes.
+//! Preflop all-in equities and tie probabilities between the 169 hand
+//! classes.
 //!
-//! The values come from the file `data/preflop_equity_169.bin`, which is
-//! embedded at compile time.
+//! The values come from the files `data/preflop_equity_169.bin` and
+//! `data/preflop_tie_169.bin`, which are embedded at compile time.
 //!
 //! # File format
 //!
-//! The file holds 169 * 169 = 28,561 values and nothing else: no header and
-//! no padding. Each value is an `f64` in little-endian byte order, so the
-//! file has 228,488 bytes. The values are stored row by row. The value at
-//! position `hand * 169 + opponent` is the equity of the class with index
-//! `hand` against the class with index `opponent`. The index of a class is
-//! `row * 13 + column` in the 13 by 13 matrix, which is its position in
-//! `HandClass::all()`.
+//! Each file holds 169 * 169 = 28,561 values and nothing else: no header and
+//! no padding. Each value is an `f64` in little-endian byte order, so a file
+//! has 228,488 bytes. The values are stored row by row. The value at
+//! position `hand * 169 + opponent` belongs to the class with index `hand`
+//! against the class with index `opponent`. It is the equity in the first
+//! file and the probability of a split pot in the second. The index of a
+//! class is `row * 13 + column` in the 13 by 13 matrix, which is its position
+//! in `HandClass::all()`.
 //!
-//! The example `generate_equity_table` of this crate writes the file. Its
+//! The example `generate_equity_table` of this crate writes both files. Its
 //! documentation states the method, the command and the run time.
 
 use std::sync::LazyLock;
@@ -23,18 +25,30 @@ use reisko_ranges::HandClass;
 /// The number of ordered pairs of hand classes.
 const CELLS: usize = HandClass::COUNT * HandClass::COUNT;
 
-/// The embedded file. The array type fixes its length at compile time, so a
-/// file of any other size does not compile.
-static BYTES: &[u8; CELLS * size_of::<f64>()] = include_bytes!("../data/preflop_equity_169.bin");
+/// The bytes of an embedded file. The array type fixes the length at compile
+/// time, so a file of any other size does not compile.
+type Bytes = [u8; CELLS * size_of::<f64>()];
+
+/// The embedded file of equities.
+static EQUITY_BYTES: &Bytes = include_bytes!("../data/preflop_equity_169.bin");
+
+/// The embedded file of tie probabilities.
+static TIE_BYTES: &Bytes = include_bytes!("../data/preflop_tie_169.bin");
 
 /// The decoded equities, in the order of the file.
-static EQUITIES: LazyLock<Vec<f64>> = LazyLock::new(|| {
-    let (chunks, _) = BYTES.as_chunks::<{ size_of::<f64>() }>();
+static EQUITIES: LazyLock<Vec<f64>> = LazyLock::new(|| decode(EQUITY_BYTES));
+
+/// The decoded tie probabilities, in the order of the file.
+static TIES: LazyLock<Vec<f64>> = LazyLock::new(|| decode(TIE_BYTES));
+
+/// Decodes the values of an embedded file.
+fn decode(bytes: &Bytes) -> Vec<f64> {
+    let (chunks, _) = bytes.as_chunks::<{ size_of::<f64>() }>();
     chunks
         .iter()
         .map(|&chunk| f64::from_le_bytes(chunk))
         .collect()
-});
+}
 
 /// The number of hand pairs without a shared card for each ordered pair of
 /// classes, in the order of the equities.
@@ -107,6 +121,45 @@ pub fn preflop_equity(hand: HandClass, opponent: HandClass) -> f64 {
     EQUITIES[cell(hand, opponent)]
 }
 
+/// Returns the probability that a hand class and another hand class split
+/// the pot when both players are all-in before the flop.
+///
+/// The value is the mean over the same hand pairs and boards as
+/// [`preflop_equity`]. It is the same for both orders of the two classes.
+///
+/// The equity counts a split pot as half. A payoff that is not linear in the
+/// chips, such as tournament prize equity, needs the three outcomes
+/// separately:
+///
+/// - `hand` wins with probability `preflop_equity - preflop_tie / 2`.
+/// - The pot is split with probability `preflop_tie`.
+/// - `hand` loses with probability `1 - preflop_equity - preflop_tie / 2`.
+///
+/// The values are read from a table that is embedded in the crate, computed
+/// together with the equities. The function does no I/O.
+///
+/// # Examples
+///
+/// ```
+/// use reisko_pushfold::{preflop_equity, preflop_tie};
+/// use reisko_ranges::HandClass;
+///
+/// let hand: HandClass = "AKo".parse()?;
+///
+/// // A class splits the pot with itself more often than not.
+/// let tie = preflop_tie(hand, hand);
+/// assert!(tie > 0.5);
+///
+/// // The rest is won and lost equally often.
+/// let win = preflop_equity(hand, hand) - tie / 2.0;
+/// assert!((win - (1.0 - tie) / 2.0).abs() < 1e-12);
+/// # Ok::<(), reisko_ranges::ParseHandClassError>(())
+/// ```
+#[must_use]
+pub fn preflop_tie(hand: HandClass, opponent: HandClass) -> f64 {
+    TIES[cell(hand, opponent)]
+}
+
 /// Returns the number of pairs of a hand of `hand` and a hand of `opponent`
 /// that share no card.
 ///
@@ -149,20 +202,55 @@ mod tests {
         preflop_equity(class(hand), class(opponent))
     }
 
+    fn tie(hand: &str, opponent: &str) -> f64 {
+        preflop_tie(class(hand), class(opponent))
+    }
+
     fn pairs(hand: &str, opponent: &str) -> u32 {
         hand_pairs(class(hand), class(opponent))
     }
 
-    #[test]
-    fn the_embedded_table_is_pinned() {
-        // FNV-1a over the bytes of the file. Solutions depend on the table,
-        // so it must not change unnoticed.
+    /// FNV-1a over the bytes of a file.
+    fn fnv1a(bytes: &[u8]) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for &byte in BYTES {
+        for &byte in bytes {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        assert_eq!(hash, 9_439_398_268_691_306_979);
+        hash
+    }
+
+    #[test]
+    fn the_embedded_tables_are_pinned() {
+        // Solutions depend on the tables, so they must not change unnoticed.
+        assert_eq!(fnv1a(EQUITY_BYTES), 9_439_398_268_691_306_979);
+        assert_eq!(fnv1a(TIE_BYTES), 11_791_393_265_990_324_540);
+    }
+
+    #[test]
+    fn tie_probabilities_are_symmetric_and_leave_room_for_a_win() {
+        for hand in HandClass::all() {
+            for opponent in HandClass::all() {
+                let tie = preflop_tie(hand, opponent);
+                assert!((0.0..1.0).contains(&tie), "{hand} {opponent}: {tie}");
+                let mirrored = preflop_tie(opponent, hand);
+                assert_eq!(tie.to_bits(), mirrored.to_bits(), "{hand} {opponent}");
+                // Every class wins at least one board against every class.
+                let win = preflop_equity(hand, opponent) - tie / 2.0;
+                assert!(win > 0.0, "{hand} {opponent}: {win}");
+            }
+        }
+    }
+
+    #[test]
+    fn hands_of_the_same_ranks_split_most_pots() {
+        // Two pairs of the same rank or two hands of the same two ranks play
+        // the same five cards unless a flush decides.
+        for class in HandClass::all() {
+            assert!(preflop_tie(class, class) > 0.8, "{class}");
+        }
+        // Different pairs tie only when the board plays.
+        assert!(tie("AA", "KK") < 0.01);
     }
 
     #[test]
