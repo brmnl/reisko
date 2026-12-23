@@ -63,6 +63,8 @@ are not tested.
 ## Documentation
 
 - [Product requirements document](docs/PRD.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Decision records](docs/decisions/README.md)
 - [Changelog](CHANGELOG.md)
 - [Security policy](SECURITY.md)
 
