@@ -29,6 +29,16 @@
 //! return the value of each hand at any node, which a later re-solve of the
 //! game below that node starts from.
 //!
+//! # Re-solving below a node
+//!
+//! The game below a node of a solved subgame can be solved again on its own,
+//! for example with more bet sizes or to a tighter accuracy.
+//! [`Solver::reach_at`] gives the ranges at the node and `BetTree::config_at`
+//! of the `reisko-tree` crate the tree that starts there.
+//! [`Subgame::with_fixed_values`] makes the re-solve safe: the re-solved
+//! strategy of a player, played after the stored strategy above the node,
+//! cannot be exploited more than the stored solution.
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!

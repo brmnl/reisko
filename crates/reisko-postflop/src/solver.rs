@@ -226,6 +226,9 @@ pub struct Solver {
     /// The number of iterations as a float, for the discount formulas.
     time: f64,
     threads: usize,
+    /// Where the choice between a fixed value and playing is in the store of
+    /// the starting street, for a re-solve.
+    choice: Option<usize>,
 }
 
 impl Solver {
@@ -285,6 +288,12 @@ impl Solver {
             .iter()
             .map(|rivers| Store::zeroed(branch_len.fixed + branch_len.scaled * rivers))
             .collect();
+        // A re-solve stores one more decision with two actions: take the
+        // fixed value, or play.
+        let choice = subgame.fixed.as_ref().map(|fixed| {
+            root_len += 2 * fixed.values.len();
+            root_len - 2 * fixed.values.len()
+        });
         Solver {
             subgame,
             discount,
@@ -294,6 +303,7 @@ impl Solver {
             iterations: 0,
             time: 0.0,
             threads: 1,
+            choice,
         }
     }
 
@@ -350,6 +360,7 @@ impl Solver {
             subgame: &self.subgame,
             steps: &self.steps,
             threads: self.threads,
+            choice: self.choice,
         }
     }
 
@@ -363,17 +374,9 @@ impl Solver {
                     subgame: &self.subgame,
                     steps: &self.steps,
                     threads: self.threads,
+                    choice: self.choice,
                 };
-                let own = &self.subgame.hands[player.index()].weights;
-                let other = &self.subgame.hands[player.opponent().index()].weights;
-                plan.update(
-                    &mut self.root,
-                    Some(&mut self.branches),
-                    (0, 0),
-                    player,
-                    own,
-                    other,
-                );
+                plan.update_root(&mut self.root, &mut self.branches, player);
             }
             let factors = self.discount.factors(self.time);
             for store in std::iter::once(&mut self.root).chain(&mut self.branches) {
@@ -635,6 +638,20 @@ impl Solver {
         let hands = &self.subgame.hands[player.index()];
         let plan = self.plan();
         let mut reach = hands.weights.clone();
+        // In a re-solve the player with the fixed values comes to the
+        // subgame with the hands that play.
+        if let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice)
+            && fixed.player == player
+        {
+            let strategy = normalized(
+                &self.root.sums[offset..offset + 2 * hands.len()],
+                2,
+                hands.len(),
+            );
+            for (reach, probability) in reach.iter_mut().zip(&strategy[hands.len()..]) {
+                *reach *= probability;
+            }
+        }
         let mut depth = 0;
         for (ancestor, taken) in self.path(node)? {
             match &self.steps[ancestor] {
@@ -852,14 +869,7 @@ impl Solver {
     /// Returns the counterfactual values of every hand of a player at the
     /// root.
     fn root_values(&self, player: Position) -> Pair {
-        let other = &self.subgame.hands[player.opponent().index()];
-        self.plan().walk(
-            &self.root,
-            Some(&self.branches),
-            (0, 0),
-            player,
-            &other.weights,
-        )
+        self.plan().walk_root(&self.root, &self.branches, player)
     }
 }
 
@@ -878,9 +888,106 @@ pub(crate) struct Plan<'a> {
     subgame: &'a Subgame,
     steps: &'a [Step],
     threads: usize,
+    choice: Option<usize>,
 }
 
 impl Plan<'_> {
+    /// One CFR update of a player from the start of the subgame.
+    ///
+    /// In a re-solve one player first chooses for each hand between a fixed
+    /// value and playing the subgame. The choice is a decision with two
+    /// actions, stored behind the decisions of the starting street.
+    fn update_root(&self, root: &mut Store, branches: &mut [Store], player: Position) {
+        let own = &self.subgame.hands[player.index()];
+        let other = &self.subgame.hands[player.opponent().index()];
+        let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice) else {
+            self.update(
+                root,
+                Some(branches),
+                (0, 0),
+                player,
+                &own.weights,
+                &other.weights,
+            );
+            return;
+        };
+        let hands = fixed.values.len();
+        let range = offset..offset + 2 * hands;
+        let strategy = matched(&root.regrets[range.clone()], 2, hands);
+        let (end, play) = strategy.split_at(hands);
+        let scaled = |weights: &[f64]| -> Vec<f64> {
+            weights
+                .iter()
+                .zip(play)
+                .map(|(weight, probability)| weight * probability)
+                .collect()
+        };
+        if player != fixed.player {
+            // The other player comes to the subgame with the hands that
+            // play.
+            self.update(
+                root,
+                Some(branches),
+                (0, 0),
+                player,
+                &own.weights,
+                &scaled(&other.weights),
+            );
+            return;
+        }
+        let playing = self.update(
+            root,
+            Some(branches),
+            (0, 0),
+            player,
+            &scaled(&own.weights),
+            &other.weights,
+        );
+        // The fixed value counts against the hands of the other player that
+        // fit the hand, like every value of an update.
+        let removal = Removal::new(other, &other.weights);
+        let (regrets, sums) = (&mut root.regrets[range.clone()], &mut root.sums[range]);
+        for hand in 0..hands {
+            let ending = fixed.values[hand] * removal.compatible(own, hand, &other.weights);
+            let value = end[hand] * ending + play[hand] * playing[hand];
+            for (action, below) in [ending, playing[hand]].into_iter().enumerate() {
+                let index = action * hands + hand;
+                regrets[index] = narrow(f64::from(regrets[index]) + below - value);
+                sums[index] = narrow(f64::from(sums[index]) + own.weights[hand] * strategy[index]);
+            }
+        }
+    }
+
+    /// Returns the values of every hand of a player from the start of the
+    /// subgame, with the choice of a re-solve. See [`Plan::update_root`].
+    fn walk_root(&self, root: &Store, branches: &[Store], player: Position) -> Pair {
+        let own = &self.subgame.hands[player.index()];
+        let other = &self.subgame.hands[player.opponent().index()];
+        let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice) else {
+            return self.walk(root, Some(branches), (0, 0), player, &other.weights);
+        };
+        let hands = fixed.values.len();
+        let strategy = normalized(&root.sums[offset..offset + 2 * hands], 2, hands);
+        let (end, play) = strategy.split_at(hands);
+        if player != fixed.player {
+            let reach: Vec<f64> = other
+                .weights
+                .iter()
+                .zip(play)
+                .map(|(weight, probability)| weight * probability)
+                .collect();
+            return self.walk(root, Some(branches), (0, 0), player, &reach);
+        }
+        let mut pair = self.walk(root, Some(branches), (0, 0), player, &other.weights);
+        let removal = Removal::new(other, &other.weights);
+        for hand in 0..hands {
+            let ending = fixed.values[hand] * removal.compatible(own, hand, &other.weights);
+            pair.average[hand] = end[hand] * ending + play[hand] * pair.average[hand];
+            pair.best[hand] = pair.best[hand].max(ending);
+        }
+        pair
+    }
+
     /// Returns where the values of a decision node on a board are in its
     /// store.
     pub(crate) fn range(
