@@ -2,6 +2,7 @@
 
 use std::io;
 
+use reisko_cli::JobError;
 use reisko_postflop::PostflopError;
 use reisko_pushfold::{HeadsUpError, MultiwayError};
 use reisko_tree::TreeError;
@@ -51,6 +52,25 @@ pub(crate) enum CliError {
         /// The limit in bytes.
         limit: u64,
     },
+    /// A file could not be read.
+    #[error("{path}: {source}")]
+    Read {
+        /// The path as it was given.
+        path: String,
+        /// The error of the operating system.
+        source: io::Error,
+    },
+    /// A job file is not valid.
+    #[error("{path}: {source}")]
+    Job {
+        /// The path as it was given.
+        path: String,
+        /// What is wrong with the job.
+        source: JobError,
+    },
+    /// The size of a pack could not be computed.
+    #[error("the pack cannot be laid out: {0}")]
+    Store(String),
     /// The result could not be written to standard output.
     #[error("cannot write the result: {0}")]
     Output(#[source] io::Error),

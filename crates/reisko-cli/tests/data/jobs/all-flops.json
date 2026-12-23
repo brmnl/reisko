@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "all-flops",
+  "description": "Narrow ranges on all 1,755 flops, with a small tree.",
+  "ranges": {
+    "out_of_position": "QQ+, AKs",
+    "in_position": "JJ-99, AQs"
+  },
+  "pot": 100,
+  "stack": 150,
+  "tree": {
+    "max_raises": 0,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": "all",
+  "pack": { "frequency_bits": 8, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

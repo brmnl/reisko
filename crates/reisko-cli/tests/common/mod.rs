@@ -123,7 +123,7 @@ pub(crate) fn shape(pretty: &str) -> String {
     for line in pretty.lines() {
         let trimmed = line.trim_start();
         let indent = &line[..line.len() - trimmed.len()];
-        if line == "  \"settings\": {" {
+        if line == "  \"settings\": {" || line == "  \"job\": {" {
             in_settings = true;
         } else if line == "  }," {
             in_settings = false;

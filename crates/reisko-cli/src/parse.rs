@@ -73,6 +73,23 @@ pub(crate) fn range(text: &str) -> Result<RangeArg, String> {
     })
 }
 
+/// A low and a high number of iterations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IterationRange(pub(crate) [u64; 2]);
+
+/// Parses two numbers of iterations separated by a comma, such as
+/// `190,370`: at least 1, and the first not above the second.
+pub(crate) fn iterations(text: &str) -> Result<IterationRange, String> {
+    let reason = || String::from("expected two numbers of at least 1 as LOW,HIGH, such as 190,370");
+    let (low, high) = text.split_once(',').ok_or_else(reason)?;
+    let low: u64 = low.trim().parse().map_err(|_| reason())?;
+    let high: u64 = high.trim().parse().map_err(|_| reason())?;
+    if low == 0 || low > high {
+        return Err(reason());
+    }
+    Ok(IterationRange([low, high]))
+}
+
 /// A list of bet or raise sizes as shares of the pot. It can be empty.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SizeList(pub(crate) Vec<f64>);
@@ -177,6 +194,15 @@ mod tests {
         assert_eq!(parsed.range.len(), 18 + 4);
         assert!(range("QQ+, AKx").is_err());
         assert!(range("").is_err());
+    }
+
+    #[test]
+    fn iterations_are_a_low_and_a_high_number() {
+        assert_eq!(iterations("190,370"), Ok(IterationRange([190, 370])));
+        assert_eq!(iterations(" 5 , 5 "), Ok(IterationRange([5, 5])));
+        for text in ["", "190", "0,5", "370,190", "1,2,3", "a,b", "-1,5", "1.5,2"] {
+            assert!(iterations(text).is_err(), "{text}");
+        }
     }
 
     #[test]

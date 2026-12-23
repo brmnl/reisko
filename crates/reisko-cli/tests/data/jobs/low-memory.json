@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "low-memory",
+  "description": "A small job for tests: narrow ranges, three flops and a small tree.",
+  "ranges": {
+    "out_of_position": "QQ+, AKs",
+    "in_position": "JJ-99, AQs"
+  },
+  "pot": 100,
+  "stack": 150,
+  "tree": {
+    "max_raises": 0,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c", "Ts 9s 2s"],
+  "solve": { "max_iterations": 200, "memory_limit": 9000000 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}
