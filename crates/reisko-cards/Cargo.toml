@@ -14,11 +14,14 @@ readme.workspace = true
 all-features = true
 
 [features]
+default = ["shuffle"]
+# Seeded, secure and caller-supplied shuffles of a deck.
+shuffle = ["dep:rand"]
 # Serialize and deserialize cards as their two-character codes.
 serde = ["dep:serde"]
 
 [dependencies]
-rand = { workspace = true }
+rand = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

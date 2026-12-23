@@ -17,12 +17,23 @@ all-features = true
 # Benchmarks use criterion, not the built-in harness.
 bench = false
 
+[features]
+# The typed manifest of a pack, read from and written as JSON.
+manifest = ["dep:serde", "dep:serde_json"]
+# Writing packs and checking a whole pack with its content hashes.
+write = ["manifest", "dep:sha2"]
+
 [dependencies]
+serde = { workspace = true, features = ["derive"], optional = true }
+# Numbers of a manifest must read back exactly as they were written.
+serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
+reisko-cards = { workspace = true }
 
 [[bench]]
 name = "quantize"

@@ -17,6 +17,7 @@ architecture decision records (ADRs) in the
 | [0007](0007-apache-2-0-license.md) | The project is licensed under Apache-2.0 | accepted |
 | [0008](0008-msrv-policy.md) | The MSRV is the current stable release minus two | accepted |
 | [0009](0009-generic-engine-and-postflop-solver.md) | The generic CFR engine and the postflop solver are separate crates | accepted |
+| [0010](0010-pack-format.md) | The pack format, version 1 | proposed |
 
 ## Adding a record
 

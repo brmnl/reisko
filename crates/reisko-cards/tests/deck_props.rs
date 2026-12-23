@@ -1,5 +1,7 @@
 //! Property tests for decks and shuffles.
 
+#![cfg(feature = "shuffle")]
+
 use proptest::prelude::*;
 use reisko_cards::{Card, Deck};
 

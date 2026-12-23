@@ -61,6 +61,12 @@ jobs:
         run: cargo nextest run --workspace --locked
       - name: Run doctests
         run: cargo test --workspace --doc --all-features --locked
+      # The reader of packs uses reisko-cards without the shuffle and without
+      # its random number generator.
+      - name: Test reisko-cards without default features
+        run: |
+          cargo nextest run -p reisko-cards --no-default-features --locked
+          cargo test -p reisko-cards --doc --no-default-features --locked
 
   msrv:
     name: MSRV
