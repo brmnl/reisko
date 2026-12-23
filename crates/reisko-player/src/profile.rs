@@ -166,6 +166,14 @@ impl Profile {
                 frequency * factor
             })
             .collect();
+        // Factors of one leave the reference as it is, to the last bit.
+        let unchanged = adjusted
+            .iter()
+            .zip(reference)
+            .all(|(adjusted, stored)| adjusted.to_bits() == stored.to_bits());
+        if unchanged {
+            return reference.to_vec();
+        }
         let total: f64 = adjusted.iter().sum();
         if total > 0.0 && total.is_finite() {
             for frequency in &mut adjusted {
