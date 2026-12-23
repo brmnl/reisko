@@ -238,7 +238,7 @@ impl Game for Explicit<'_> {
 
 /// Returns every ordered list of `count` different cards that are not on the
 /// board.
-fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
+pub(crate) fn deals_of(board: &[Card], count: usize) -> Vec<Vec<Card>> {
     let mut lists: Vec<Vec<Card>> = vec![Vec::new()];
     for _ in 0..count {
         lists = lists

@@ -14,6 +14,10 @@
 //! reports the value and the best response gain of each player separately.
 //! See [`Solver::gains`] and [`Solver::exploitability`].
 //!
+//! Turn and river cards that differ only by a renaming of suits are solved
+//! once when the board and both ranges allow it. See the section on suit
+//! isomorphism of [`Subgame`].
+//!
 //! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
 //! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
 //!
