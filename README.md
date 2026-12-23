@@ -32,6 +32,9 @@ Crates so far:
   16 bits with stated error bounds.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
+- `reisko-values`: the interface for the value of a position at the edge of
+  a solve, and a simple model behind it: showdown equity with stated
+  adjustments.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).
