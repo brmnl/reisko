@@ -73,3 +73,4 @@ pub use library::{DecisionPoint, Library, StudyError};
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};
+pub use translate::{Mapping, pseudo_harmonic};
