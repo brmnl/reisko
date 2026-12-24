@@ -25,15 +25,15 @@ use std::io::{self, Write};
 
 use reisko_cards::Card;
 use reisko_cli::Job;
+use reisko_job::DecisionTable;
 use reisko_store::{BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, ValueBlock, hands};
 use serde::Serialize;
 
 use crate::SCHEMA;
 use crate::cli::VerifyArgs;
 use crate::error::CliError;
-use crate::estimate::precision;
 use crate::flops::sample;
-use crate::generate::{Report, Table, report_path, solve_tables, threads};
+use crate::generate::{Report, report_path, solve, threads};
 use crate::packs::{by_flop, flop_cards, flop_decisions, job_of, line, percent, read_report};
 use crate::work::{SOLVER_VERSION, flop_name, shown};
 
@@ -309,7 +309,7 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
                 let block = FrequencyBlock::parse(bytes).map_err(|error| error.to_string())?;
                 let shaped = block.actions() == actions
                     && block.hands() == HANDS_PER_FLOP
-                    && block.precision() == precision(job.frequency_bits());
+                    && block.precision() == job.frequency_precision();
                 if !shaped {
                     return Err(String::from("the block does not have the shape of the job"));
                 }
@@ -330,7 +330,7 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
                 let block = ValueBlock::parse(bytes).map_err(|error| error.to_string())?;
                 let shaped = block.columns() == actions
                     && block.hands() == HANDS_PER_FLOP
-                    && block.precision() == precision(job.value_bits());
+                    && block.precision() == job.value_precision();
                 if !shaped {
                     return Err(String::from("the block does not have the shape of the job"));
                 }
@@ -463,7 +463,7 @@ fn check_accuracy(
             sampled.len(),
             flop_name(*flop)
         );
-        let (tables, outcome) = match solve_tables(job, *flop, threads) {
+        let solved = match solve(job, *flop, threads) {
             Ok(solved) => solved,
             Err(error) => {
                 problems.add("accuracy", Some(*flop), None, error.to_string());
@@ -472,38 +472,39 @@ fn check_accuracy(
         };
         let before = problems.count;
         let stated = info.exploitability(flop.map(Card::id));
-        if stated.map(f64::to_bits) != Some(outcome.share.to_bits()) {
+        if stated.map(f64::to_bits) != Some(solved.exploitability_share().to_bits()) {
             let reason = format!(
                 "the manifest states an exploitability of {} of the pot, and the solve reaches \
                  {}",
                 stated.map_or_else(|| String::from("nothing"), percent),
-                percent(outcome.share)
+                percent(solved.exploitability_share())
             );
             problems.add("accuracy", Some(*flop), None, reason);
         }
         let name = flop_name(*flop);
         let reported = report.and_then(|report| report.flops.iter().find(|flop| flop.flop == name));
         if let Some(reported) = reported
-            && (reported.iterations != outcome.iterations
-                || reported.converged != outcome.converged)
+            && (reported.iterations != solved.iterations()
+                || reported.converged != solved.converged())
         {
             let reason = format!(
                 "the report states {} iterations, and the solve takes {}",
-                reported.iterations, outcome.iterations
+                reported.iterations,
+                solved.iterations()
             );
             problems.add("accuracy", Some(*flop), None, reason);
         }
         let mut accuracy = FlopAccuracy {
             flop: name,
-            iterations: outcome.iterations,
-            exploitability_share: outcome.share,
+            iterations: solved.iterations(),
+            exploitability_share: solved.exploitability_share(),
             largest_frequency_difference: 0.0,
             frequency_bound: 0.0,
             largest_value_difference: 0.0,
             value_bound: 0.0,
             accurate: false,
         };
-        for table in &tables {
+        for table in solved.tables() {
             compare(pack, job, *flop, table, &mut accuracy, problems);
         }
         accuracy.accurate = problems.count == before;
@@ -523,13 +524,13 @@ fn compare(
     pack: &Pack<'_>,
     job: &Job,
     flop: [Card; 3],
-    table: &Table,
+    table: &DecisionTable,
     accuracy: &mut FlopAccuracy,
     problems: &mut Problems,
 ) {
     let ids = flop.map(Card::id);
     let stored = |kind| {
-        Key::new(ids, table.node, kind)
+        Key::new(ids, table.node(), kind)
             .ok()
             .and_then(|key| pack.block(&key))
     };
@@ -542,20 +543,21 @@ fn compare(
     // The blocks were checked before, so they are there and decode.
     let (Some(frequencies), Some(values)) = (frequencies, values) else {
         let reason = String::from("the blocks of the decision cannot be read");
-        problems.add("accuracy", Some(flop), Some(table.node), reason);
+        problems.add("accuracy", Some(flop), Some(table.node()), reason);
         return;
     };
 
     // A frequency is within a part of a step of the frequency that was
     // encoded. A value is within half a step of the range of its block.
-    let frequency_bound = precision(job.frequency_bits()).frequency_error(table.actions) + 1e-12;
-    let low = table.values.iter().copied().fold(f64::INFINITY, f64::min);
+    let actions = table.actions().len();
+    let frequency_bound = job.frequency_precision().frequency_error(actions) + 1e-12;
+    let low = table.values().iter().copied().fold(f64::INFINITY, f64::min);
     let high = table
-        .values
+        .values()
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    let value_bound = precision(job.value_bits()).value_error() * (high - low) + 1e-9;
+    let value_bound = job.value_precision().value_error() * (high - low) + 1e-9;
     accuracy.frequency_bound = accuracy.frequency_bound.max(frequency_bound);
     accuracy.value_bound = accuracy.value_bound.max(value_bound);
 
@@ -563,10 +565,10 @@ fn compare(
         (
             "frequency",
             &frequencies,
-            &table.frequencies,
+            table.frequencies(),
             frequency_bound,
         ),
-        ("value", &values, &table.values, value_bound),
+        ("value", &values, table.values(), value_bound),
     ];
     for (name, stored, solved, bound) in kinds {
         let mut largest = (0.0_f64, 0_usize);
@@ -584,7 +586,7 @@ fn compare(
             accuracy.largest_value_difference = accuracy.largest_value_difference.max(largest.0);
         }
         if different || largest.0.is_nan() || largest.0 > bound {
-            let (hand, action) = (largest.1 / table.actions, largest.1 % table.actions);
+            let (hand, action) = (largest.1 / actions, largest.1 % actions);
             let cards = hands(ids)
                 .and_then(|hands| hands.get(hand).copied())
                 .and_then(|[first, second]| Some((Card::from_id(first)?, Card::from_id(second)?)));
@@ -597,7 +599,7 @@ fn compare(
                 solved.get(largest.1).copied().unwrap_or(f64::NAN),
                 largest.0
             );
-            problems.add("accuracy", Some(flop), Some(table.node), reason);
+            problems.add("accuracy", Some(flop), Some(table.node()), reason);
         }
     }
 }
