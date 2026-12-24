@@ -149,6 +149,10 @@ target/release/reisko split jobs/button-vs-big-blind.json --parts 4 --out-dir pa
 target/release/reisko merge jobs/button-vs-big-blind.json parts/*.pack --out button.pack
 ```
 
+`bench` measures the speed and the memory of the reference subgames and of
+lookups in a pack on this machine. `bench --quick` takes less than a
+minute.
+
 Four commands check and show packs. `verify` checks the structure, the
 hashes and the manifest of a pack and solves a sample of its flops again.
 `inspect` shows the manifest or a decision on a flop, `coverage` lists the

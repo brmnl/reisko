@@ -16,8 +16,8 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage` and `diff` write text for people. With
-  `--json` or `--pretty` they write JSON like the other commands.
+- `verify`, `inspect`, `coverage`, `diff` and `bench` write text for people.
+  With `--json` or `--pretty` they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
@@ -36,7 +36,9 @@ it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
 `generate` and `resume` read the clock for the date of the generation,
 unless `--date` is given, and for the times of the progress lines. The pack
-and the report that they write do not depend on the clock.
+and the report that they write do not depend on the clock. `bench` reads
+the clock to time its cases. The clock is read in this crate only: the
+solver crates use none.
 
 `generate` and `resume` also write progress lines to standard error while
 they run.
@@ -837,6 +839,95 @@ frequencies: 2 differ, the largest difference is 0.742188
 values: 0 differ, the largest difference is 0.000000
 ```
 
+## `reisko bench`
+
+Measures speed and memory on this machine.
+
+```sh
+# Less than a minute.
+reisko bench --quick
+
+# The river and the turn, solved to the target on one thread.
+reisko bench --case river --case turn --threads 1
+
+# All cases, with room for the flop.
+reisko bench --memory-limit 4GiB --json
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--quick` | off | Time a few iterations of the turn and the flop instead of solving them. |
+| `--case <CASE>` | all | A case to run: `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
+| `--threads <COUNT>` | all cores | Number of threads that work on a subgame. |
+| `--memory-limit <SIZE>` | 1GiB | Largest memory of the solve of a subgame, as for `solve postflop`. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The cases are the reference subgames of [the benchmarks](BENCHMARKS.md) and
+lookups in a pack:
+
+| Case | What runs |
+|---|---|
+| `river` | The big blind against the button on `Ks 7d 4c 3h 2s` with the default tree: a pot of 550 chips and 9,750 behind. |
+| `turn` | The same ranges on `Ks 7d 4c 3h` with the default tree. |
+| `flop` | The same ranges on `Ks 7d 4c` with two bet sizes and the all-in, without raises. |
+| `lookup` | A pack with made-up numbers for 60 flops is written to a new directory in the temporary directory of the system, opened, and read with 20,000 lookups of frequencies and of values, or 2,000 in a quick run. The pack and the directory are removed. |
+
+A subgame is solved to the target of 0.3 percent of the pot, and the result
+gives the iterations, the time and the time per iteration with its checks
+of the exploitability. With `--quick` only the river is solved. For the
+turn and the flop two iterations and one check are timed instead, and the
+result gives the time of one iteration and of one check.
+
+The memory of a solve is computed before it starts. A subgame that needs
+more than `--memory-limit` is not run, and the result says what it needs.
+The flop needs about 3 GB, so it does not run with the default limit. The
+turn takes minutes and the flop longer when they are solved to the target.
+See [the benchmarks](BENCHMARKS.md) for the times on one machine.
+
+The pack of the lookups goes into a directory that the run creates:
+`reisko-bench-<number>-<counter>`, with the number of the process. A name
+that exists is not used, the run takes the next counter. No file is opened
+at a name that existed before the run.
+
+The directory is created before the first case when the lookups are among
+the cases. A temporary directory that cannot be used is then an error at
+once, before any subgame is solved. The run removes the directory and the
+pack when it ends, also if a case fails. A run that is killed cannot do
+that: it can leave the directory behind, with the file `lookup.pack` in it
+or empty. Such a directory is not used again, and it is safe to delete.
+
+The result states the machine: the name of the processor and the memory, as
+`/proc/cpuinfo` and `/proc/meminfo` give them, and the number of logical
+processors that the process can use. A core with two threads counts as two
+logical processors. On a system without these files the processor and the
+memory are unknown. The
+peak memory of the process after each subgame comes from
+`/proc/self/status`. It never falls, so after the first subgame it is the
+largest of the cases so far.
+
+The times are those of the machine at that moment. A machine that does
+other work at the same time gives longer times. Use a build with
+`--release` for numbers that can be compared. The text shows every time
+with three significant digits, and the JSON has the full numbers.
+
+```text
+machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
+reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
+river: board Ks7d4c3h2s, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
+  solved to 0.294 percent of the pot in 310 iterations and 1.02 s, 0.00330 s per iteration with its checks
+  peak memory of the process so far: 8.5 MiB
+turn: board Ks7d4c3h, 429 and 518 hands, 1716 nodes, 255.3 MiB of stored values
+  1.02 s per iteration and 1.10 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 265.7 MiB
+flop: board Ks7d4c, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
+  not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 1540 microseconds
+  208 microseconds per lookup of frequencies and 209 of values, from 2000 lookups each
+```
+
+This run was a development build on a machine that did other work. It is
+here for the form of the output, not for its numbers.
+
 ## Result format
 
 Every result is one JSON object. Its first field is `schema`, the version of
@@ -1399,3 +1490,65 @@ A decision:
 | `solver_version`, `generated` | The version of the solver of the parts and the date, as the manifest records them. |
 | `exploitability_share` | The target of the job, and the worst and the mean exploitability of the flops. |
 | `missed` | The flops above the target, in the order of the job. |
+
+### Bench
+
+```json
+{
+  "schema": 1,
+  "kind": "bench",
+  "version": "0.1.0",
+  "quick": true,
+  "threads": 2,
+  "memory_limit": 1073741824,
+  "machine": { "processor": "Intel(R) N95", "logical_processors": 4, "memory_bytes": 15960150016 },
+  "subgames": [
+    {
+      "case": "river",
+      "board": "Ks7d4c3h2s",
+      "tree": "default: two bet sizes, two raise sizes, all-in, three raises",
+      "nodes": 207,
+      "hands": { "out_of_position": 422, "in_position": 511 },
+      "memory_bytes": 768792,
+      "skipped": null,
+      "seconds_per_iteration": null,
+      "seconds_per_check": null,
+      "solve": {
+        "target": 0.003,
+        "iterations": 310,
+        "converged": true,
+        "exploitability_share": 0.00294,
+        "seconds": 1.02,
+        "seconds_per_iteration": 0.0033
+      },
+      "peak_memory_bytes": 9121792
+    }
+  ],
+  "lookup": {
+    "pack_bytes": 3412368,
+    "flops": 60,
+    "blocks": 480,
+    "lookups": 2000,
+    "open_microseconds": 1537.0,
+    "frequencies_microseconds": 207.5,
+    "values_microseconds": 209.2
+  }
+}
+```
+
+The numbers of the example are shortened.
+
+| Field | Meaning |
+|---|---|
+| `version` | The version of the tool. |
+| `quick`, `threads`, `memory_limit` | The arguments of the run. |
+| `machine.processor`, `machine.memory_bytes` | The name of the processor and the memory of the machine. `null` where the system does not say. |
+| `machine.logical_processors` | The number of logical processors that the process can use. A core with two threads counts as two. |
+| `subgames[]` | The reference subgames that were asked for, in the order river, turn, flop. |
+| `subgames[].board`, `tree`, `nodes`, `hands` | The subgame: its board, its betting tree in words, the nodes of the tree and the hands of each player on the board. |
+| `subgames[].memory_bytes` | The memory of the stored values of a solve. |
+| `subgames[].skipped` | Why the subgame was not run. `null` if it was. |
+| `subgames[].seconds_per_iteration`, `seconds_per_check` | The time of one iteration and of one check of the exploitability, from two timed iterations. `null` if the subgame was solved to the target or not run. |
+| `subgames[].solve` | The solve to the target: the target, the iterations, whether the target was reached, the exploitability, the time, and the time per iteration with the checks. `null` if the subgame was only timed or not run. |
+| `subgames[].peak_memory_bytes` | The largest memory that the process held up to the end of the case. `null` where the system does not say, and for a subgame that was not run. |
+| `lookup` | The lookups in a pack: the size of the pack, its flops and blocks, the number of lookups of each kind, the time to open the pack, and the mean time of a lookup of frequencies and of values, in microseconds. `null` if the case was not asked for. |

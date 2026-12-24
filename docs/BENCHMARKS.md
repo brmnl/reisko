@@ -4,6 +4,10 @@ This page states how the solvers perform against the targets of the
 [product requirements document](PRD.md#15-non-functional-requirements), what
 was measured, and where a target is missed.
 
+The command `reisko bench` runs the same three postflop subgames and
+lookups in a pack on any machine and states the machine. See
+[the command-line tool](CLI.md#reisko-bench).
+
 The numbers come from the criterion benchmarks in the repository. Run them
 with:
 
