@@ -23,10 +23,12 @@ const CLASSES: usize = HandClass::COUNT;
 /// # Three or more players
 ///
 /// The model multiplies, for each hand class, its equities against each of
-/// the other ranges, as if the others were independent. It then scales the
-/// shares of all players by one factor, so that the players get the whole
-/// pot on average. This ignores card removal between the others and the
-/// way their hands interact, and is an approximation.
+/// the other ranges, as if the others were independent. These products are
+/// too small on average, because a hand that beats one opponent is more
+/// likely to beat the next. The model raises all of them to one power of
+/// at most 1, chosen so that the players get the whole pot on average. No
+/// hand gets more than the pot. This ignores card removal between the
+/// others and the way their hands interact, and is an approximation.
 ///
 /// # Adjustments
 ///
@@ -182,6 +184,57 @@ impl EquityModel {
     }
 }
 
+/// Returns the power to which the products of the equities are raised, so
+/// that the mean shares of the players sum to one.
+///
+/// `shares` holds the product of every hand class of every player, and
+/// `held` the classes of each range with their part of its hands. The
+/// products are at most 1, so a smaller power makes every share larger.
+/// The power is at most 1: products that already sum to one or more are
+/// left as they are.
+fn power(shares: &[Vec<f64>], held: &[Vec<(usize, f64)>]) -> f64 {
+    // The logarithms of the products that count.
+    let terms: Vec<(f64, f64)> = shares
+        .iter()
+        .zip(held)
+        .flat_map(|(share, held)| held.iter().map(|&(class, part)| (part, share[class])))
+        .filter(|&(_, share)| share > 0.0)
+        .map(|(part, share)| (part, share.ln()))
+        .collect();
+    // The sum of the mean shares for a power, and its slope.
+    let sum = |power: f64| {
+        terms.iter().fold((0.0, 0.0), |(sum, slope), &(part, log)| {
+            let raised = part * (power * log).exp();
+            (sum + raised, slope + raised * log)
+        })
+    };
+    if sum(1.0).0 >= 1.0 || sum(0.0).0 <= 1.0 {
+        return 1.0;
+    }
+    // The sum falls as the power grows. Newton steps from below, kept
+    // between the bounds, and halving where a step would leave them.
+    let (mut low, mut high) = (0.0, 1.0);
+    let mut power = 0.5;
+    for _ in 0..60 {
+        let (value, slope) = sum(power);
+        if (value - 1.0).abs() < 1e-13 {
+            break;
+        }
+        if value > 1.0 {
+            low = power;
+        } else {
+            high = power;
+        }
+        let step = power - (value - 1.0) / slope;
+        power = if slope < 0.0 && step > low && step < high {
+            step
+        } else {
+            f64::midpoint(low, high)
+        };
+    }
+    power
+}
+
 /// The default is the model without adjustments.
 impl Default for EquityModel {
     fn default() -> EquityModel {
@@ -222,10 +275,12 @@ impl PositionValues for EquityModel {
         }
 
         // Three or more players: the product of the equities against each
-        // of the others.
+        // of the others, raised to one power for all players.
         let against: Vec<Vec<f64>> = ranges.iter().map(|range| self.equities(range)).collect();
         let mut shares: Vec<Vec<f64>> = Vec::with_capacity(ranges.len());
-        let mut total = 0.0;
+        // For every player: the hand classes of the range with their part
+        // of the hands of the range.
+        let mut held: Vec<Vec<(usize, f64)>> = Vec::with_capacity(ranges.len());
         for (player, range) in ranges.iter().enumerate() {
             let share: Vec<f64> = (0..CLASSES)
                 .map(|class| {
@@ -237,20 +292,38 @@ impl PositionValues for EquityModel {
                         .product()
                 })
                 .collect();
-            // The mean share of the player over the hands of the range.
-            let (mut hands, mut sum) = (0.0, 0.0);
-            for ((weight, count), share) in range.iter().zip(&self.hands).zip(&share) {
-                hands += weight * count;
-                sum += weight * count * share;
-            }
-            total += sum / hands;
+            let hands: f64 = range
+                .iter()
+                .zip(&self.hands)
+                .map(|(w, count)| w * count)
+                .sum();
+            held.push(
+                range
+                    .iter()
+                    .zip(&self.hands)
+                    .enumerate()
+                    .filter(|(_, (weight, _))| **weight > 0.0)
+                    .map(|(class, (weight, count))| (class, weight * count / hands))
+                    .collect(),
+            );
             shares.push(share);
         }
-        // One factor for all players, so that their mean shares sum to one.
+        let power = power(&shares, &held);
+        // The mean shares sum to one with the power, up to rounding. One
+        // factor makes it exact, and no hand gets more than the pot.
+        let raised = |share: f64| if share > 0.0 { share.powf(power) } else { 0.0 };
+        let total: f64 = shares
+            .iter()
+            .zip(&held)
+            .flat_map(|(share, held)| {
+                held.iter()
+                    .map(|&(class, part)| part * raised(share[class]))
+            })
+            .sum();
         let factor = if total > 0.0 { pot / total } else { 0.0 };
         for share in &mut shares {
             for value in share {
-                *value *= factor;
+                *value = (raised(*value) * factor).min(pot);
             }
         }
         Ok(EdgeValues::new(ValueKind::Model, shares))

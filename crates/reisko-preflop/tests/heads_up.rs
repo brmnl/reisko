@@ -453,6 +453,50 @@ impl PositionValues for Checked {
     }
 }
 
+/// A source that answers like the equity model, with one value replaced.
+struct Odd(EquityModel, f64);
+
+impl PositionValues for Odd {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        let values = self.0.values(edge)?;
+        let mut lists: Vec<Vec<f64>> = (0..values.players())
+            .filter_map(|player| values.player(player))
+            .map(<[f64]>::to_vec)
+            .collect();
+        lists[0][0] = self.1;
+        Ok(EdgeValues::new(values.kind(), lists))
+    }
+}
+
+#[test]
+fn a_value_that_is_not_a_finite_number_is_an_error() -> TestResult {
+    // One value of a source that is not a number would spread through the
+    // whole solution, or count as a loss of all chips in a tournament.
+    let tree = PreflopTree::build(&table([2_000, 2_000])?.with_limp(true))?;
+    let prizes = StackValue::Icm {
+        other_stacks: vec![1_000.0],
+        payouts: vec![50.0, 30.0, 20.0],
+    };
+    for options in [iterations(3), iterations(3).with_stack_value(prizes)] {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let source = Odd(EquityModel::new(), value);
+            assert!(
+                matches!(
+                    solve_heads_up(&tree, &source, &options),
+                    Err(PreflopError::Values(ValueError::NotFinite))
+                ),
+                "{value}"
+            );
+        }
+        // A finite value of any size is taken.
+        for value in [-1e300, 0.0, 1e300] {
+            let source = Odd(EquityModel::new(), value);
+            assert!(solve_heads_up(&tree, &source, &options).is_ok(), "{value}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_source_of_the_flop_values_is_used_and_reported() -> TestResult {
     let tree = PreflopTree::build(&table([10_000, 6_000])?.with_ante(25)?)?;

@@ -710,6 +710,45 @@ fn an_invalid_tournament_is_rejected() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_flop_of_four_players_is_never_worth_more_than_its_pot() -> TestResult {
+    // Four players limp to the flop: a pot of 400, of which each paid 100.
+    // With the strategy before the first iteration, the check of the big
+    // blind leads straight to the flop, so its value is the value of the
+    // flop: at most the 300 chips of the others, for any hand.
+    let config = table(&[10_000; 4])?.with_limp(true).with_all_in(false);
+    let tree = PreflopTree::build(&config)?;
+    let solution = solve_multiway(&tree, &EquityModel::new(), &options(1_500, 3, 0))?;
+    let mut node = 0;
+    for _ in 0..3 {
+        let PreflopNodeKind::Decision {
+            actions, children, ..
+        } = tree.nodes()[node].kind()
+        else {
+            return Err("the line is in the tree".into());
+        };
+        let call = actions
+            .iter()
+            .position(|action| *action == PreflopAction::Call);
+        node = children[call.ok_or("a call")?];
+    }
+    let decision = solution.decision(node).ok_or("the big blind decides")?;
+    assert_eq!(
+        (decision.seat(), decision.actions()[0]),
+        (3, PreflopAction::Check)
+    );
+    let values = decision.values(0).ok_or("the check has values")?;
+    let aces = values[class_index("AA".parse::<HandClass>()?)];
+    assert!(
+        values.iter().all(|value| (-100.0..=300.0).contains(value)),
+        "{aces}"
+    );
+    // Aces are worth the most, and clearly more than a quarter of the pot.
+    assert!(values.iter().all(|value| *value <= aces));
+    assert!(aces > 100.0, "{aces}");
+    Ok(())
+}
+
 /// A source that covers nothing.
 struct Nothing;
 
