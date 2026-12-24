@@ -3,10 +3,9 @@
 
 use reisko_cards::Card;
 use reisko_eval::{EquityOptions, equity};
-use reisko_player::{Player, Profile, RuleChoice, RuleError, RuleSpot};
-use reisko_tree::Action;
+use reisko_player::{Player, Profile, RuleAction, RuleChoice, RuleError, RuleSpot};
 
-use Action::{AllIn, Bet, Call, Check, Fold, Raise};
+use RuleAction::{AllIn, Bet, Call, Check, Fold, Raise};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -129,7 +128,7 @@ fn facing_a_bet_the_price_decides() -> TestResult {
     let player = Player::new(4);
     // A bet of 200 into 300: 200 to call in a pot of 500, and 700 after
     // the call. The price is 2/7.
-    let facing = |hand: &str| spot("Ks 7d 4c", hand, 3, 500).map(|spot| spot.facing(200));
+    let facing = |hand: &str| spot("Ks 7d 4c", hand, 3, 500).map(|spot| spot.with_call(200));
     // Three kings count 0.75 times a share above 0.9: far above the price
     // plus 0.4, so they always raise, by two thirds of 700 on top of the
     // call.
@@ -148,8 +147,8 @@ fn facing_a_bet_the_price_decides() -> TestResult {
     // A smaller bet has a lower price: a hand that folds to a bet of the
     // pot calls a bet of a tenth of it.
     let weak = "Ac Qc";
-    let large = spot("Ks 7d 4c", weak, 3, 600)?.facing(300);
-    let small = spot("Ks 7d 4c", weak, 3, 330)?.facing(30);
+    let large = spot("Ks 7d 4c", weak, 3, 600)?.with_call(300);
+    let small = spot("Ks 7d 4c", weak, 3, 330)?.with_call(30);
     assert_eq!(player.act_by_rules(&large, 0, 0)?.action(), Fold);
     assert_eq!(player.act_by_rules(&small, 0, 0)?.action(), Call);
     // The frequencies sum to one.
@@ -184,12 +183,14 @@ fn the_chips_of_the_seat_limit_the_actions() -> TestResult {
     // folds a hand that costs nothing to hold.
     let none = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(0);
     assert_eq!(player.act_by_rules(&none, 0, 0)?.actions(), [Check]);
-    let none = spot("Ks 7d 4c", "3h 2h", 9, 300)?.facing(100).with_stack(0);
+    let none = spot("Ks 7d 4c", "3h 2h", 9, 300)?
+        .with_call(100)
+        .with_stack(0);
     let choice = player.act_by_rules(&none, 0, 0)?;
     assert_eq!((choice.actions(), choice.rule()), (&[Call][..], &[1.0][..]));
     // A raise that needs the rest of the chips is an all-in.
     let raise = spot("Ks 7d 4c", "Kh Kd", 3, 500)?
-        .facing(200)
+        .with_call(200)
         .with_stack(600);
     assert_eq!(
         player.act_by_rules(&raise, 0, 0)?.actions(),
@@ -200,14 +201,14 @@ fn the_chips_of_the_seat_limit_the_actions() -> TestResult {
     // Second pair against three others counts about 0.25. That is above
     // the price of 1/6 and below 2/7, the price of the full call.
     let covered = spot("Ks 7d 4c", "7h 6h", 4, 500)?
-        .facing(200)
+        .with_call(200)
         .with_stack(100);
     let choice = player.act_by_rules(&covered, 0, 0)?;
     assert_eq!(choice.actions(), [Fold, Call]);
     assert_eq!(choice.rule(), [0.0, 1.0]);
     // With chips for the full call the same hand folds most of the time:
     // as often as the rule says for the price of 2/7.
-    let full = spot("Ks 7d 4c", "7h 6h", 4, 500)?.facing(200);
+    let full = spot("Ks 7d 4c", "7h 6h", 4, 500)?.with_call(200);
     let full = player.act_by_rules(&full, 0, 0)?;
     let counted = 0.75 * full.showdown_share();
     let continues = ((counted - (2.0 / 7.0 - 0.03)) / 0.06).clamp(0.0, 1.0);
@@ -239,7 +240,7 @@ fn a_profile_scales_the_rules() -> TestResult {
     // A tight player folds more often where the rules mix.
     let mut mixed = None;
     for call in 100..400 {
-        let facing = spot("Ks 7d 4c", "7h 6h", 3, 300 + call)?.facing(call);
+        let facing = spot("Ks 7d 4c", "7h 6h", 3, 300 + call)?.with_call(call);
         let choice = Player::new(1).act_by_rules(&facing, 0, 0)?;
         if choice.rule()[0] > 0.2 && choice.rule()[0] < 0.8 {
             mixed = Some(facing);
@@ -299,10 +300,10 @@ fn spots_that_are_not_valid_are_errors() -> TestResult {
     );
     // The pot holds the bet that is to call.
     assert_eq!(
-        rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.facing(11)),
+        rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.with_call(11)),
         Err(RuleError::CallAbovePot)
     );
-    assert!(rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.facing(10)).is_ok());
+    assert!(rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.with_call(10)).is_ok());
     // A card twice: in the hand, on the board, and in both.
     for (board, hand) in [
         ("Ks 7d 4c", "Ah Ah"),
@@ -325,8 +326,7 @@ mod props {
     use proptest::prelude::*;
     use proptest::sample::subsequence;
     use reisko_cards::Card;
-    use reisko_player::{Player, Profile, RuleSpot};
-    use reisko_tree::Action;
+    use reisko_player::{Player, Profile, RuleAction as Action, RuleSpot};
 
     fn fail(error: &dyn std::fmt::Display) -> TestCaseError {
         TestCaseError::fail(error.to_string())
@@ -353,7 +353,7 @@ mod props {
             // The chips to call are a part of the pot.
             let to_call = to_call.min(pot);
             let spot = RuleSpot::new(&cards[2..2 + board_cards], [cards[0], cards[1]], players, pot)
-                .facing(to_call)
+                .with_call(to_call)
                 .with_stack(stack);
             let profile = Profile::new(factors.0, factors.1, factors.2).map_err(|error| fail(&error))?;
             let player = Player::new(seed).with_profile(profile);

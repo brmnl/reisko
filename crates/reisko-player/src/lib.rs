@@ -72,4 +72,4 @@ mod rules;
 
 pub use player::{Choice, Mapped, Played, Player, PreflopChoice};
 pub use profile::{Profile, ProfileError};
-pub use rules::{RuleChoice, RuleError, RuleSpot};
+pub use rules::{RuleAction, RuleChoice, RuleError, RuleSpot};

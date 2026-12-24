@@ -40,6 +40,43 @@ pub enum RuleError {
     CallAbovePot,
 }
 
+/// An action that the rules choose.
+///
+/// The amounts are the chips that the seat puts in now. This differs from
+/// the actions of a betting tree, where a raise states the chips of the
+/// player on the street after it, and is one reason why the rules have a
+/// type of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleAction {
+    /// Give up the hand.
+    Fold,
+    /// Stay in the hand without adding chips, where there is no bet.
+    Check,
+    /// Match the bet, or put in the rest of the chips if they are fewer.
+    Call,
+    /// Bet this many chips, where there is no bet.
+    Bet(u32),
+    /// Put in this many chips, which is more than the call.
+    Raise(u32),
+    /// Put in all chips, of which there are this many.
+    AllIn(u32),
+}
+
+impl RuleAction {
+    /// Returns the action of a betting tree of the same kind, for the
+    /// factors of a profile, which depend on the kind only.
+    const fn kind(self) -> Action {
+        match self {
+            RuleAction::Fold => Action::Fold,
+            RuleAction::Check => Action::Check,
+            RuleAction::Call => Action::Call,
+            RuleAction::Bet(chips) => Action::Bet(chips),
+            RuleAction::Raise(chips) => Action::Raise(chips),
+            RuleAction::AllIn(chips) => Action::AllIn(chips),
+        }
+    }
+}
+
 /// A decision after the flop that the rules of the player choose an action
 /// for. See [`Player::act_by_rules`].
 ///
@@ -53,7 +90,7 @@ pub enum RuleError {
 /// // call, and the seat has 1,500 behind.
 /// let board = Card::parse_list("Ks 7d 4c")?;
 /// let hand = ["Ah".parse()?, "Kd".parse()?];
-/// let spot = RuleSpot::new(&board, hand, 3, 500).facing(200).with_stack(1_500);
+/// let spot = RuleSpot::new(&board, hand, 3, 500).with_call(200).with_stack(1_500);
 /// assert_eq!((spot.pot(), spot.to_call(), spot.stack()), (500, 200, 1_500));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -87,9 +124,10 @@ impl RuleSpot {
         }
     }
 
-    /// Sets the chips that the seat has to add to call.
+    /// Sets the chips that the seat has to add to call. They are a part
+    /// of the pot.
     #[must_use]
-    pub const fn facing(mut self, to_call: u32) -> RuleSpot {
+    pub const fn with_call(mut self, to_call: u32) -> RuleSpot {
         self.to_call = to_call;
         self
     }
@@ -141,11 +179,10 @@ impl RuleSpot {
 /// An action that the rules chose, with what it was chosen from.
 ///
 /// This is not a solved strategy. See [`Player::act_by_rules`] for the
-/// rules. The amounts of the actions are the chips that the seat puts in
-/// now.
+/// rules, and [`RuleAction`] for what the amounts of the actions mean.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleChoice {
-    actions: Vec<Action>,
+    actions: Vec<RuleAction>,
     rule: Vec<f64>,
     frequencies: Vec<f64>,
     index: usize,
@@ -155,7 +192,7 @@ pub struct RuleChoice {
 impl RuleChoice {
     /// Returns the action that was chosen.
     #[must_use]
-    pub fn action(&self) -> Action {
+    pub fn action(&self) -> RuleAction {
         self.actions[self.index]
     }
 
@@ -165,10 +202,9 @@ impl RuleChoice {
         self.index
     }
 
-    /// Returns the actions that the rules chose from. A bet, a raise and
-    /// an all-in state the chips that the seat puts in now.
+    /// Returns the actions that the rules chose from.
     #[must_use]
-    pub fn actions(&self) -> &[Action] {
+    pub fn actions(&self) -> &[RuleAction] {
         &self.actions
     }
 
@@ -303,17 +339,16 @@ impl Player {
     ///
     /// ```
     /// use reisko_cards::Card;
-    /// use reisko_player::{Player, RuleSpot};
-    /// use reisko_tree::Action;
+    /// use reisko_player::{Player, RuleAction, RuleSpot};
     ///
     /// // Three kings on the flop against two other players.
     /// let board = Card::parse_list("Ks 7d 4c")?;
     /// let hand = ["Kh".parse()?, "Kd".parse()?];
     /// let spot = RuleSpot::new(&board, hand, 3, 300);
     /// let choice = Player::new(7).act_by_rules(&spot, 1, 0)?;
-    /// assert_eq!(choice.actions(), [Action::Check, Action::Bet(200)]);
+    /// assert_eq!(choice.actions(), [RuleAction::Check, RuleAction::Bet(200)]);
     /// // A hand this strong always bets.
-    /// assert_eq!(choice.action(), Action::Bet(200));
+    /// assert_eq!(choice.action(), RuleAction::Bet(200));
     /// assert!(choice.showdown_share() > 0.8);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -343,7 +378,8 @@ impl Player {
         } else {
             RuleSpot::facing_a_bet(spot, share)
         };
-        let frequencies = self.profile().apply(&actions, &rule, &category);
+        let kinds: Vec<Action> = actions.iter().map(|action| action.kind()).collect();
+        let frequencies = self.profile().apply(&kinds, &rule, &category);
         let drawn = self.draw(deal, place.wrapping_add(1 << 18));
         let mut index = 0;
         let mut below = 0.0;
@@ -369,9 +405,13 @@ impl Player {
 impl RuleSpot {
     /// Returns the actions and their frequencies where there is no bet to
     /// face.
-    fn first_in(spot: &RuleSpot, share: f64, category: HandCategory) -> (Vec<Action>, Vec<f64>) {
+    fn first_in(
+        spot: &RuleSpot,
+        share: f64,
+        category: HandCategory,
+    ) -> (Vec<RuleAction>, Vec<f64>) {
         if spot.stack == 0 {
-            return (vec![Action::Check], vec![1.0]);
+            return (vec![RuleAction::Check], vec![1.0]);
         }
         let relative = share * f64::from(count(spot.players));
         let value = ramp(relative, 1.2, 1.8);
@@ -384,18 +424,18 @@ impl RuleSpot {
         let bets = value.max(bluff);
         let chips = share_of(spot.pot);
         let bet = if chips >= spot.stack {
-            Action::AllIn(spot.stack)
+            RuleAction::AllIn(spot.stack)
         } else {
-            Action::Bet(chips)
+            RuleAction::Bet(chips)
         };
-        (vec![Action::Check, bet], vec![1.0 - bets, bets])
+        (vec![RuleAction::Check, bet], vec![1.0 - bets, bets])
     }
 
     /// Returns the actions and their frequencies where a bet is to call.
-    fn facing_a_bet(spot: &RuleSpot, share: f64) -> (Vec<Action>, Vec<f64>) {
+    fn facing_a_bet(spot: &RuleSpot, share: f64) -> (Vec<RuleAction>, Vec<f64>) {
         if spot.stack == 0 {
             // A seat without chips has nothing to pay and nothing to fold.
-            return (vec![Action::Call], vec![1.0]);
+            return (vec![RuleAction::Call], vec![1.0]);
         }
         let call = spot.to_call.min(spot.stack);
         let after = f64::from(spot.pot) + f64::from(call);
@@ -405,7 +445,7 @@ impl RuleSpot {
         if spot.to_call >= spot.stack {
             // The call is for the rest of the chips.
             return (
-                vec![Action::Fold, Action::Call],
+                vec![RuleAction::Fold, RuleAction::Call],
                 vec![1.0 - continues, continues],
             );
         }
@@ -414,12 +454,12 @@ impl RuleSpot {
             .to_call
             .saturating_add(share_of(spot.pot.saturating_add(spot.to_call)));
         let raise = if chips >= spot.stack {
-            Action::AllIn(spot.stack)
+            RuleAction::AllIn(spot.stack)
         } else {
-            Action::Raise(chips)
+            RuleAction::Raise(chips)
         };
         (
-            vec![Action::Fold, Action::Call, raise],
+            vec![RuleAction::Fold, RuleAction::Call, raise],
             vec![
                 1.0 - continues,
                 continues * (1.0 - raises),
