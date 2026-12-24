@@ -667,3 +667,18 @@ fn invalid_command_lines_are_rejected() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn minus_zero_is_written_as_zero() -> TestResult {
+    let arguments = "--stack 1000 --players 2 --per-caller -0 --position-edge -0 --rake -0 \
+                     --target -0 --max-iterations 2";
+    let result = preflop(arguments)?;
+    let settings = serde_json::to_string(&result["settings"])?;
+    assert!(!settings.contains("-0"), "{settings}");
+    assert!(settings.contains("\"per_caller\":0.0"), "{settings}");
+    let shown = run(arguments)?;
+    assert_eq!(shown.status, Some(0), "{shown:?}");
+    assert!(shown.stdout.contains(", 0 per caller;"), "{}", shown.stdout);
+    assert!(!shown.stdout.contains(" -0 "), "{}", shown.stdout);
+    Ok(())
+}
