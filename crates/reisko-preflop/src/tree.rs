@@ -124,8 +124,9 @@ impl PreflopNode {
 /// - The sizes of a raise follow the number of full raises so far: the
 ///   opens, then the 3-bets, then the 4-bets, then only the all-in. The
 ///   bet that is raised is the bet to match, also after an all-in below a
-///   full raise. The callers that a size counts are the players who called
-///   or went all-in for less than a full raise since the last full raise.
+///   full raise. The callers that a size counts are the other players who
+///   called or went all-in for less than a full raise since the last full
+///   raise, each once.
 /// - Calling the largest forced bet before anyone has raised is a limp. A
 ///   player who has no raise may always call.
 /// - A line ends when all players but one have folded, when at most one of
@@ -237,9 +238,10 @@ struct State {
     last_raise: u32,
     /// The number of full raises so far.
     raises: u8,
-    /// The number of players who called or went all-in for less than a
-    /// full raise since the last full raise.
-    callers: u8,
+    /// The players who called or went all-in for less than a full raise
+    /// since the last full raise, one bit per seat. A player counts once,
+    /// however often the betting came back to that seat.
+    callers: u16,
 }
 
 impl State {
@@ -360,7 +362,10 @@ impl Builder<'_> {
             let mut totals: Vec<u32> = multiples
                 .iter()
                 .map(|multiple| {
-                    let factor = multiple + sizes.per_caller * f64::from(state.callers);
+                    // The other players in the pot: the seat does not
+                    // count its own call.
+                    let callers = (state.callers & !(1 << seat)).count_ones();
+                    let factor = multiple + sizes.per_caller * f64::from(callers);
                     to_chips(f64::from(state.current) * factor).max(smallest)
                 })
                 .filter(|&total| total < all)
@@ -407,7 +412,7 @@ impl Builder<'_> {
                 if paid == behind {
                     next.all_in |= bit;
                 }
-                next.callers = next.callers.saturating_add(1);
+                next.callers |= bit;
             }
             PreflopAction::Raise(total) | PreflopAction::AllIn(total) => {
                 let raise = total - state.current;
@@ -423,7 +428,7 @@ impl Builder<'_> {
                     next.callers = 0;
                 } else {
                     // An all-in for less: one more player in the pot.
-                    next.callers = next.callers.saturating_add(1);
+                    next.callers |= bit;
                 }
             }
         }
