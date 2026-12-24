@@ -84,7 +84,7 @@ reisko solve pushfold --stacks 10,10 --payouts 50,30,20 --other-stacks 20
 | `--other-stacks <LIST>` | none | Stacks of the tournament players who are not in the hand. Needs `--payouts`. A tournament has at most nine players in total. |
 | `--target <SHARE>` | 0.000001 for two players, 0.01 for more | Target exploitability as a share of the blinds and antes. |
 | `--max-iterations <COUNT>` | 10000 for two players, 200 for more | Largest number of iterations. |
-| `--deals <COUNT>` | 50000 | Number of sampled deals, from 1 to 1,000,000. Only for three or more players. |
+| `--deals <COUNT>` | by the number of players | Number of sampled deals, from 1 to 1,000,000. Only for three or more players. The default is 50,000 for 3 players, 100,000 for 4, 200,000 for 5 and 400,000 for 6 to 9. |
 | `--seed <NUMBER>` | 0 | Seed of the sample of deals. Only for three or more players. |
 | `--pretty` | off | Indent the JSON. |
 

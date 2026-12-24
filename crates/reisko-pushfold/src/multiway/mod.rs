@@ -408,7 +408,9 @@ impl MultiwayGame {
 /// use reisko_pushfold::MultiwayOptions;
 ///
 /// let options = MultiwayOptions::new();
-/// assert_eq!(options.deals(), 50_000);
+/// assert_eq!(options.deals(), None);
+/// assert_eq!(options.deals_for(3), 50_000);
+/// assert_eq!(options.deals_for(6), 400_000);
 /// assert_eq!(options.seed(), 0);
 /// assert!(options.pair_table());
 /// assert_eq!(options.target(), 1e-2);
@@ -416,11 +418,13 @@ impl MultiwayGame {
 /// assert_eq!(options.discount(), Discount::dcfr());
 ///
 /// let precise = MultiwayOptions::new().with_deals(500_000).with_seed(42);
-/// assert_eq!(precise.deals(), 500_000);
+/// assert_eq!(precise.deals(), Some(500_000));
+/// assert_eq!(precise.deals_for(3), 500_000);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultiwayOptions {
-    deals: usize,
+    /// `None` stands for the default of the number of seats.
+    deals: Option<usize>,
     seed: u64,
     pair_table: bool,
     target: f64,
@@ -429,18 +433,20 @@ pub struct MultiwayOptions {
 }
 
 impl MultiwayOptions {
-    /// Returns the default options: 50,000 deals with seed 0, the equity
-    /// table for showdowns of two seats, a target of one hundredth of the
-    /// value of the blinds and antes, at most 200 iterations, and Discounted
-    /// CFR with the parameters of [`Discount::dcfr`].
+    /// Returns the default options: the number of deals that
+    /// [`MultiwayOptions::default_deals`] gives for the seats of the game,
+    /// with seed 0, the equity table for showdowns of two seats, a target
+    /// of one hundredth of the value of the blinds and antes, at most 200
+    /// iterations, and Discounted CFR with the parameters of
+    /// [`Discount::dcfr`].
     ///
-    /// The default target is of the size of the error that a sample of
-    /// 50,000 deals leaves in a game of three seats. A smaller target is
-    /// only useful together with more deals.
+    /// The default target is of the size of the error that the default
+    /// sample leaves in a game of three seats. A smaller target is only
+    /// useful together with more deals.
     #[must_use]
     pub const fn new() -> MultiwayOptions {
         MultiwayOptions {
-            deals: 50_000,
+            deals: None,
             seed: 0,
             pair_table: true,
             target: 1e-2,
@@ -449,13 +455,39 @@ impl MultiwayOptions {
         }
     }
 
-    /// Sets the number of sampled deals. Fewer than 2 are treated as 2.
+    /// Returns the default number of sampled deals for a game with the
+    /// given number of seats: 50,000 for up to three seats, twice as many
+    /// for each further seat, and at most 400,000.
+    ///
+    /// | Seats | Deals |
+    /// |---|---|
+    /// | 3 | 50,000 |
+    /// | 4 | 100,000 |
+    /// | 5 | 200,000 |
+    /// | 6 to 9 | 400,000 |
+    ///
+    /// A game with more seats has more decisions, and each of them sees a
+    /// smaller part of the deals. With the sample of three seats, a solve
+    /// of six or nine seats does not reach the default target within the
+    /// default limit of iterations.
+    #[must_use]
+    pub const fn default_deals(seats: usize) -> usize {
+        match seats {
+            0..=3 => 50_000,
+            4 => 100_000,
+            5 => 200_000,
+            _ => 400_000,
+        }
+    }
+
+    /// Sets the number of sampled deals, in place of the default for the
+    /// number of seats. Fewer than 2 are treated as 2.
     ///
     /// The time of an iteration and the memory grow in proportion to the
     /// number of deals. The standard errors fall with its square root.
     #[must_use]
     pub const fn with_deals(mut self, deals: usize) -> MultiwayOptions {
-        self.deals = if deals < 2 { 2 } else { deals };
+        self.deals = Some(if deals < 2 { 2 } else { deals });
         self
     }
 
@@ -504,10 +536,22 @@ impl MultiwayOptions {
         self
     }
 
-    /// Returns the number of sampled deals.
+    /// Returns the number of sampled deals that was set, or `None` if the
+    /// options leave it to the default for the number of seats.
     #[must_use]
-    pub const fn deals(&self) -> usize {
+    pub const fn deals(&self) -> Option<usize> {
         self.deals
+    }
+
+    /// Returns the number of deals that a game with the given number of
+    /// seats is sampled with: the number that was set, or
+    /// [`MultiwayOptions::default_deals`].
+    #[must_use]
+    pub const fn deals_for(&self, seats: usize) -> usize {
+        match self.deals {
+            Some(deals) => deals,
+            None => MultiwayOptions::default_deals(seats),
+        }
     }
 
     /// Returns the seed of the generator that draws the deals.
@@ -866,7 +910,7 @@ struct Model<'a> {
 impl<'a> Model<'a> {
     /// Builds the model of a game on a seeded sample of deals.
     fn sampled(game: &'a MultiwayGame, options: &MultiwayOptions) -> Model<'a> {
-        let deals = Deals::sample(game.seats(), options.deals, options.seed);
+        let deals = Deals::sample(game.seats(), options.deals_for(game.seats()), options.seed);
         let mut count = 0.0;
         for _ in 0..deals.len() {
             count += 1.0;
@@ -1435,7 +1479,14 @@ mod tests {
     fn options_have_documented_defaults() {
         let options = MultiwayOptions::default();
         assert_eq!(options, MultiwayOptions::new());
-        assert_eq!(options.deals(), 50_000);
+        assert_eq!(options.deals(), None);
+        let defaults: Vec<usize> = (2..=9).map(|seats| options.deals_for(seats)).collect();
+        assert_eq!(
+            defaults,
+            [
+                50_000, 50_000, 100_000, 200_000, 400_000, 400_000, 400_000, 400_000
+            ]
+        );
         assert_eq!(options.seed(), 0);
         assert!(options.pair_table());
         assert_eq!(options.target().to_bits(), 1e-2_f64.to_bits());
@@ -1449,15 +1500,16 @@ mod tests {
             .with_target(0.5)
             .with_max_iterations(3)
             .with_discount(Discount::cfr_plus());
-        assert_eq!(changed.deals(), 7);
+        assert_eq!(changed.deals(), Some(7));
+        assert_eq!(changed.deals_for(9), 7);
         assert_eq!(changed.seed(), 9);
         assert!(!changed.pair_table());
         assert_eq!(changed.target().to_bits(), 0.5_f64.to_bits());
         assert_eq!(changed.max_iterations(), 3);
         assert_eq!(changed.discount(), Discount::cfr_plus());
         // At least two deals, so that a standard error exists.
-        assert_eq!(options.with_deals(0).deals(), 2);
-        assert_eq!(options.with_deals(1).deals(), 2);
+        assert_eq!(options.with_deals(0).deals(), Some(2));
+        assert_eq!(options.with_deals(1).deals(), Some(2));
     }
 
     #[test]

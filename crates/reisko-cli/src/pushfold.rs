@@ -218,7 +218,7 @@ fn multiway(
     }
 
     let mut settings = settings(args, options.target(), options.max_iterations());
-    settings.deals = Some(options.deals());
+    settings.deals = Some(options.deals_for(game.seats()));
     settings.seed = Some(options.seed());
     Ok((settings, report, decisions))
 }
