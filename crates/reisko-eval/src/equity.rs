@@ -12,7 +12,11 @@ use crate::{Category, HandValue, evaluate_unchecked};
 pub const MAX_PLAYERS: usize = 9;
 
 /// The number of attempts to deal card-compatible hands for one sample.
-const MAX_REJECTIONS: usize = 10_000;
+///
+/// Six players who all hold queens or better find a deal in about one of
+/// 1,750 attempts. The limit is far above that, so that a sample fails
+/// only where there is no deal at all or next to none.
+const MAX_REJECTIONS: usize = 1_000_000;
 
 /// A two-card hand.
 type Hand = [Card; 2];
@@ -237,7 +241,19 @@ pub enum EquityError {
     /// Two players are each fixed to one hand and the hands share a card.
     #[error("two players hold the same card")]
     SharedCard,
-    /// The ranges overlap so much that no compatible hands can be dealt.
+    /// The ranges overlap so much that no compatible hands can be dealt:
+    /// enumeration found no deal, or a sample found none in a million
+    /// attempts and the ranges are too large to list their deals. Also
+    /// returned if the weights of the hands that can be dealt together are
+    /// too small to add up to a number above 0.
+    ///
+    /// A sample draws a hand for every player and starts again if two
+    /// hands share a card. Where fewer than about one draw in 100,000 fits,
+    /// samples start to fail. If there are at most 200,000 ways to give
+    /// every player a hand, the deals are then listed and drawn from the
+    /// list, and sampling always succeeds. With more ways and deals that
+    /// rare, such as nine players with the same few pairs, this error is
+    /// returned, and only after many attempts.
     #[error("the ranges overlap too heavily to deal compatible hands")]
     Incompatible,
     /// Too few cards are left to complete the board.
@@ -417,47 +433,39 @@ impl Calculation<'_> {
     fn enumerate(&self) -> Result<EquityResult, EquityError> {
         let mut tally = Tally::new(self.available.len());
         let mut hands = Vec::with_capacity(self.available.len());
-        self.each_assignment(&mut hands, self.known, 1.0, &mut |hands, used, weight| {
-            let stub: Vec<Card> = Card::all().filter(|card| used & card.mask() == 0).collect();
-            let mut runout = Vec::with_capacity(self.runout);
-            for_each_combination(&stub, self.runout, 0, &mut runout, &mut |runout| {
-                tally.add(hands, self.board, runout, weight);
-            });
-        });
-        if tally.count == 0 {
+        // The weights of each player are scaled by a power of two that
+        // brings the largest one near 1. Equities do not depend on the
+        // scale, a power of two changes no bit of a result, and the
+        // product of the weights of a deal then cannot leave the range of
+        // the numbers because all weights are tiny or huge.
+        let scaled: Vec<Vec<WeightedHand>> =
+            self.available.iter().map(|hands| near_one(hands)).collect();
+        each_assignment(
+            &scaled,
+            &mut hands,
+            self.known,
+            1.0,
+            &mut |hands, used, weight| {
+                let stub: Vec<Card> = Card::all().filter(|card| used & card.mask() == 0).collect();
+                let mut runout = Vec::with_capacity(self.runout);
+                for_each_combination(&stub, self.runout, 0, &mut runout, &mut |runout| {
+                    tally.add(hands, self.board, runout, weight);
+                });
+            },
+        );
+        if tally.count == 0 || !(tally.total > 0.0 && tally.total.is_finite()) {
             return Err(EquityError::Incompatible);
         }
         Ok(tally.result(&self.available, EquityMethod::Exact, None))
     }
 
-    /// Calls `visit` for every card-compatible assignment of hands, with the
-    /// cards in use and the product of the weights of the chosen hands.
-    fn each_assignment(
-        &self,
-        hands: &mut Vec<Hand>,
-        used: u64,
-        weight: f64,
-        visit: &mut dyn FnMut(&[Hand], u64, f64),
-    ) {
-        let Some(candidates) = self.available.get(hands.len()) else {
-            visit(hands, used, weight);
-            return;
-        };
-        for &(hand, hand_weight) in candidates {
-            let mask = hand_mask(hand);
-            if used & mask != 0 {
-                continue;
-            }
-            hands.push(hand);
-            self.each_assignment(hands, used | mask, weight * hand_weight, visit);
-            hands.pop();
-        }
-    }
-
     fn simulate(&self, samples: u32, seed: u64) -> Result<EquityResult, EquityError> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let cumulative: Vec<Vec<f64>> = self
-            .available
+        // The weights are scaled as for the enumeration, so that their sums
+        // stay in the range of the numbers. A power of two changes no draw.
+        let scaled: Vec<Vec<WeightedHand>> =
+            self.available.iter().map(|hands| near_one(hands)).collect();
+        let cumulative: Vec<Vec<f64>> = scaled
             .iter()
             .map(|hands| {
                 hands
@@ -473,8 +481,31 @@ impl Calculation<'_> {
         let mut tally = Tally::new(self.available.len());
         let mut hands = Vec::with_capacity(self.available.len());
         let mut runout = Vec::with_capacity(self.runout);
+        // The deals that can be dealt at all, listed once a sample has found
+        // none by drawing.
+        let mut listed: Option<Listed> = None;
         for _ in 0..samples {
-            let mut used = self.sample_hands(&mut rng, &cumulative, &mut hands)?;
+            let drawn = match &listed {
+                None => self.sample_hands(&mut rng, &cumulative, &mut hands),
+                Some(_) => Err(EquityError::Incompatible),
+            };
+            let mut used = match drawn {
+                Ok(used) => used,
+                Err(error) => {
+                    // Drawing fails where deals are rare: the ranges fit
+                    // together in few ways, or only with hands of a tiny
+                    // weight. If the ranges are small, all deals are listed
+                    // and the rest of the samples are drawn from the list,
+                    // with the same probabilities.
+                    let deals = match listed.take() {
+                        Some(deals) => deals,
+                        None => Listed::new(&scaled, self.known).ok_or(error)?,
+                    };
+                    let used = deals.draw(&mut rng, self.known, &mut hands);
+                    listed = Some(deals);
+                    used
+                }
+            };
             runout.clear();
             // Enough free cards are left, so this loop ends.
             while runout.len() < self.runout {
@@ -522,6 +553,118 @@ impl Calculation<'_> {
             return Ok(used);
         }
         Err(EquityError::Incompatible)
+    }
+}
+
+/// Calls `visit` for every card-compatible assignment of hands, with the
+/// cards in use and the product of the weights of the chosen hands.
+fn each_assignment(
+    available: &[Vec<WeightedHand>],
+    hands: &mut Vec<Hand>,
+    used: u64,
+    weight: f64,
+    visit: &mut dyn FnMut(&[Hand], u64, f64),
+) {
+    let Some(candidates) = available.get(hands.len()) else {
+        visit(hands, used, weight);
+        return;
+    };
+    for &(hand, hand_weight) in candidates {
+        let mask = hand_mask(hand);
+        if used & mask != 0 {
+            continue;
+        }
+        hands.push(hand);
+        each_assignment(available, hands, used | mask, weight * hand_weight, visit);
+        hands.pop();
+    }
+}
+
+/// Returns the hands with their weights times the power of two that
+/// brings the largest weight to at least one half and below 1.
+fn near_one(hands: &[WeightedHand]) -> Vec<WeightedHand> {
+    let mut scaled = hands.to_vec();
+    loop {
+        let largest = scaled.iter().map(|&(_, weight)| weight).fold(0.0, f64::max);
+        if !(largest > 0.0 && largest.is_finite()) || (0.5..1.0).contains(&largest) {
+            return scaled;
+        }
+        // One step covers a factor of at most 2 to the power of 996, so
+        // that the scale itself stays a number. The smallest and the
+        // largest weights need a second step.
+        let mut scale = 1.0;
+        while largest * scale >= 1.0 && scale > 1e-300 {
+            scale *= 0.5;
+        }
+        while largest * scale < 0.5 && scale < 1e300 {
+            scale *= 2.0;
+        }
+        for (_, weight) in &mut scaled {
+            *weight *= scale;
+        }
+    }
+}
+
+/// The largest number of ways to give every player a hand, shared cards
+/// or not, for which all deals are listed when drawing finds none.
+const MAX_LISTED: u128 = 200_000;
+
+/// All deals of hands that share no card, with the running sum of the
+/// products of their weights.
+struct Listed {
+    deals: Vec<Hand>,
+    players: usize,
+    cumulative: Vec<f64>,
+}
+
+impl Listed {
+    /// Lists the deals, or returns `None` if there are too many ways to
+    /// give every player a hand, or no deal with a weight above 0.
+    fn new(available: &[Vec<WeightedHand>], known: u64) -> Option<Listed> {
+        let ways = available.iter().fold(1u128, |product, hands| {
+            product.saturating_mul(hands.len() as u128)
+        });
+        if ways > MAX_LISTED {
+            return None;
+        }
+        let mut deals = Vec::new();
+        let mut cumulative = Vec::new();
+        let mut total = 0.0;
+        let mut hands = Vec::with_capacity(available.len());
+        each_assignment(
+            available,
+            &mut hands,
+            known,
+            1.0,
+            &mut |hands, _, weight| {
+                if weight > 0.0 {
+                    total += weight;
+                    deals.extend_from_slice(hands);
+                    cumulative.push(total);
+                }
+            },
+        );
+        (total > 0.0 && total.is_finite()).then_some(Listed {
+            deals,
+            players: available.len(),
+            cumulative,
+        })
+    }
+
+    /// Draws a deal in proportion to the product of its weights. Returns
+    /// the cards in use.
+    fn draw(&self, rng: &mut ChaCha8Rng, known: u64, hands: &mut Vec<Hand>) -> u64 {
+        let total = self.cumulative.last().copied().unwrap_or(0.0);
+        let target = rng.random::<f64>() * total;
+        let index = self
+            .cumulative
+            .partition_point(|&sum| sum <= target)
+            .min(self.cumulative.len().saturating_sub(1));
+        hands.clear();
+        hands.extend_from_slice(&self.deals[index * self.players..(index + 1) * self.players]);
+        hands
+            .iter()
+            .fold(known, |used, &hand| used | hand_mask(hand))
     }
 }
 

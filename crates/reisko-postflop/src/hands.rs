@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use reisko_cards::{Card, SuitPermutation};
@@ -13,8 +14,22 @@ pub(crate) struct Hands {
     /// The hands in canonical order, highest first. Each hand has its card
     /// with the higher identifier first.
     pub(crate) cards: Vec<[Card; 2]>,
-    /// The weight of each hand in the range, above 0.
+    /// The weight of each hand as the solver uses it: the weight in the
+    /// range times `scale`, above 0. The largest one is above one half and
+    /// at most 1.
     pub(crate) weights: Vec<f64>,
+    /// The weight of each hand in the range as it was given, above 0.
+    pub(crate) given: Vec<f64>,
+    /// The two powers of two that the given weights are multiplied with,
+    /// one after the other. The second is 1 unless the weights are near
+    /// the smallest numbers.
+    ///
+    /// Strategies and values do not depend on the scale of the weights of
+    /// a range, and a power of two changes no bit of them. The numbers
+    /// that a solve stores do depend on it, and compact storage has a
+    /// fixed range. With weights near 1 the stored numbers stay in that
+    /// range whatever the scale of the range that was given.
+    pub(crate) scale: [f64; 2],
     /// The identifiers of the two cards of each hand.
     pub(crate) ids: Vec<[usize; 2]>,
     /// The bits of the two cards of each hand.
@@ -72,10 +87,30 @@ impl Hands {
             }
         }
         card_start.push(with_card.len());
+        let given: Vec<f64> = kept.iter().map(|&(_, weight)| weight).collect();
+        // The scale is found in two steps, each within the range of the
+        // numbers: the smallest weights are further from 1 than one number
+        // can express as a factor.
+        let mut weights = given.clone();
+        let mut scale = [1.0; 2];
+        for step in &mut scale {
+            let largest = weights.iter().copied().fold(0.0, f64::max);
+            while largest * *step > 1.0 && *step > 1e-300 {
+                *step *= 0.5;
+            }
+            while largest * *step <= 0.5 && *step < 1e300 {
+                *step *= 2.0;
+            }
+            for weight in &mut weights {
+                *weight *= *step;
+            }
+        }
         Ok(Hands {
             card_start,
             with_card,
-            weights: kept.iter().map(|&(_, weight)| weight).collect(),
+            weights,
+            given,
+            scale,
             ids: cards
                 .iter()
                 .map(|hand| [usize::from(hand[0].id()), usize::from(hand[1].id())])
@@ -203,23 +238,39 @@ fn sum_of(reach: &[f64], hands: &[u16]) -> f64 {
 }
 
 /// Sums of the other player's reach that account for card removal.
-pub(crate) struct Removal {
+pub(crate) struct Removal<'a> {
     /// The sum over all hands.
     total: f64,
+    /// The part of the total below which a difference is not trusted.
+    floor: f64,
     /// The sum over the hands that contain each card.
     by_card: [f64; Card::COUNT],
+    /// The bits of the two cards of each hand of the other player.
+    masks: &'a [u64],
+    /// The hands of the other player with a reach above 0. The list is
+    /// made when the first hand is counted one by one.
+    reaching: OnceCell<Vec<u16>>,
 }
 
-impl Removal {
+/// The share of the total reach below which a difference of the sums is
+/// not trusted: most of the terms have canceled, and what is left can be
+/// rounding. The hands are then counted one by one.
+const NEARLY_CANCELED: f64 = 1e-9;
+
+impl Removal<'_> {
     /// Sums the reach of the other player's hands, in total and per card.
-    pub(crate) fn new(other: &Hands, reach: &[f64]) -> Removal {
+    pub(crate) fn new<'a>(other: &'a Hands, reach: &[f64]) -> Removal<'a> {
         let mut by_card = [0.0; Card::COUNT];
         for (sum, bounds) in by_card.iter_mut().zip(other.card_start.windows(2)) {
             *sum = sum_of(reach, &other.with_card[bounds[0]..bounds[1]]);
         }
+        let total = sum(reach);
         Removal {
-            total: sum(reach),
+            total,
+            floor: total * NEARLY_CANCELED,
             by_card,
+            masks: &other.masks,
+            reaching: OnceCell::new(),
         }
     }
 
@@ -229,10 +280,45 @@ impl Removal {
     /// The hands that contain either card are subtracted. The one hand that
     /// contains both, the same hand in the other player's list, is
     /// subtracted twice and added back.
+    ///
+    /// When almost every hand of the other player shares a card with the
+    /// own hand, the terms cancel, and rounding can leave a rest that is
+    /// not exactly 0, or hide a small one. Where the rest is below a
+    /// billionth of the total reach, the hands that share no card are
+    /// added up one by one instead: the result is then exactly 0 if there
+    /// is none, and exact to the last bit of the sum if there are some.
+    /// Only the hands with a reach are looked at, so a node that the
+    /// other player does not come to, or comes to with few hands, costs
+    /// little.
     pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[f64]) -> f64 {
         let [a, b] = own.ids[index];
         let twin = own.twin[index].map_or(0.0, |twin| reach[twin]);
-        self.total - self.by_card[a] - self.by_card[b] + twin
+        let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
+        if rest > self.floor {
+            return rest;
+        }
+        self.counted(own.masks[index], reach)
+    }
+
+    /// Adds up the reach of the hands that share no card with a hand, one
+    /// by one. This is the rare path of [`Removal::compatible`].
+    #[cold]
+    fn counted(&self, held: u64, reach: &[f64]) -> f64 {
+        if self.total <= 0.0 {
+            return 0.0;
+        }
+        let reaching = self.reaching.get_or_init(|| {
+            (0..reach.len())
+                .filter(|&hand| reach[hand] > 0.0)
+                .map(short)
+                .collect()
+        });
+        reaching
+            .iter()
+            .map(|&hand| usize::from(hand))
+            .filter(|&hand| self.masks[hand] & held == 0)
+            .map(|hand| reach[hand])
+            .sum()
     }
 }
 
@@ -291,6 +377,8 @@ struct Reader {
 pub(crate) struct Sweep {
     order: Vec<Swept>,
     readers: Vec<Reader>,
+    /// The two cards of each hand of the player.
+    cards: Vec<[u8; 2]>,
 }
 
 impl Sweep {
@@ -343,7 +431,16 @@ impl Sweep {
                 }
             })
             .collect();
-        Sweep { order, readers }
+        let cards = own
+            .ids
+            .iter()
+            .map(|ids| ids.map(|card| u8::try_from(card).unwrap_or(0)))
+            .collect();
+        Sweep {
+            order,
+            readers,
+            cards,
+        }
     }
 }
 
@@ -356,6 +453,11 @@ impl Sweep {
 ///
 /// The cost is linear in the number of hands: one sweep over the other
 /// player's hands and one pass over the player's hands.
+///
+/// The pass reads differences of running sums. For a hand that almost
+/// every hand of the other player blocks, the terms cancel and what is
+/// left can be rounding. Such a hand is valued by adding up the hands that
+/// it can meet one by one, as [`Removal::compatible`] does.
 pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], values: &mut [f64]) {
     let [win, tie, lose] = payoffs;
     let mut trail = Vec::with_capacity(3 * (sweep.order.len() + 1));
@@ -374,7 +476,11 @@ pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], v
         trail.extend_from_slice(&[total, first, second]);
     }
 
-    for (value, reader) in values.iter_mut().zip(&sweep.readers) {
+    // The steps of the sweep whose hand has a reach, listed when the first
+    // hand is valued one by one.
+    let mut reaching: Option<Vec<u16>> = None;
+    let floor = total * NEARLY_CANCELED;
+    for (hand, (value, reader)) in values.iter_mut().zip(&sweep.readers).enumerate() {
         let at = |place: u16| trail[usize::from(place)];
         // The reach of the hands up to a point that share no card with the
         // player's hand.
@@ -386,7 +492,49 @@ pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], v
         let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
         let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
         *value = win * weaker + tie * (not_stronger - weaker) + lose * (all - not_stronger);
+        if all <= floor && total > 0.0 {
+            *value = counted_showdown(payoffs, sweep, reach, hand, &mut reaching);
+        }
     }
+}
+
+/// Values a showdown for one hand of the player by adding up the hands
+/// that it can meet one by one. This is the rare path of
+/// [`showdown_values`].
+#[cold]
+fn counted_showdown(
+    payoffs: [f64; 3],
+    sweep: &Sweep,
+    reach: &[f64],
+    hand: usize,
+    reaching: &mut Option<Vec<u16>>,
+) -> f64 {
+    let steps = reaching.get_or_insert_with(|| {
+        (0..sweep.order.len())
+            .filter(|&step| reach[usize::from(sweep.order[step].hand)] > 0.0)
+            .map(short)
+            .collect()
+    });
+    let reader = &sweep.readers[hand];
+    let cards = sweep.cards[hand];
+    // The steps below `weaker / 3` are weaker hands, those below
+    // `not_stronger / 3` are equal, and the rest are stronger.
+    let mut sums = [0.0; 3];
+    for &step in steps.iter() {
+        let swept = sweep.order[usize::from(step)];
+        if swept.cards.iter().any(|card| cards.contains(card)) {
+            continue;
+        }
+        let kind = if 3 * step < reader.weaker {
+            0
+        } else if 3 * step < reader.not_stronger {
+            1
+        } else {
+            2
+        };
+        sums[kind] += reach[usize::from(swept.hand)];
+    }
+    payoffs[0] * sums[0] + payoffs[1] * sums[1] + payoffs[2] * sums[2]
 }
 
 #[cfg(test)]

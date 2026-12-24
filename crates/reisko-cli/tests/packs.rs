@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TestResult, directory, generate, job_with_a_miss, list, number, reisko_args,
-    result, with_suffix,
+    restated, result, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::Card;
 use reisko_reader::PackReader;
@@ -1135,5 +1135,188 @@ fn diff_compares_settings_flops_and_numbers() -> TestResult {
         lines[17]
     );
     assert_eq!(lines.len(), 18);
+    Ok(())
+}
+
+#[test]
+fn verify_finds_a_block_that_no_reader_reads() -> TestResult {
+    let fixture = Fixture::new("verify-encoding")?;
+    // The first entry of the index is the first block of the flop 2c9cTc.
+    // Its encoding becomes a number that no version knows. Every checksum
+    // and hash of the pack fits, so the pack parses.
+    let changed = with_unknown_encoding(&fixture.bytes, 0)?;
+    assert!(!Pack::parse(&changed)?.entries()[0].encoding().is_known());
+    let path = fixture.write("encoding", &changed, None)?;
+
+    let (run, value) = verify(&path, "--all")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(value["valid"], json!(false));
+    let found = problems(&value)?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].0.as_str(), found[0].1.as_str()),
+        ("blocks", "2c9cTc")
+    );
+    assert_eq!(
+        found[0].2,
+        "the block is stored in an encoding that this version does not read"
+    );
+    assert_eq!(value["problems"][0]["node"], json!(0));
+    // The flop is not solved again. The two others are.
+    assert_eq!(value["accuracy"]["of"], json!(2));
+
+    // `inspect` says that the block is there and cannot be read.
+    let unread = reisko_on("inspect", &[&path], "--flop 2c9cTc --node 0")?;
+    assert_eq!(unread.status, Some(1), "{unread:?}");
+    assert!(
+        unread.stderr.contains(
+            "the pack holds the node 0 of the flop 2c9cTc, but the block is stored in an \
+             encoding that this version does not read"
+        ),
+        "{unread:?}"
+    );
+    // The other flops of the pack are shown as before.
+    let shown = reisko_on("inspect", &[&path], "--flop Ks7d4c")?;
+    assert_eq!(shown.status, Some(0), "{shown:?}");
+    Ok(())
+}
+
+#[test]
+fn inspect_tells_a_missing_flop_from_a_missing_node() -> TestResult {
+    let fixture = Fixture::new("inspect-missing")?;
+    // A pack without the blocks of the node 9 of one flop.
+    let flop = flop_ids("4c 7d Kh")?;
+    let without = rebuilt(&fixture.bytes, &fixture.info, |key, block| {
+        (key.flop() != flop || key.node() != 9).then(|| block.to_vec())
+    })?;
+    let path = fixture.write("without-node", &without, None)?;
+    for (arguments, message) in [
+        (
+            "--flop Ks7d4c --node 9",
+            "the pack holds the flop 4c7dKh, but not the node 9 of it",
+        ),
+        ("--flop AsAd2c", "the pack does not hold the flop 2cAdAh"),
+    ] {
+        let failed = reisko_on("inspect", &[&path], arguments)?;
+        assert_eq!(failed.status, Some(1), "{arguments}: {failed:?}");
+        assert_eq!(failed.stdout, "", "{arguments}");
+        assert!(failed.stderr.contains(message), "{arguments}: {failed:?}");
+        assert_eq!(failed.stderr.lines().count(), 1, "{arguments}");
+    }
+    // The node 0 of the flop is still there.
+    let shown = reisko_on("inspect", &[&path], "--flop Ks7d4c")?;
+    assert_eq!(shown.status, Some(0), "{shown:?}");
+    Ok(())
+}
+
+#[test]
+fn verify_solves_within_its_own_limits() -> TestResult {
+    let fixture = Fixture::new("verify-limits")?;
+    // A manifest whose job never reaches its target and allows 10^15
+    // iterations. Solving a flop of it again would not end.
+    let mut settings = fixture.info.settings().clone();
+    settings["solve"]["target"] = json!(0.0);
+    settings["solve"]["max_iterations"] = json!(1_000_000_000_000_000_u64);
+    let endless = fixture.info.clone().with_settings(settings);
+    let path = fixture.write("endless", &rebuilt(&fixture.bytes, &endless, keep)?, None)?;
+    let (run, value) = verify(&path, "--allow-missed")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    let found = problems(&value)?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "accuracy");
+    assert_eq!(
+        found[0].2,
+        "the job of the pack allows 1000000000000000 iterations for a flop, above the limit of \
+         1000; give a higher limit with --max-iterations to solve its flops again, or --sample \
+         0 to leave this check out"
+    );
+    // No flop was solved again: no result and no progress line.
+    assert_eq!(value["accuracy"], Value::Null);
+    assert!(!run.stderr.contains("solving the flop again"), "{run:?}");
+    // Without the accuracy check the other checks run as before.
+    let (run, _) = verify(&path, "--sample 0 --allow-missed")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+
+    // The limit is that of the command line, also for a real pack: the
+    // tiny job allows 200 iterations.
+    let path = fixture.write("tiny", &fixture.bytes, Some(&fixture.report))?;
+    let (run, value) = verify(&path, "--max-iterations 199")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert!(problems(&value)?[0].2.starts_with(
+        "the job of the pack allows 200 iterations for a flop, above the limit of 199;"
+    ));
+    let (run, _) = verify(&path, "--max-iterations 200")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+
+    // A flop that needs more memory than the limit is not solved either.
+    let (run, value) = verify(&path, "--all --memory-limit 20kB")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    let found = problems(&value)?;
+    assert_eq!(found.len(), 3, "{found:?}");
+    for (check, _, reason) in &found {
+        assert_eq!(check, "accuracy");
+        assert!(
+            reason.starts_with("the solve of the flop needs "),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(
+                " bytes, above the limit of 20000 bytes; give a higher limit with --memory-limit"
+            ),
+            "{reason}"
+        );
+    }
+    assert_eq!(value["accuracy"], Value::Null);
+    assert!(!run.stderr.contains("solving the flop again"), "{run:?}");
+    let (run, _) = verify(&path, "--all --memory-limit 1GiB")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn verify_compares_the_date_and_the_version_of_a_report() -> TestResult {
+    let fixture = Fixture::new("verify-report-origin")?;
+    let version = format!("\"solver_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    for (old, new, reason) in [
+        (
+            format!("\"generated\": \"{DATE}\""),
+            "\"generated\": \"1999-01-01\"",
+            format!("the report states the date 1999-01-01, and the manifest states {DATE}"),
+        ),
+        (
+            version,
+            "\"solver_version\": \"9.9.9\"",
+            format!(
+                "the report states the solver version 9.9.9, and the manifest states {}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        ),
+    ] {
+        let report = fixture.report.replace(&old, new);
+        assert_ne!(report, fixture.report);
+        let path = fixture.write("origin", &fixture.bytes, Some(&report))?;
+        let (run, value) = verify(&path, "--sample 0")?;
+        assert_eq!(run.status, Some(1), "{run:?}");
+        let found = problems(&value)?;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].2.as_str()),
+            ("report", reason.as_str())
+        );
+    }
+    // A pack of another date with the report of this one.
+    let later = restated(&fixture.info, env!("CARGO_PKG_VERSION"), "2027-01-01");
+    let path = fixture.write(
+        "later",
+        &rebuilt(&fixture.bytes, &later, keep)?,
+        Some(&fixture.report),
+    )?;
+    let (run, value) = verify(&path, "--sample 0")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert!(
+        problems(&value)?[0]
+            .2
+            .starts_with("the report states the date ")
+    );
     Ok(())
 }

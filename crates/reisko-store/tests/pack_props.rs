@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use reisko_store::{
-    ALIGNMENT, BlockKind, FrequencyBlock, Header, Key, Pack, PackInfo, PackWriter, ValueBlock,
-    find_entry, parse_index,
+    ALIGNMENT, BlockKind, ENTRY_LEN, FrequencyBlock, Header, IndexCheck, Key, Pack, PackInfo,
+    PackWriter, ValueBlock, find_entry, parse_index,
 };
 use serde_json::json;
 
@@ -133,6 +133,45 @@ proptest! {
             let stored = &bytes[offset..offset + block.len()];
             prop_assert!(entry.matches(stored));
             prop_assert_eq!(stored, block.as_slice());
+        }
+    }
+
+    #[test]
+    fn an_index_in_parts_is_accepted_exactly_when_the_whole_is(
+        blocks in any_blocks(),
+        info in any_info(),
+        part in 1usize..6,
+        change in proptest::option::of((any::<prop::sample::Index>(), 1u8..=255)),
+    ) {
+        let bytes = write(&blocks, &info)?;
+        let header = Header::parse(&bytes).map_err(fail)?;
+        let end = 96 + usize::try_from(header.index_len()).map_err(fail)?;
+        let mut index = bytes[96..end].to_vec();
+        // Most cases change one byte of the index and repair its checksum,
+        // so that the rules of the entries decide.
+        let header = match change {
+            Some((place, flip)) if !index.is_empty() => {
+                let place = place.index(index.len());
+                index[place] ^= flip;
+                header.with_index(&index)
+            }
+            _ => header,
+        };
+        let whole = parse_index(&header, &index);
+        let mut check = IndexCheck::new(&header);
+        let mut in_parts = Ok(());
+        for entries in index.chunks(part * ENTRY_LEN) {
+            in_parts = check.push(entries);
+            if in_parts.is_err() {
+                break;
+            }
+        }
+        let in_parts = in_parts.and_then(|()| check.finish());
+        match (&whole, &in_parts) {
+            (Ok(whole), Ok(in_parts)) => prop_assert_eq!(whole, in_parts),
+            // The same rule is found, by the same entry.
+            (Err(whole), Err(in_parts)) => prop_assert_eq!(whole, in_parts),
+            _ => prop_assert!(false, "{:?} and {:?}", whole, in_parts),
         }
     }
 

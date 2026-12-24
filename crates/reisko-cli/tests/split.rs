@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, job_with_a_miss, list,
-    reisko_args, result, with_suffix,
+    reisko_args, result, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::canonical_flops;
 use reisko_cli::Job;
@@ -402,9 +402,12 @@ fn merge_checks_the_parts_themselves() -> TestResult {
         &later,
         rebuilt(&with_info(env!("CARGO_PKG_VERSION"), "2027-01-01"), None)?,
     )?;
-    fs::copy(
-        with_suffix(&packs[0], ".report.json"),
+    // Its report states the date of its manifest.
+    let report = fs::read_to_string(with_suffix(&packs[0], ".report.json"))?;
+    assert!(report.contains(DATE));
+    fs::write(
         with_suffix(&later, ".report.json"),
+        report.replace(DATE, "2027-01-01"),
     )?;
     let run = merge(&[&packs[1], &later], &out, "")?;
     refused(
@@ -437,5 +440,271 @@ fn merge_checks_the_parts_themselves() -> TestResult {
         fs::read(with_suffix(&out, ".report.json"))?,
         fs::read(with_suffix(&whole, ".report.json"))?
     );
+    Ok(())
+}
+
+/// Copies a pack with its report under another name.
+fn copy_part(pack: &Path, name: &str) -> TestResult<PathBuf> {
+    let copy = pack.with_file_name(name);
+    fs::copy(pack, &copy)?;
+    fs::copy(
+        with_suffix(pack, ".report.json"),
+        with_suffix(&copy, ".report.json"),
+    )?;
+    Ok(copy)
+}
+
+#[test]
+fn merge_refuses_a_part_that_speaks_for_a_flop_of_another_part() -> TestResult {
+    let directory = directory("merge-foreign-share")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+
+    // The first part holds two flops. Its manifest gets an exploitability
+    // of 0 for the flop 3c8d8h, which the second part holds.
+    let bytes = fs::read(&packs[0])?;
+    let pack = Pack::parse(&bytes)?;
+    let other = Pack::parse(&fs::read(&packs[1])?)?.entries()[0]
+        .key()
+        .flop();
+    assert!(
+        pack.entries()
+            .iter()
+            .all(|entry| entry.key().flop() != other)
+    );
+    let info = pack
+        .manifest()
+        .info()
+        .clone()
+        .with_exploitability(other, 0.0);
+    let mut writer = PackWriter::new();
+    for (key, block) in pack.blocks() {
+        writer.add(key, block.to_vec())?;
+    }
+    let lying = copy_part(&packs[0], "lying.pack")?;
+    fs::write(&lying, writer.finish(&info)?)?;
+
+    for order in [[&lying, &packs[1]], [&packs[1], &lying]] {
+        let run = merge(&[order[0], order[1]], &out, "")?;
+        refused(
+            &run,
+            "lying.pack: the manifest of the pack states the exploitability of the flop with \
+             the cards ",
+        );
+        refused(&run, ", which the pack does not hold");
+        assert!(!out.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn merge_refuses_a_report_that_does_not_agree_with_its_part() -> TestResult {
+    let directory = directory("merge-reports")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = fs::read_to_string(with_suffix(&packs[1], ".report.json"))?;
+    let value: Value = serde_json::from_str(&report)?;
+    let version = env!("CARGO_PKG_VERSION");
+
+    let cases: [(&str, Value, String); 5] = [
+        (
+            "/job",
+            json!("other"),
+            String::from("the report is of another job than the manifest"),
+        ),
+        (
+            "/generated",
+            json!("1999-01-01"),
+            format!("the report states the date 1999-01-01, and the manifest states {DATE}"),
+        ),
+        (
+            "/solver_version",
+            json!("9.9.9"),
+            format!(
+                "the report states the solver version 9.9.9, and the manifest states {version}"
+            ),
+        ),
+        (
+            "/flops/0/exploitability_share",
+            json!(0.25),
+            String::from(
+                "flop 3c8d8h: the report states an exploitability of 0.25 and the manifest states ",
+            ),
+        ),
+        (
+            "/flops/0/converged",
+            json!(false),
+            String::from(
+                "flop 3c8d8h: the report does not say the same as the manifest about reaching the \
+                 target",
+            ),
+        ),
+    ];
+    for (pointer, new, reason) in cases {
+        let mut changed = value.clone();
+        *changed.pointer_mut(pointer).ok_or("the field")? = new;
+        let part = copy_part(&packs[1], "changed.pack")?;
+        fs::write(
+            with_suffix(&part, ".report.json"),
+            serde_json::to_string_pretty(&changed)?,
+        )?;
+        let run = merge(&[&packs[0], &part], &out, "")?;
+        refused(
+            &run,
+            &format!("changed.pack: the report of the pack does not agree with it: {reason}"),
+        );
+        // Nothing is written: no pack and no report.
+        assert!(!out.exists(), "{pointer}");
+        assert!(!with_suffix(&out, ".report.json").exists(), "{pointer}");
+    }
+
+    // A report that lists a flop less.
+    let mut changed = value.clone();
+    changed["flops"] = json!([]);
+    let part = copy_part(&packs[1], "changed.pack")?;
+    fs::write(
+        with_suffix(&part, ".report.json"),
+        serde_json::to_string_pretty(&changed)?,
+    )?;
+    refused(
+        &merge(&[&packs[0], &part], &out, "")?,
+        "the report lists 0 flops, and the pack holds 1",
+    );
+    assert!(!out.exists());
+
+    // The untouched parts merge.
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    Ok(())
+}
+
+#[test]
+fn merge_refuses_a_block_that_no_reader_reads() -> TestResult {
+    let directory = directory("merge-encoding")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let part = copy_part(&packs[1], "encoded.pack")?;
+    fs::write(&part, with_unknown_encoding(&fs::read(&packs[1])?, 3)?)?;
+    Pack::parse(&fs::read(&part)?)?;
+    let run = merge(&[&packs[0], &part], &out, "")?;
+    refused(&run, "encoded.pack: the flop with the cards ");
+    refused(
+        &run,
+        "the block is stored in an encoding that this version does not read",
+    );
+    assert!(!out.exists());
+    Ok(())
+}
+
+#[test]
+fn merge_checks_the_name_of_the_job_file() -> TestResult {
+    let directory = directory("merge-job-name")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    // The manifest of the merged pack would record this name.
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let run = reisko_on(
+        "merge",
+        &[&tabbed, &packs[0], &packs[1]],
+        &[("--out", &out)],
+        "",
+    )?;
+    refused(
+        &run,
+        "a\\tjob.json: the name of the job file must have 1 to 230 bytes and no control \
+         character or path separator; rename the job file",
+    );
+    assert!(!out.exists());
+
+    // A name with a space is the name of a file, and the manifest holds it.
+    let spaced = directory.join("a job.json");
+    fs::copy(TINY, &spaced)?;
+    let run = reisko_on(
+        "merge",
+        &[&spaced, &packs[0], &packs[1]],
+        &[("--out", &out)],
+        "",
+    )?;
+    result(&run)?;
+    let bytes = fs::read(&out)?;
+    assert_eq!(Pack::parse(&bytes)?.manifest().info().job(), "a job.json");
+    Ok(())
+}
+
+#[test]
+fn a_part_that_split_writes_is_a_job_file_that_generate_takes() -> TestResult {
+    let directory = directory("split-names")?;
+    let jobs = directory.join("parts");
+
+    // A long name of a job file, and a name with a space. The names of the
+    // parts are longer by the number of the part.
+    for name in [
+        "button-vs-big-blind-100bb-single-raised-rake-5-cap-4.json",
+        "a job.json",
+    ] {
+        let job = directory.join(name);
+        fs::copy(TINY, &job)?;
+        let run = reisko_on("split", &[&job], &[("--out-dir", &jobs)], "--parts 3")?;
+        let output = result(&run)?;
+        let stem = name.trim_end_matches(".json");
+        let part = jobs.join(format!("{stem}.part-1-of-3.json"));
+        assert_eq!(output["parts"][0]["file"], json!(part.to_string_lossy()));
+        // The part is generated like every job.
+        let pack = directory.join(format!("{stem}.pack"));
+        result(&generate(&part.to_string_lossy(), &pack, "")?)?;
+        let bytes = fs::read(&pack)?;
+        assert_eq!(
+            Pack::parse(&bytes)?.manifest().info().job(),
+            format!("{stem}.part-1-of-3.json")
+        );
+    }
+    let long = jobs.join("button-vs-big-blind-100bb-single-raised-rake-5-cap-4.part-1-of-3.json");
+    assert_eq!(long.file_name().map_or(0, std::ffi::OsStr::len), 69);
+
+    // A job file whose name, or whose parts, would have names that
+    // `generate` refuses is refused by `split`, before it writes anything
+    // or creates the directory of the parts. The limit counts bytes and
+    // leaves room for the temporary name of a part. The name of a part
+    // with a stem of 227 bytes fits into a file name, and its temporary
+    // name does not. The letter of the other stems has two bytes.
+    let other = directory.join("other-parts");
+    let rule = "the name of the job file must have 1 to 230 bytes and no control character or \
+                path separator";
+    let of_part = "the job file of a part has the name of the job file with the number of the \
+                   part, so give the job file a shorter name";
+    for (stem, advice) in [
+        ("x".repeat(227), "rename the job file"),
+        ("\u{e9}".repeat(115), "rename the job file"),
+        // The name of the job file passes, and that of a part does not.
+        ("x".repeat(220), of_part),
+        ("\u{e9}".repeat(110), of_part),
+    ] {
+        let long = directory.join(format!("{stem}.json"));
+        fs::copy(TINY, &long)?;
+        let run = reisko_on("split", &[&long], &[("--out-dir", &other)], "--parts 2")?;
+        refused(&run, &format!(": {rule}; {advice}"));
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert!(!other.exists());
+    }
+    // The longest stem whose parts are written: 230 bytes less the 17 of
+    // the number of the part.
+    let stem = "y".repeat(213);
+    let fitting = directory.join(format!("{stem}.json"));
+    fs::copy(TINY, &fitting)?;
+    let run = reisko_on("split", &[&fitting], &[("--out-dir", &other)], "--parts 2")?;
+    let output = result(&run)?;
+    let part = other.join(format!("{stem}.part-1-of-2.json"));
+    assert_eq!(part.file_name().map_or(0, std::ffi::OsStr::len), 230);
+    assert_eq!(output["parts"][0]["file"], json!(part.to_string_lossy()));
+    assert!(part.is_file());
+    fs::remove_dir_all(&other)?;
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let run = reisko_on("split", &[&tabbed], &[("--out-dir", &other)], "--parts 2")?;
+    refused(
+        &run,
+        "a\\tjob.json: the name of the job file must have 1 to 230 bytes",
+    );
+    assert!(!other.exists());
     Ok(())
 }
