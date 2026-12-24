@@ -1079,6 +1079,23 @@ fn a_work_directory_or_a_pack_of_another_job_is_refused() -> TestResult {
         fs::remove_file(&pack)?;
     }
 
+    // The same directory without its state and its part, as a run of the
+    // other iteration leaves it that was killed before its first flop: the
+    // job of the line is not started over in it.
+    copy_all(&planted, &pack_work)?;
+    for entry in fs::read_dir(&pack_work)? {
+        let entry = entry?;
+        if entry.file_name() != "lock" && entry.file_name() != "job.json" {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    let unstarted = files(&pack_work)?;
+    assert_eq!(unstarted.len(), 2);
+    check("the directory is the work directory of another job")?;
+    assert_same_map(&unstarted, &files(&pack_work)?);
+    assert!(!pack.exists());
+    fs::remove_dir_all(&pack_work)?;
+
     // A file at the path of the report, and entries at the path of the
     // work directory that are not one.
     let report = work.join(line_file(1, "pack.report.json"));
@@ -1092,6 +1109,12 @@ fn a_work_directory_or_a_pack_of_another_job_is_refused() -> TestResult {
     fs::write(pack_work.join("notes.txt"), b"notes")?;
     check("the directory is not the work directory of a pack")?;
     assert_eq!(fs::read(pack_work.join("notes.txt"))?, b"notes");
+    fs::remove_dir_all(&pack_work)?;
+    // A lone file `lock` without the mark of a work directory.
+    fs::create_dir(&pack_work)?;
+    fs::write(pack_work.join("lock"), b"hello")?;
+    check("the directory is not the work directory of a pack")?;
+    assert_eq!(fs::read(pack_work.join("lock"))?, b"hello");
     fs::remove_dir_all(&pack_work)?;
 
     // Nothing was written in between, and the run then goes through.
@@ -1152,6 +1175,333 @@ fn a_finished_run_answers_only_with_the_files_that_it_names() -> TestResult {
     fs::write(&pack, &kept)?;
     let again = iterate(&file, &work, &[])?;
     assert_eq!(again.stdout, answer.stdout);
+    Ok(())
+}
+
+/// Checks that a run stopped at the work directory next to a pack that is
+/// in place, with a message of this command, and that it solved nothing.
+fn left_alone(run: &Run, reason: &str) {
+    refused(run, reason);
+    for part in [
+        "is complete, and it is not the output of this work directory: ",
+        "the command solves nothing here and neither uses nor removes the directory",
+        "remove the directory to go on with the pack, or move the pack ",
+        " away to solve the flops from the directory",
+    ] {
+        assert!(run.stderr.contains(part), "{part}: {}", run.stderr);
+    }
+    // No flop was solved, and the message names no option or command that
+    // does not help here.
+    for absent in [
+        " to solve with ",
+        ": solving the flops",
+        "--overwrite",
+        "--out",
+        "--keep-work",
+        "give another directory",
+        "reisko resume",
+        "reisko generate",
+    ] {
+        assert!(!run.stderr.contains(absent), "{absent}: {}", run.stderr);
+    }
+}
+
+/// Removes every file of a work directory but its lock file and, if it is
+/// kept, its job: what a run leaves that was killed before its first flop.
+fn strip(pack_work: &Path, keep_job: bool) -> TestResult {
+    for entry in fs::read_dir(pack_work)? {
+        let entry = entry?;
+        let kept = entry.file_name() == "lock" || (keep_job && entry.file_name() == "job.json");
+        if !kept {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// The directory of an iteration whose run stopped after the first flop of
+/// its first pack, with a complete pack of the same job in place that came
+/// from elsewhere.
+struct NextToAPack {
+    /// The directory of the iteration.
+    work: PathBuf,
+    /// The pack of the line of round 1, its work directory and its report.
+    pack: PathBuf,
+    pack_work: PathBuf,
+    report: PathBuf,
+    /// The bytes of the pack that was put in place.
+    placed: Vec<u8>,
+    /// The report of that pack where it was generated. It is not put in
+    /// place.
+    other_report: PathBuf,
+}
+
+impl NextToAPack {
+    /// Runs the iteration of a file in a directory with `--max-flops 1`,
+    /// so that the work directory of the pack holds one flop of two with
+    /// the date of the iteration. Generates the pack of the same job
+    /// elsewhere, with another date, and puts it in place without its
+    /// report, as `reisko merge` does.
+    fn set_up(directory: &Path, file: &str) -> TestResult<NextToAPack> {
+        let work = directory.join("work");
+        let stopped = result(&iterate(file, &work, &["--max-flops", "1"])?)?;
+        assert_eq!(stopped["complete"], json!(false));
+        let pack_work = work.join(line_file(1, "pack.work"));
+        assert_eq!(parts(&pack_work)?, 1);
+        let other = directory.join("other.pack");
+        let job = work.join(line_file(1, "json"));
+        let generated = reisko_args(&[
+            "generate",
+            &job.to_string_lossy(),
+            "--out",
+            &other.to_string_lossy(),
+            "--date",
+            "2026-07-07",
+            "--threads",
+            "2",
+        ])?;
+        assert_eq!(generated.status, Some(0), "{generated:?}");
+        let stated = PackReader::open(&other)?;
+        assert_eq!(stated.manifest().info().generated(), "2026-07-07");
+        let placed = fs::read(&other)?;
+        let pack = work.join(line_file(1, "pack"));
+        fs::write(&pack, &placed)?;
+        Ok(NextToAPack {
+            report: work.join(line_file(1, "pack.report.json")),
+            other_report: directory.join("other.pack.report.json"),
+            work,
+            pack,
+            pack_work,
+            placed,
+        })
+    }
+
+    /// Checks that the pack has the bytes that were put in place, that the
+    /// work directory holds the given files, and that no round was solved.
+    fn unchanged(&self, pack_work: &BTreeMap<String, Vec<u8>>) -> TestResult {
+        assert!(fs::read(&self.pack)? == self.placed, "the pack changed");
+        assert_same_map(pack_work, &files(&self.pack_work)?);
+        assert!(!self.work.join("round-002.json").exists());
+        Ok(())
+    }
+}
+
+/// Returns the number of parts in a work directory.
+fn parts(pack_work: &Path) -> TestResult<usize> {
+    let names = files(pack_work)?;
+    let part = |name: &&String| Path::new(name).extension().is_some_and(|end| end == "part");
+    Ok(names.keys().filter(part).count())
+}
+
+#[test]
+fn a_pack_in_place_is_never_solved_again_or_replaced() -> TestResult {
+    let directory = directory("iterate-in-place")?;
+    let file = iteration(&directory, TWO, 2)?;
+    let through = directory.join("through");
+    let rounds = whole(&file, &through)?;
+    let case = NextToAPack::set_up(&directory, &file)?;
+
+    // Nothing is solved, the pack is not replaced, and the pack and the
+    // directory stay as they are: with a plain run, with a run that only
+    // writes jobs and with a run with a limit of flops.
+    let before = files(&case.pack_work)?;
+    let ways: [&[&str]; 3] = [&[], &["--jobs-only"], &["--max-flops", "1"]];
+    let no_parts = "the pack has no report, and the directory does not hold every flop of the job";
+    for more in ways {
+        let run = iterate(&file, &case.work, more)?;
+        left_alone(&run, no_parts);
+        assert!(run.stderr.contains(" or move the pack away to "));
+        case.unchanged(&before)?;
+        assert!(!case.report.exists());
+    }
+
+    // The same with the report of the other pack next to it: the message
+    // names no option to replace anything.
+    fs::copy(&case.other_report, &case.report)?;
+    let not_written = "the pack and its report are not what the directory wrote, because the \
+                       date, the name of the job file or the report is another one";
+    for more in ways {
+        let run = iterate(&file, &case.work, more)?;
+        left_alone(&run, not_written);
+        let away = " or move the pack and its report away to ";
+        assert!(run.stderr.contains(away), "{}", run.stderr);
+        case.unchanged(&before)?;
+        assert_eq!(fs::read(&case.report)?, fs::read(&case.other_report)?);
+    }
+    fs::remove_file(&case.report)?;
+
+    // The two ways to go on that the message names. The second one first,
+    // in a copy: the pack is moved away, and its flops are solved from the
+    // directory as the stopped run left it.
+    let second = directory.join("second");
+    copy_all(&case.work, &second)?;
+    fs::remove_file(second.join(line_file(1, "pack")))?;
+    let output = result(&iterate(&file, &second, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    assert_same_files(&through, &second)?;
+
+    // The first one: the directory is removed, and the run goes on with
+    // the pack as it is. It gives the same rounds, and the pack keeps its
+    // bytes and gets no report.
+    fs::remove_dir_all(&case.pack_work)?;
+    let run = iterate(&file, &case.work, &[])?;
+    let output = result(&run)?;
+    let solving = ": solving the flops";
+    assert!(!run.stderr.contains(solving), "{}", run.stderr);
+    assert_eq!(output["complete"], json!(true));
+    assert_eq!(output["rounds"], rounds);
+    assert!(fs::read(&case.pack)? == case.placed, "the pack changed");
+    assert!(!case.report.exists() && !case.pack_work.exists());
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_next_to_a_pack_is_finished_only_if_the_pack_came_from_it() -> TestResult {
+    let directory = directory("iterate-next-to-a-pack")?;
+    let file = iteration(&directory, TWO, 2)?;
+    let case = NextToAPack::set_up(&directory, &file)?;
+    let run = || iterate(&file, &case.work, &[]);
+
+    // The directory with every flop, and still of another date: its parts
+    // do not give the bytes of the pack.
+    let elsewhere = directory.join("elsewhere.pack");
+    let finished = reisko_args(&[
+        "resume",
+        &case.pack_work.to_string_lossy(),
+        "--out",
+        &elsewhere.to_string_lossy(),
+        "--keep-work",
+        "--threads",
+        "2",
+    ])?;
+    assert_eq!(finished.status, Some(0), "{finished:?}");
+    assert_eq!(parts(&case.pack_work)?, 2);
+    assert!(fs::read(&elsewhere)? != case.placed);
+    let complete = files(&case.pack_work)?;
+    left_alone(
+        &run()?,
+        "the pack has no report, and it is not the pack that the flops in the directory give",
+    );
+    case.unchanged(&complete)?;
+
+    // Without its state, with the job: the pack has no report, so it is
+    // not what the job in the directory wrote.
+    strip(&case.pack_work, true)?;
+    let stripped = files(&case.pack_work)?;
+    assert_eq!(stripped.len(), 2);
+    left_alone(
+        &run()?,
+        "the directory holds no state, and the pack and its report are not what a job in it wrote",
+    );
+    case.unchanged(&stripped)?;
+
+    // The job of another setup in such a directory, next to the pack and
+    // its report: it is refused as the directory of another job, with a
+    // message of this command.
+    let job_file = case.pack_work.join("job.json");
+    let text = fs::read_to_string(&job_file)?;
+    let changed = text.replace("\"max_iterations\": 30", "\"max_iterations\": 31");
+    assert_ne!(changed, text);
+    fs::write(&job_file, &changed)?;
+    fs::copy(&case.other_report, &case.report)?;
+    let other_job = run()?;
+    refused(
+        &other_job,
+        "the directory is the work directory of another job",
+    );
+    for (part, there) in [
+        ("neither uses nor removes it; move it away", true),
+        ("reisko generate", false),
+        ("--overwrite", false),
+    ] {
+        let found = other_job.stderr.contains(part);
+        assert_eq!(found, there, "{part}: {}", other_job.stderr);
+    }
+    assert_eq!(fs::read_to_string(&job_file)?, changed);
+    case.unchanged(&files(&case.pack_work)?)?;
+    fs::remove_file(&case.report)?;
+
+    // A lone file `lock` without the mark, and a link of that name to a
+    // marked lock file outside: neither is the rest of a work directory,
+    // so the run stops and both stay.
+    let bare = "the directory is not the work directory of a pack";
+    let lock = case.pack_work.join("lock");
+    strip(&case.pack_work, false)?;
+    let marked = fs::read(&lock)?;
+    fs::write(&lock, b"hello")?;
+    refused(&run()?, bare);
+    assert_eq!(fs::read(&lock)?, b"hello");
+    fs::remove_file(&lock)?;
+    let outside = directory.join("outside-lock");
+    fs::write(&outside, &marked)?;
+    std::os::unix::fs::symlink(&outside, &lock)?;
+    refused(&run()?, bare);
+    assert!(fs::symlink_metadata(&lock)?.is_symlink());
+    assert_eq!(fs::read(&outside)?, marked);
+    assert!(fs::read(&case.pack)? == case.placed, "the pack changed");
+
+    // The rest of a work directory that a killed run leaves is removed:
+    // the lock file with the mark alone. The run then goes on with the
+    // pack.
+    fs::remove_file(&lock)?;
+    fs::write(&lock, &marked)?;
+    let output = result(&run()?)?;
+    assert_eq!(output["complete"], json!(true));
+    assert!(!case.pack_work.exists());
+    assert!(fs::read(&case.pack)? == case.placed, "the pack changed");
+    Ok(())
+}
+
+#[test]
+fn a_single_round_claims_nothing_that_its_numbers_do_not_show() -> TestResult {
+    let directory = directory("iterate-one-round")?;
+    let shown = |file: &str, work: &Path| -> TestResult<(Value, String)> {
+        let output = result(&iterate(file, work, &[])?)?;
+        let text = reisko_args(&["iterate", file, "--work", &work.to_string_lossy()])?;
+        assert_eq!((text.status, text.stderr.as_str()), (Some(0), ""));
+        Ok((output, text.stdout))
+    };
+
+    // A limit of one round and a line that a second round would solve. The
+    // one round is within the target of 0.01 big blinds, and it has no
+    // pack: the text does not say that the strategy is above the target.
+    let file = small_case(&directory, 1, "0.01")?;
+    let (output, text) = shown(&file, &directory.join("one"))?;
+    assert_eq!(output["stopped"], json!("round_limit"));
+    assert_eq!(list(&output, "/rounds")?.len(), 1);
+    assert!(number(&output, "/rounds/0/exploitability")? < 0.01);
+    assert!(
+        text.contains(
+            "stopped: the limit of 1 round was reached; no pack valued a line in the last round, \
+             so its exploitability is that of a solve within the model and is not compared with \
+             the target of 0.01 big blinds\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("more than the target"), "{text}");
+    assert!(!text.contains("1 rounds"), "{text}");
+
+    // No line that can be solved: the reason is that, with a limit of one
+    // round and with a limit of three.
+    for rounds in [1, 3] {
+        let written = fs::read_to_string(small_case(&directory, rounds, "0.01")?)?.replace(
+            "\"min_weight\": 0.5",
+            "\"min_weight\": 0.5, \"min_reach\": 1",
+        );
+        assert!(written.contains("\"min_reach\": 1"));
+        let none = directory.join(format!("none-{rounds}.json"));
+        fs::write(&none, written)?;
+        let work = directory.join(format!("none-{rounds}"));
+        let (output, text) = shown(&none.to_string_lossy(), &work)?;
+        assert_eq!(output["stopped"], json!("no_lines"), "{rounds}");
+        assert_eq!(output["rounds"][0]["stopped"], json!("no_lines"));
+        assert_eq!(list(&output, "/rounds")?.len(), 1);
+        assert!(
+            text.contains("stopped: no line is solved, so a second round would repeat the first\n"),
+            "{text}"
+        );
+        assert_eq!(line_files(&work, 1, ".json")?, Vec::<String>::new());
+    }
     Ok(())
 }
 

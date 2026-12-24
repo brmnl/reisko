@@ -611,7 +611,10 @@ pub(crate) fn lock_directory(path: &Path) -> Result<(File, Vec<String>), CliErro
 /// Removes a work directory that holds nothing, or nothing but its lock
 /// file with the mark: what a run leaves that was stopped while it removed
 /// the directory, after everything else was gone. Returns `false`, and
-/// removes nothing, for a directory that holds anything else.
+/// removes nothing, for a directory that holds anything else: also for a
+/// file `lock` without the mark, and for a link of that name. An empty
+/// directory has no mark and is removed whoever made it: nothing goes with
+/// it.
 ///
 /// The lock is taken first, so no other run uses the directory. The lock
 /// file is removed while this run holds the lock and after the check that
@@ -1840,5 +1843,78 @@ mod directory_tests {
         fs::write(work.join("lock"), "").unwrap();
         fs::write(work.join("notes.txt"), "kept").unwrap();
         assert!(!unfinished(&work, &entries(&work).unwrap()));
+    }
+
+    #[test]
+    fn only_an_empty_directory_or_one_with_its_marked_lock_is_removed_as_bare() {
+        let directory = scratch("bare");
+        let work = directory.join("x.pack.work");
+        let fresh = || {
+            let _ = fs::remove_dir_all(&work);
+            fs::create_dir(&work).unwrap();
+        };
+
+        // What a killed run leaves at the very end: nothing, or the lock
+        // file with the mark.
+        fresh();
+        assert!(remove_bare_work(&work).unwrap());
+        assert!(!present(&work));
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        assert!(remove_bare_work(&work).unwrap());
+        assert!(!present(&work));
+        // Nothing at the path, and a file there.
+        assert!(!remove_bare_work(&work).unwrap());
+        fs::write(&work, "a file").unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert_eq!(fs::read_to_string(&work).unwrap(), "a file");
+        fs::remove_file(&work).unwrap();
+
+        // A lone file `lock` of a user: other text, no text, the mark with
+        // more text behind it. Each stays, with its directory.
+        for text in ["hello", "", "reisko work directory\nand more\n"] {
+            fresh();
+            fs::write(work.join(LOCK_FILE), text).unwrap();
+            assert!(!remove_bare_work(&work).unwrap(), "{text:?}");
+            assert_eq!(fs::read_to_string(work.join(LOCK_FILE)).unwrap(), text);
+        }
+
+        // The marked lock next to another file.
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        fs::write(work.join("notes.txt"), "kept").unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert_eq!(entries(&work).unwrap(), [LOCK_FILE, "notes.txt"]);
+
+        // A lock held by another run: the directory is in use and stays.
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        let held = File::open(work.join(LOCK_FILE)).unwrap();
+        held.try_lock().unwrap();
+        let error = remove_bare_work(&work).unwrap_err().to_string();
+        assert!(error.contains(IN_USE), "{error}");
+        assert_eq!(fs::read_to_string(work.join(LOCK_FILE)).unwrap(), MARK);
+        drop(held);
+        assert!(remove_bare_work(&work).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_lock_is_not_the_lock_of_a_bare_directory() {
+        let directory = scratch("bare-link");
+        let work = directory.join("x.pack.work");
+        fs::create_dir(&work).unwrap();
+        // A marked lock file outside the directory, and a link to it.
+        let outside = directory.join("outside");
+        fs::write(&outside, MARK).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join(LOCK_FILE)).unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        let link = fs::symlink_metadata(work.join(LOCK_FILE)).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), MARK);
+        // A link that leads nowhere stays too.
+        fs::remove_file(&outside).unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert!(present(&work.join(LOCK_FILE)));
     }
 }

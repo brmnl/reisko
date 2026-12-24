@@ -28,7 +28,8 @@ use crate::input;
 use crate::packs::{read_report, report_problems};
 use crate::work::{
     Opened, Outcome, Part, SOLVER_VERSION, WORK_SUFFIX, WorkDir, blocks_per_flop, create_own,
-    flop_name, pack_of, part_limit, present, resume_command, shown, temporary_path, write_output,
+    flop_name, pack_of, part_limit, present, read_file, resume_command, shown, temporary_path,
+    write_output,
 };
 
 /// The end of the name of the report of a pack, after the name of the pack.
@@ -195,6 +196,101 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
     };
     check_output(&out, args.run.overwrite)?;
     run(&work, &out, &args.run)
+}
+
+/// Why [`finish_written`] left a work directory and its pack as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unfinished {
+    /// The pack has no report, and the directory does not hold a valid
+    /// part of every flop of the job.
+    Parts,
+    /// The pack has no report, and it is not the pack that the parts of
+    /// the directory give.
+    OtherPack,
+    /// The pack has a report, and the two are not the output of the
+    /// directory: the report does not agree with the pack, or the pack
+    /// states another date or another name of the job file.
+    Report,
+    /// The directory has no state, and the pack and its report are not the
+    /// complete output of the job in it.
+    NoState,
+}
+
+/// Finishes the work directory of a job whose pack is in place, for a
+/// command that found the pack and checked it against the job. No flop is
+/// solved, and the pack is not written.
+///
+/// A run that was killed at the end of a job leaves one of two things, and
+/// only these are finished:
+///
+/// - The pack and its report are the complete output of the directory, as
+///   [`in_place`] checks it. Nothing is written, and the directory is
+///   removed.
+/// - The pack has no report, the directory holds a valid part of every
+///   flop, and the parts give the bytes of the pack. The report is written
+///   from the parts, and the directory is removed.
+///
+/// For anything else the reason is returned, and nothing is written or
+/// removed: the pack did not come from this directory.
+///
+/// # Errors
+///
+/// Returns an error for a directory that is not a work directory, that is
+/// in use or that cannot be read, and if the report cannot be written.
+pub(crate) fn finish_written(
+    work: &Path,
+    out: &Path,
+    args: &RunArgs,
+) -> Result<Option<Unfinished>, CliError> {
+    let report = report_path(out);
+    let work = match WorkDir::open(work)? {
+        Opened::Work(work) => *work,
+        Opened::Unstarted { lock, job, .. } => {
+            let found = job.and_then(|job| Some((in_place(&job, out)?, job)));
+            let Some((found, job)) = found else {
+                return Ok(Some(Unfinished::NoState));
+            };
+            let work = WorkDir::finished(work, lock, *job, &found.job_file, &found.date);
+            finish_in_place(&work, out, args, &found)?;
+            return Ok(None);
+        }
+    };
+    let found = in_place(&work.job, out)
+        .filter(|found| found.date == work.state.date && found.job_file == work.state.job_file);
+    if let Some(found) = found {
+        finish_in_place(&work, out, args, &found)?;
+        return Ok(None);
+    }
+    if present(&report) {
+        return Ok(Some(Unfinished::Report));
+    }
+    let mut solved = Vec::with_capacity(work.job.flops().len());
+    for flop in work.job.flops() {
+        let Part::Valid(outcome) = work.part(*flop) else {
+            return Ok(Some(Unfinished::Parts));
+        };
+        solved.push((*flop, outcome));
+    }
+    let pack = work.assemble()?;
+    let limit = u64::try_from(pack.len()).unwrap_or(u64::MAX);
+    if read_file(out, limit).ok().as_deref() != Some(pack.as_slice()) {
+        return Ok(Some(Unfinished::OtherPack));
+    }
+    let text = report_text(&work, &solved)?;
+    match work.write_output(&report, text.as_bytes(), false) {
+        // A report appeared in this moment. It is not replaced.
+        Err(CliError::Exists(_)) => return Ok(Some(Unfinished::Report)),
+        written => written?,
+    }
+    let mut log = Log::new();
+    log.line(&format!(
+        "{}: {} is complete; wrote {}",
+        work.job.name(),
+        shown(out),
+        shown(&report)
+    ));
+    clean_up(&work, args, &mut log)?;
+    Ok(None)
 }
 
 /// Returns a path as the file system resolves it, also if it does not

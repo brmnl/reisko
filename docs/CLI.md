@@ -1161,7 +1161,11 @@ rounds this way, because it has no packs. The default of 0.01 big blinds is
 ten times the default target of a preflop solve, and of the size of what a
 flop that is solved to 0.3 percent of a pot of 3 to 5 big blinds leaves
 open. The other reasons are `sampling_error`, `round_limit` and `no_lines`.
-No reason claims that the loop converged.
+No reason claims that the loop converged. A first round after which no
+line is solved stops with `no_lines`, also with a round limit of 1. With a
+round limit of 1 and a line to solve, the reason is `round_limit`, and the
+text says that the one round is within the model and is not compared with
+the target.
 
 ### The ranges of a job
 
@@ -1280,26 +1284,49 @@ still the one that it locked, and writes every file under a temporary name
 first. The packs are written by the code of `generate`, with a work
 directory `round-NNN.line-K.pack.work`.
 
-**What is removed.** Two things, and nothing else:
+**What is removed.** Three things, and nothing else:
 
 - The work directory of a pack, by the code of `generate`, when the pack
-  and its report are written.
+  and its report are written. Next to a pack that is in place, the rest of
+  a work directory that a killed run left goes too: a directory with
+  nothing but its lock file with the mark, and an empty directory. An
+  empty directory at that path is removed whoever made it.
 - The temporary files of a run that was killed. When a run starts and
   holds the lock, it removes every regular file of the directory whose
   name is that of a file of the table above, or of a report of a pack,
-  followed by the number of a process and `.tmp`. A link or a directory of
-  such a name stays.
+  followed by the number of a process and `.tmp`. A link, a pipe or a
+  directory of such a name stays at that point.
+- Whatever has the temporary name of a file that the run writes, at the
+  moment of the write: the name of the file, the number of the process of
+  this run and `.tmp`. A file, a link or a pipe of that name is removed,
+  and a link is not followed. A directory of that name stays, and the
+  write fails.
 
 The packs, the jobs and the files of every round stay, and a user removes
 the packs that are not needed any more.
 
+A temporary file counts as that of a dead run because the run holds the
+lock of the directory. That covers the runs of `iterate` and not a command
+that writes into the directory without the lock. `reisko merge --out` to
+the path of a pack writes the pack under such a temporary name first. A
+run of `iterate` that starts in that moment removes the file, and the
+merge then fails with an error and writes no pack. So put a pack into the
+directory while no run of `iterate` starts on it.
+
 **What is not touched.** A path of the directory is never trusted:
 
 - A file at the path of a pack is used only if it is the complete pack of
-  the job of its line and round. Any other file there stops the run.
+  the job of its line and round. Any other file there stops the run. A
+  pack that is in place is never solved again and never replaced.
 - A directory at the path of the work directory of a pack is used only if
-  it holds that job. A work directory of another job, another kind of
-  directory or a file there stops the run.
+  it is a work directory of that job: its `job.json` is that job, with a
+  state or without one. A work directory of another job, another kind of
+  directory or a file there stops the run. A directory with the mark,
+  without a state and without a `job.json` holds no job. The job of the
+  line is started in it if the pack is not in place.
+- A work directory of the job next to a pack that is in place is finished
+  only if the pack came from it: see below. Otherwise the run stops, and
+  the pack and the directory stay as they are.
 - A file at the path of the report of a pack that is not there stops the
   run.
 
@@ -1315,12 +1342,31 @@ that is being solved. They are written by renaming a temporary file, so a
 link of that name is replaced and not followed.
 
 **Stopping and going on.** The same command on the same directory goes on.
-A round that is finished is read from its file. A pack that is in place is
-taken, and its line is finished: if a run was killed after it wrote the
-pack, the report is written and the work directory is removed. A pack
-whose generation was stopped is resumed from its work directory. A run that
-was killed at any point and one that ran through end with the same files,
-byte for byte, with the same date.
+A round that is finished is read from its file. A pack whose generation
+was stopped is resumed from its work directory. A run that was killed at
+any point and one that ran through end with the same files, byte for byte,
+with the same date.
+
+A pack that is in place is taken as it is, wherever it came from. No flop
+of it is solved, and it is not written again. A pack that was merged from
+parts needs no report. A work directory next to the pack is finished only
+if it is what a run of this pack left that was killed at its end:
+
+- The pack has no report, the directory holds every flop of the job, and
+  its parts give the bytes of the pack. The report is written, and the
+  directory is removed.
+- The pack has its report, and the two are what the directory wrote: the
+  report agrees with the pack, and the pack states the job in the
+  directory. If the directory still has its state, the pack also states
+  the date and the name of the job file of that state. The directory is
+  removed, also if parts of it are gone already.
+
+Any other work directory of the job next to the pack stops the run: one
+with some of the flops next to a pack that was merged elsewhere, or one of
+another date. The pack and the directory stay as they are. The message
+says so and names the two ways to go on: remove the directory to go on
+with the pack, or move the pack away to solve the flops from the
+directory.
 
 A run that is finished answers from its round files without solving. It
 answers only if the files that it names are there: the two solutions of

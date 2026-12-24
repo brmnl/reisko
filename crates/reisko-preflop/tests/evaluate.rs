@@ -152,8 +152,30 @@ fn a_strategy_that_does_not_fit_the_tree_is_refused() -> TestResult {
             Err(PreflopError::InvalidStrategy(node))
         );
     };
-    // One entry too few.
-    refused(&valid[..valid.len() - 1], valid.len() - 1);
+    // One entry too few, one too many and none: the error states both
+    // numbers, and names no node.
+    let mut long = valid.clone();
+    long.push(Vec::new());
+    for strategy in [&valid[..valid.len() - 1], &long[..], &[]] {
+        let error = evaluate_heads_up(&tree, strategy, &model, &options);
+        let expected = PreflopError::StrategyLength {
+            entries: strategy.len(),
+            nodes: tree.len(),
+        };
+        assert_eq!(error, Err(expected));
+    }
+    let message = evaluate_heads_up(&tree, &long, &model, &options)
+        .err()
+        .ok_or("an error")?
+        .to_string();
+    let nodes = tree.len();
+    assert_eq!(
+        message,
+        format!(
+            "the strategy has {} entries, but the tree has {nodes} nodes",
+            nodes + 1
+        )
+    );
     // The root: frequencies that do not sum to one, one below 0, one that
     // is not a number, and an entry of the wrong length.
     for change in [0.5, -0.1, f64::NAN] {
@@ -161,6 +183,20 @@ fn a_strategy_that_does_not_fit_the_tree_is_refused() -> TestResult {
         strategy[0][3] = change;
         refused(&strategy, 0);
     }
+    // Frequencies of a class that sum to one and are not from 0 to 1: 1.5
+    // with one action and -0.5 with another. The class takes the first
+    // action in the valid strategy.
+    let PreflopNodeKind::Decision { actions, .. } = tree.nodes()[0].kind() else {
+        return Err("the root is a decision".into());
+    };
+    assert!(actions.len() >= 2);
+    let mut strategy = valid.clone();
+    assert_eq!((strategy[0][3], strategy[0][CLASSES + 3]), (1.0, 0.0));
+    strategy[0][3] = 1.5;
+    strategy[0][CLASSES + 3] = -0.5;
+    let sum: f64 = strategy[0].iter().skip(3).step_by(CLASSES).sum();
+    assert!((sum - 1.0).abs() < 1e-12, "{sum}");
+    refused(&strategy, 0);
     let mut strategy = valid.clone();
     strategy[0].pop();
     refused(&strategy, 0);

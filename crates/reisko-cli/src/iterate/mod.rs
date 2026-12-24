@@ -8,8 +8,8 @@
 //! so far, and that mean strategy is the result. Every round states what
 //! each seat gains with a best response against it, within the values of
 //! the round. The rounds stop when that exploitability is at most the
-//! target, when the sampling error of the flops hides the rest, or at the
-//! round limit.
+//! target, when the sampling error of the flops hides the rest, at the
+//! round limit, or when no line is solved for another round.
 //!
 //! Everything is kept in the directory of the iteration: see [`dir`]. A
 //! run that was stopped goes on from what the directory holds, and a run
@@ -857,6 +857,10 @@ fn solve_round(
 /// the rounds when the exploitability is above the target by no more than
 /// one standard error of the values moves it: the sample cannot tell such
 /// a strategy from one at the target.
+///
+/// A round within the model alone after which no line is solved stops the
+/// rounds with `no_lines`, also with a round limit of 1: a second round
+/// would repeat it, so the limit is not what ends the rounds.
 fn stop(
     iteration: &Iteration,
     number: u32,
@@ -865,15 +869,35 @@ fn stop(
     sampling: Option<f64>,
     plans: &[Option<Plan>],
 ) -> Option<&'static str> {
-    let target = iteration.target();
-    let valued = !entries.is_empty();
+    stop_reason(
+        (iteration.target(), iteration.rounds()),
+        number,
+        !entries.is_empty(),
+        (exploitability, sampling),
+        plans.iter().any(Option::is_some),
+    )
+}
+
+/// Decides the stop of [`stop`] from its numbers: the target and the round
+/// limit, the number of the round, whether a pack valued a line in it, its
+/// exploitability with what one standard error moves it, and whether a
+/// line is solved for the next round.
+fn stop_reason(
+    (target, limit): (f64, u32),
+    number: u32,
+    valued: bool,
+    (exploitability, sampling): (f64, Option<f64>),
+    solves: bool,
+) -> Option<&'static str> {
     if valued && exploitability <= target {
         Some("target")
     } else if valued && sampling.is_some_and(|moved| exploitability - target <= moved) {
         Some("sampling_error")
-    } else if number >= iteration.rounds() {
+    } else if !valued && !solves {
+        Some("no_lines")
+    } else if number >= limit {
         Some("round_limit")
-    } else if plans.iter().all(Option::is_none) {
+    } else if !solves {
         Some("no_lines")
     } else {
         None
@@ -1014,15 +1038,41 @@ impl IterateOutput {
                  help, more flops do",
                 self.target
             ),
-            Some("round_limit") => format!(
-                "the limit of {} rounds was reached, and the mean strategy is exploitable by \
-                 more than the target of {} big blinds",
-                self.round_limit, self.target
-            ),
-            Some("no_lines") => {
+            Some("round_limit") => self.limit_text(),
+            Some("no_lines") if self.rounds.len() <= 1 => {
                 String::from("no line is solved, so a second round would repeat the first")
             }
+            Some("no_lines") => String::from("no line is solved for another round"),
             _ => String::from("not yet; the run is not complete"),
+        }
+    }
+
+    /// Returns the sentence for the rounds that stopped at their limit. It
+    /// says about the target only what the numbers of the last round say:
+    /// a round within the model alone is not compared with the target.
+    fn limit_text(&self) -> String {
+        let limit = match self.round_limit {
+            1 => String::from("the limit of 1 round was reached"),
+            limit => format!("the limit of {limit} rounds was reached"),
+        };
+        let Some(last) = self.rounds.last() else {
+            return limit;
+        };
+        if last.lines.iter().all(|line| line.pack.is_none()) {
+            format!(
+                "{limit}; no pack valued a line in the last round, so its exploitability is \
+                 that of a solve within the model and is not compared with the target of {} big \
+                 blinds",
+                self.target
+            )
+        } else if last.exploitability > self.target {
+            format!(
+                "{limit}, and the mean strategy is exploitable by more than the target of {} big \
+                 blinds",
+                self.target
+            )
+        } else {
+            limit
         }
     }
 
@@ -1165,6 +1215,44 @@ impl LineView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_of_a_stop_follows_from_the_numbers_of_the_round() {
+        // A target of 0.01 big blinds and a limit of 3 rounds.
+        let reason = |number, valued, exploitability, sampling, solves| {
+            stop_reason(
+                (0.01, 3),
+                number,
+                valued,
+                (exploitability, sampling),
+                solves,
+            )
+        };
+        // A round within the model alone never stops at the target.
+        assert_eq!(reason(1, false, 0.0001, None, true), None);
+        assert_eq!(reason(2, true, 0.0001, None, true), Some("target"));
+        assert_eq!(reason(2, true, 0.01, None, true), Some("target"));
+        assert_eq!(reason(2, true, 0.02, None, true), None);
+        // One standard error of the values hides the rest.
+        let hidden = reason(2, true, 0.02, Some(0.01), true);
+        assert_eq!(hidden, Some("sampling_error"));
+        assert_eq!(reason(2, true, 0.02, Some(0.009), true), None);
+        assert_eq!(reason(1, false, 0.02, Some(0.5), true), None);
+        // The limit, also within the target in a round without packs.
+        assert_eq!(reason(3, true, 0.02, None, true), Some("round_limit"));
+        assert_eq!(reason(3, false, 0.0001, None, true), Some("round_limit"));
+        assert_eq!(reason(3, true, 0.0001, None, true), Some("target"));
+        // No line is solved: the reason of a first round also at its
+        // limit, and the limit comes first once a pack valued a line.
+        assert_eq!(reason(1, false, 0.0001, None, false), Some("no_lines"));
+        assert_eq!(reason(3, false, 0.0001, None, false), Some("no_lines"));
+        assert_eq!(reason(2, true, 0.02, None, false), Some("no_lines"));
+        assert_eq!(reason(3, true, 0.02, None, false), Some("round_limit"));
+        let one = stop_reason((0.01, 1), 1, false, (0.0001, None), false);
+        assert_eq!(one, Some("no_lines"));
+        let limit = stop_reason((0.01, 1), 1, false, (0.0001, None), true);
+        assert_eq!(limit, Some("round_limit"));
+    }
 
     #[test]
     fn a_round_file_is_within_the_limit_with_which_it_is_read() {

@@ -110,9 +110,9 @@ pub(crate) enum Command {
     /// round states what a best response gains against it within the
     /// values of the round. The rounds stop when that exploitability is at
     /// most the target, when the sampling error of the flops hides the
-    /// rest, or at the round limit. The loop has no proof of convergence.
-    /// Every line is labeled as solved or modeled, with the sampling error
-    /// of its values.
+    /// rest, at the round limit, or when no line is solved for another
+    /// round. The loop has no proof of convergence. Every line is labeled
+    /// as solved or modeled, with the sampling error of its values.
     ///
     /// Everything is kept in the directory of --work: the rounds, the job
     /// and the pack of every line and round, and the preflop solutions. The
@@ -120,7 +120,8 @@ pub(crate) enum Command {
     /// stopped, and answers from a run that is finished without solving.
     /// The packs, the jobs and the rounds are never removed. What goes is
     /// the work directory of a pack when the pack is written, and the
-    /// temporary files of a run that was killed.
+    /// temporary files of a run that was killed. A pack that is in place
+    /// is never solved again or replaced.
     #[command(verbatim_doc_comment)]
     Iterate(IterateArgs),
     /// Divide a job into parts that run on their own

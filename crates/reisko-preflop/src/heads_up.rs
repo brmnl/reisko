@@ -374,9 +374,12 @@ const SUM_TOLERANCE: f64 = 1e-6;
 /// # Errors
 ///
 /// Returns [`PreflopError::NotHeadsUp`] if the tree does not have two
-/// players, [`PreflopError::InvalidStrategy`] with the number of the first
-/// node whose entry does not have this form, and the other errors of
-/// [`solve_heads_up`].
+/// players, [`PreflopError::StrategyLength`] with the two numbers if the
+/// strategy has fewer or more entries than the tree has nodes,
+/// [`PreflopError::InvalidStrategy`] with the number of the first node
+/// whose entry does not have this form, and the other errors of
+/// [`solve_heads_up`]. A frequency outside of 0 to 1 is refused also if
+/// the frequencies of its class sum to one.
 ///
 /// # Examples
 ///
@@ -416,9 +419,10 @@ pub fn evaluate_heads_up(
         return Err(PreflopError::NotHeadsUp(tree.config().players()));
     }
     if strategy.len() != tree.len() {
-        return Err(PreflopError::InvalidStrategy(
-            strategy.len().min(tree.len()),
-        ));
+        return Err(PreflopError::StrategyLength {
+            entries: strategy.len(),
+            nodes: tree.len(),
+        });
     }
     let mut tables = Vec::with_capacity(tree.len());
     for (id, (node, given)) in tree.nodes().iter().zip(strategy).enumerate() {

@@ -141,7 +141,10 @@ of what a flop that is solved to 0.3 percent of a pot of 3 to 5 big blinds
 leaves open. The first round cannot stop the rounds at the target, because
 its flops are valued by the model alone. The reasons of a stop are
 `target`, `sampling_error`, `round_limit` and `no_lines`. None of them
-claims convergence.
+claims convergence. A first round after which no line is solved stops with
+`no_lines`, also with a round limit of 1. A stop at the limit says that
+the strategy is above the target only if packs valued the last round and
+its number is above the target.
 
 ### What was measured
 
@@ -283,16 +286,28 @@ What goes from the directory is the work directory of a pack, by the code
 of `generate` when the pack and its report are written, and the temporary
 files of a run that was killed: a regular file with the name of a file of
 the command, the number of a process and `.tmp`, removed at the start of a
-run that holds the lock. The packs, the jobs and the files of all rounds
-stay, and there is no option to prune them: a user removes what is not
-needed any more.
+run that holds the lock. A run also removes what has the temporary name of
+a file at the moment at which it writes that file. The lock covers the
+runs of `iterate` only: a `reisko merge` into the directory that runs
+while a run starts loses its temporary file and fails. The packs, the jobs
+and the files of all rounds stay, and there is no option to prune them: a
+user removes what is not needed any more.
 
 A path is never trusted. A pack is used only if it is the complete pack of
 the job of its line and round, and a work directory only if it holds that
-job. Anything else at such a path stops the run and is neither used nor
-removed. A line whose pack is in place is finished: a run that was killed
-after it wrote the pack can have left the report unwritten and the work
-directory behind.
+job, with a state or without one. Anything else at such a path stops the
+run and is neither used nor removed.
+
+A pack that is in place is taken as it is. It is never solved again and
+never replaced, wherever it came from, and a merged pack needs no report.
+A work directory next to it is finished only if it is what a killed run of
+this pack left: its parts give the bytes of the pack, and the report is
+then written, or the pack and its report are what the directory wrote, or
+the directory is empty or holds only its lock file. Any other work
+directory of the job next to the pack stops the run, and both stay. This
+was decided after a review found that a pack merged from parts was solved
+again and replaced when a stopped work directory of the same job lay next
+to it.
 
 The memory of the largest job that a round can ask for, with every hand
 class in both ranges, is checked before anything is solved. The memory

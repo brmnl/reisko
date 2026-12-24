@@ -5,6 +5,10 @@
 //! pack of the job of its line, and a work directory only if it holds that
 //! job. Anything else at such a path stops the run with a message that
 //! names it, and is neither used nor removed.
+//!
+//! A pack that is in place is never solved again and never replaced. The
+//! work directory next to it is finished only if it is what a killed run
+//! of the pack left: see [`finish`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,10 +22,10 @@ use super::dir::IterationDir;
 use super::{RoundFile, job_of, line_name, log};
 use crate::cli::{GenerateArgs, IterateArgs, OutputArgs, ResumeArgs, RunArgs};
 use crate::error::CliError;
-use crate::generate::{self, report_path};
+use crate::generate::{self, Unfinished, report_path};
 use crate::work::{
-    LOCK_FILE, SOLVER_VERSION, WORK_SUFFIX, blocks_per_flop, part_limit, present, read_file,
-    remove_bare_work, shown, temporary_of,
+    FOREIGN, LOCK_FILE, SOLVER_VERSION, WORK_SUFFIX, blocks_per_flop, part_limit, present,
+    read_file, remove_bare_work, shown, temporary_of,
 };
 
 /// The files of a work directory of `generate` that say which job it has.
@@ -92,11 +96,15 @@ enum Work {
     /// its work.
     Bare,
     /// A directory without a state: a run stopped before its first flop,
-    /// or while it removed the directory.
+    /// or while it removed the directory. It holds the job of the line or
+    /// no job.
     Unstarted,
     /// The work directory of the job, with its state.
     Started,
 }
+
+/// The reason for a directory that is not a work directory of a pack.
+const NOT_A_WORK_DIRECTORY: &str = "the directory is not the work directory of a pack";
 
 /// The paths of the pack of a line and what belongs to it.
 struct Places<'a> {
@@ -121,9 +129,60 @@ impl Places<'_> {
         }
     }
 
-    /// Looks at the path of the work directory. A directory with a state
-    /// is taken only if it holds the job of the line: the comparison that
-    /// a pack in place gets.
+    /// Returns the error for a work directory of the job of the line that
+    /// is next to a pack that did not come from it. Nothing is solved, and
+    /// both stay as they are.
+    fn unfinished(&self, reason: Unfinished) -> CliError {
+        let found = match reason {
+            Unfinished::Parts => {
+                "the pack has no report, and the directory does not hold every flop of the job"
+            }
+            Unfinished::OtherPack => {
+                "the pack has no report, and it is not the pack that the flops in the directory \
+                 give"
+            }
+            Unfinished::Report => {
+                "the pack and its report are not what the directory wrote, because the date, the \
+                 name of the job file or the report is another one"
+            }
+            Unfinished::NoState => {
+                "the directory holds no state, and the pack and its report are not what a job in \
+                 it wrote"
+            }
+        };
+        let away = if present(&report_path(&self.pack)) {
+            "the pack and its report"
+        } else {
+            "the pack"
+        };
+        CliError::Work {
+            path: shown(&self.work),
+            reason: format!(
+                "the pack {} of the line {} in round {} is complete, and it is not the output of \
+                 this work directory: {found}; the command solves nothing here and neither uses \
+                 nor removes the directory; remove the directory to go on with the pack, or move \
+                 {away} away to solve the flops from the directory",
+                shown(&self.pack),
+                self.line.text(),
+                self.round
+            ),
+        }
+    }
+
+    /// Returns `true` if the file `job.json` of the work directory holds
+    /// the job of the line: the comparison that a pack in place gets.
+    fn holds(&self, job: &Job) -> bool {
+        let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
+        read_file(&self.work.join(JOB_FILE), limit)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| Job::parse(&text).ok())
+            .is_some_and(|held| job_identity(&held.to_value()) == job_identity(&job.to_value()))
+    }
+
+    /// Looks at the path of the work directory. A directory with a job is
+    /// taken only if it holds the job of the line, with a state or
+    /// without one.
     fn work(&self, job: &Job) -> Result<Work, CliError> {
         if !present(&self.work) {
             return Ok(Work::Absent);
@@ -146,20 +205,15 @@ impl Places<'_> {
         if names.iter().all(|name| name == LOCK_FILE) {
             return Ok(Work::Bare);
         }
+        let other = || {
+            self.foreign(
+                &self.work,
+                "the directory is the work directory of another job",
+            )
+        };
         if names.iter().any(|name| name == STATE_FILE) {
-            let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
-            let held = read_file(&self.work.join(JOB_FILE), limit)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .and_then(|text| Job::parse(&text).ok());
-            let same = held.is_some_and(|held| {
-                job_identity(&held.to_value()) == job_identity(&job.to_value())
-            });
-            if !same {
-                return Err(self.foreign(
-                    &self.work,
-                    "the directory is the work directory of another job",
-                ));
+            if !self.holds(job) {
+                return Err(other());
             }
             return Ok(Work::Started);
         }
@@ -168,13 +222,16 @@ impl Places<'_> {
                 || name == JOB_FILE
                 || [JOB_FILE, STATE_FILE].contains(&temporary_of(name).unwrap_or(""))
         };
-        if names.iter().all(started) {
-            return Ok(Work::Unstarted);
+        if !names.iter().all(started) {
+            return Err(self.foreign(&self.work, NOT_A_WORK_DIRECTORY));
         }
-        Err(self.foreign(
-            &self.work,
-            "the directory is not the work directory of a pack",
-        ))
+        // Without a state the directory holds no solved flop. A job in it
+        // must still be the job of the line: a directory of another job is
+        // not started over.
+        if names.iter().any(|name| name == JOB_FILE) && !self.holds(job) {
+            return Err(other());
+        }
+        Ok(Work::Unstarted)
     }
 
     /// Checks the pack against the job of the line.
@@ -183,52 +240,71 @@ impl Places<'_> {
     }
 }
 
-/// How a run goes for one pack.
-fn run_args(args: &IterateArgs, budget: Option<u64>, overwrite: bool) -> RunArgs {
+/// How a run goes for one pack. A pack or a report that exists is never
+/// replaced.
+fn run_args(args: &IterateArgs, budget: Option<u64>) -> RunArgs {
     RunArgs {
         threads: args.threads,
         max_flops: budget,
         strict: false,
-        overwrite,
+        overwrite: false,
         keep_work: false,
         output: OutputArgs { pretty: false },
     }
 }
 
-/// Finishes a line whose pack is in place: a run that was stopped after it
-/// wrote the pack can have left the report unwritten and the work
-/// directory behind. Afterwards the line has its pack, its report and no
-/// work directory, as after a run that was not stopped.
+/// Finishes a line whose pack is in place. No flop is solved here, and the
+/// pack is not written: it was checked against the job and is taken as it
+/// is, wherever it came from.
+///
+/// What is next to the pack is finished only if it is what a run of this
+/// pack left that was killed at its end:
+///
+/// - An empty directory, or one with nothing but its lock file with the
+///   mark, is removed.
+/// - Next to a pack without a report, a work directory of the job whose
+///   parts give the bytes of the pack gets the report written and is
+///   removed.
+/// - Next to a pack with its report, a work directory of the job that
+///   wrote the two is removed, with its state or without it.
+///
+/// Any other work directory of the job stops the run and stays, with the
+/// pack: a directory with some of the flops next to a pack that was put
+/// together elsewhere, or one of another date. The message says how to go
+/// on.
 fn finish(places: &Places<'_>, work: &Work, args: &IterateArgs) -> Result<(), CliError> {
-    let report = report_path(&places.pack);
     match work {
         Work::Absent => Ok(()),
         Work::Bare => {
             if remove_bare_work(&places.work)? {
                 Ok(())
             } else {
-                Err(places.foreign(
-                    &places.work,
-                    "the directory is not the work directory of a pack",
-                ))
+                Err(places.foreign(&places.work, NOT_A_WORK_DIRECTORY))
             }
         }
-        Work::Unstarted if !present(&report) => Err(places.foreign(
-            &places.work,
-            "the directory holds no state and the pack has no report, so the pack cannot be \
-             finished from it",
-        )),
         Work::Unstarted | Work::Started => {
-            // The pack was checked against the job, and so was the work
-            // directory. Without a report the pack is written again from
-            // the parts, with the same bytes, and then the report.
-            generate::resume(&ResumeArgs {
-                work: places.work.clone(),
-                out: Some(places.pack.clone()),
-                run: run_args(args, None, !present(&report)),
-            })?;
-            Ok(())
+            let run = run_args(args, None);
+            match generate::finish_written(&places.work, &places.pack, &run)? {
+                None => Ok(()),
+                Some(reason) => Err(places.unfinished(reason)),
+            }
         }
+    }
+}
+
+/// Returns whether a generation left the pack of a line, from what it says
+/// itself and from what is at the path. A generation that is not complete
+/// wrote no pack. One that says that it is complete is not taken at its
+/// word: what it wrote is checked like a pack that was found, and must be
+/// the complete pack of the job of the line.
+fn written(places: &Places<'_>, job: &Job, complete: bool) -> Result<bool, CliError> {
+    if !complete {
+        return Ok(false);
+    }
+    if places.in_place(job)? {
+        Ok(true)
+    } else {
+        Err(places.foreign(&places.pack, "the pack was not written"))
     }
 }
 
@@ -295,13 +371,13 @@ pub(super) fn ensure_packs(
             "round {round}: solving the flops of the line {}",
             line.text()
         ));
-        let run = run_args(args, *budget, false);
+        let run = run_args(args, *budget);
         let output = if found == Work::Started {
             generate::resume(&ResumeArgs {
                 work: places.work.clone(),
                 out: Some(places.pack.clone()),
                 run,
-            })?
+            })
         } else {
             generate::generate(&GenerateArgs {
                 job: dir.file(&job_name),
@@ -309,18 +385,22 @@ pub(super) fn ensure_packs(
                 work: Some(places.work.clone()),
                 date: Some(dir.state.date.clone()),
                 run,
-            })?
+            })
         };
+        // A directory that `generate` does not take is named as this
+        // command names it, without the options of that command.
+        let output = output.map_err(|error| match error {
+            CliError::Work { reason, .. } if reason == FOREIGN => {
+                places.foreign(&places.work, NOT_A_WORK_DIRECTORY)
+            }
+            other => other,
+        })?;
         if let Some(left) = budget.as_mut() {
             let solved = u64::try_from(output.solved_in_this_run()).unwrap_or(u64::MAX);
             *left = left.saturating_sub(solved);
         }
-        if !output.is_complete() {
+        if !written(&places, &job, output.is_complete())? {
             return Ok(false);
-        }
-        // What was written is checked like a pack that was found.
-        if !places.in_place(&job)? {
-            return Err(places.foreign(&places.pack, "the pack was not written"));
         }
     }
     Ok(!missing)
@@ -375,5 +455,55 @@ mod tests {
             job_identity(&json!({ "name": "a" })),
             json!({ "name": "a" })
         );
+    }
+
+    #[test]
+    fn what_a_generation_wrote_is_checked_like_a_pack_that_was_found() {
+        let iteration = Iteration::parse(
+            r#"{
+                "schema": 1,
+                "name": "twenty-blinds",
+                "preflop": { "stacks": [2000, 2000] },
+                "flops": ["Ks 7d 4c"],
+                "lines": ["raise:250,call"],
+                "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+            }"#,
+        )
+        .unwrap();
+        let line = &iteration.lines()[0];
+        let job = iteration
+            .job(1, line, ["AA", "KK"], iteration.flops())
+            .unwrap();
+        // A directory of this test below the directory `target` of the
+        // workspace, where the other tests of the crate keep their files.
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("reisko-iterate-written-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let places = Places {
+            round: 1,
+            line,
+            pack: directory.join("x.pack"),
+            work: directory.join("x.pack.work"),
+        };
+
+        // A generation that stopped before its last flop wrote no pack.
+        assert!(!written(&places, &job, false).unwrap());
+        // A generation that says that it is complete and left no pack.
+        let error = written(&places, &job, true).unwrap_err().to_string();
+        assert!(error.contains("the pack was not written"), "{error}");
+        assert!(error.contains("x.pack: "), "{error}");
+        // A generation that left something else at the path of the pack:
+        // the run stops, and the file stays.
+        fs::write(&places.pack, b"not a pack").unwrap();
+        let error = written(&places, &job, true).unwrap_err().to_string();
+        assert!(
+            error.contains("the line raise:250,call in round 1")
+                && error.contains("neither uses nor removes it"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&places.pack).unwrap(), b"not a pack");
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

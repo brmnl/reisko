@@ -27,14 +27,28 @@
 //! - The temporary files of a run that was killed: a regular file whose
 //!   name is one of the names above, or that of a pack or of its report,
 //!   with the number of a process and `.tmp` at its end. They are removed
-//!   when a run starts, while it holds the lock, so the process that wrote
-//!   them is not alive. A link or a directory of such a name stays.
+//!   when a run starts, while it holds the lock. A link, a pipe or a
+//!   directory of such a name stays at that point.
+//! - Whatever has the temporary name of a file at the moment at which the
+//!   run writes that file: its name, the number of the process of this run
+//!   and `.tmp`. A file, a link or a pipe of that name is removed, and a
+//!   link is not followed. A directory of that name stays, and the write
+//!   fails.
 //! - The work directory of a pack, by the code of `generate`, when the pack
-//!   and its report are written.
+//!   and its report are written. Next to a pack that is in place, an empty
+//!   directory at that path and one with nothing but its lock file with
+//!   the mark are removed too.
 //!
 //! Nothing else is removed: the packs, the jobs and the files of every
 //! round stay. In a directory with a started iteration, an entry that is
 //! not one of these files is not read, replaced or removed.
+//!
+//! The lock keeps the runs of this command apart, so a temporary file that
+//! a run finds at its start is not one of a run of this command that is
+//! alive. A command that writes into the directory without the lock is not
+//! covered. `reisko merge --out` to the path of a pack writes under such a
+//! name first, and a run that starts in that moment removes its file: the
+//! merge then fails and writes no pack.
 //!
 //! The job of a line and the solutions of a round are written by renaming
 //! a temporary file. A file of that name is replaced, also one that the
@@ -318,11 +332,14 @@ fn is_own_temporary(name: &str) -> bool {
 
 /// Removes the temporary files that a run left behind when it was killed.
 ///
-/// The run holds the lock of the directory, so no other run is alive that
-/// could be writing one of them. A file is removed only if its name is a
-/// temporary name of this command and it is a regular file: a link or a
-/// directory of such a name stays. Before every removal the run checks that
-/// the directory is still the one that it locked.
+/// The run holds the lock of the directory, so no other run of this
+/// command is alive that could be writing one of them. A command that
+/// writes into the directory without the lock, such as `reisko merge` with
+/// the path of a pack, loses its temporary file here and then fails. A
+/// file is removed only if its name is a temporary name of this command
+/// and it is a regular file: a link, a pipe or a directory of such a name
+/// stays. Before every removal the run checks that the directory is still
+/// the one that it locked.
 fn remove_dead_temporaries(path: &Path, lock: &File, names: &[String]) -> Result<(), CliError> {
     for name in names.iter().filter(|name| is_own_temporary(name)) {
         let file = path.join(name);
