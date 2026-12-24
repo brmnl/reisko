@@ -22,6 +22,7 @@ reisko-cards = { version = "0.1.0", path = "crates/reisko-cards", default-featur
 reisko-cfr = { version = "0.1.0", path = "crates/reisko-cfr" }
 reisko-eval = { version = "0.1.0", path = "crates/reisko-eval" }
 reisko-job = { version = "0.1.0", path = "crates/reisko-job" }
+reisko-player = { version = "0.1.0", path = "crates/reisko-player" }
 reisko-postflop = { version = "0.1.0", path = "crates/reisko-postflop" }
 reisko-preflop = { version = "0.1.0", path = "crates/reisko-preflop" }
 reisko-pushfold = { version = "0.1.0", path = "crates/reisko-pushfold" }
