@@ -114,6 +114,9 @@ impl Worth {
     /// `ranges` how often each class of the taker comes to the flop.
     ///
     /// The worth of a class is that of the stack with its average chips.
+    /// A source of position values may give a class more than the pot,
+    /// when it wins chips that the others had behind, or less than
+    /// nothing. The other takers then lose or win the difference.
     /// The rest of the pot, which is all that the seats paid, goes to the
     /// other takers in proportion to what they get on average over their
     /// ranges. This values the average
@@ -168,9 +171,13 @@ impl Worth {
                 if !wanted(index, class) {
                     continue;
                 }
-                let rest = (pot - get).max(0.0);
+                // What the class does not get goes to the others. A class
+                // that gets more than the pot wins chips that the others
+                // had behind, so the rest is then negative. No stack falls
+                // below zero.
+                let rest = pot - get;
                 let mut finals = base.clone();
-                finals[taker] += get;
+                finals[taker] = (finals[taker] + get).max(0.0);
                 for (other, &seat) in takers.iter().enumerate() {
                     if other != index {
                         let part = if others > 0.0 {
@@ -178,7 +185,7 @@ impl Worth {
                         } else {
                             1.0 / count
                         };
-                        finals[seat] += rest * part;
+                        finals[seat] = (finals[seat] + rest * part).max(0.0);
                     }
                 }
                 *value = self.of(&finals)?[taker];
@@ -306,5 +313,35 @@ mod tests {
         assert_eq!((values[0][2], values[1][2]), (0.0, 0.0));
         // On average nobody wins or loses.
         assert!(mean.iter().all(|value| value.abs() < 1e-9), "{mean:?}");
+    }
+
+    #[test]
+    fn a_class_that_gets_more_than_the_pot_takes_chips_from_the_others() {
+        // As above: 8 chips in play, a prize of 80, two takers who paid 1
+        // chip each. Class 0 of the first taker gets 3 chips from a pot of
+        // 2: it wins one chip that the second taker had behind.
+        let worth = Worth::new(&[3, 3, 2], &tournament(&[], &[80.0])).unwrap();
+        let mut first = vec![1.0; CLASSES];
+        first[0] = 3.0;
+        first[1] = -1.0;
+        let second = vec![1.0; CLASSES];
+        let mut held = vec![0.0; CLASSES];
+        held[5] = 1.0;
+        let ones = vec![1.0; CLASSES];
+        let (values, _) = worth
+            .flop(
+                &[1.0, 1.0, 0.0],
+                &[0, 1],
+                &[first, second],
+                &[&held, &ones],
+                |taker, class| taker == 0 && class < 2,
+            )
+            .unwrap();
+        // The stacks are 5, 1 and 2 chips: all 8 are still in play, and
+        // the class wins 2 chips of 10 each.
+        assert!((values[0][0] - 20.0).abs() < 1e-9, "{}", values[0][0]);
+        // A class that gets less than nothing loses a chip from behind:
+        // the stacks are 1, 5 and 2.
+        assert!((values[0][1] + 20.0).abs() < 1e-9, "{}", values[0][1]);
     }
 }
