@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use reisko_preflop::{
     Decision, Leaves, MultiwayOptions, PreflopAction, PreflopConfig, PreflopError, PreflopNodeKind,
-    PreflopTree, RaiseSizes, SolveOptions, solve_heads_up, solve_multiway,
+    PreflopTree, RaiseSizes, SolveOptions, evaluate_heads_up, solve_heads_up, solve_multiway,
 };
 use reisko_pushfold::StackValue;
 use reisko_ranges::{HandClass, HandRange};
@@ -218,7 +218,8 @@ struct TreeView {
 /// What the solve reached.
 #[derive(Debug, Serialize)]
 struct Report {
-    /// `classes` for two players, `sample` for three or more.
+    /// `classes` for two players, `sample` for three or more, and
+    /// `evaluated` for a strategy that was given and not solved.
     solver: &'static str,
     iterations: u64,
     converged: bool,
@@ -450,6 +451,9 @@ struct Game<'a> {
     stack_value: StackValue,
     /// The decision to write, if one was asked for.
     selected: Option<usize>,
+    /// A strategy of two players to evaluate in place of a solve: see
+    /// [`solve_with`].
+    strategy: Option<&'a [Vec<f64>]>,
 }
 
 /// Solves a tree of two players on the 169 hand classes.
@@ -477,9 +481,16 @@ fn heads_up(
     }
     settings.target = options.target();
     settings.max_iterations = options.max_iterations();
-    let solution = solve_heads_up(game.tree, game.values, &options)?;
+    let solution = match game.strategy {
+        Some(strategy) => evaluate_heads_up(game.tree, strategy, game.values, &options)?,
+        None => solve_heads_up(game.tree, game.values, &options)?,
+    };
     Ok(Solved {
-        solver: "classes",
+        solver: if game.strategy.is_some() {
+            "evaluated"
+        } else {
+            "classes"
+        },
         values: solution.values().to_vec(),
         gains: solution.gains().to_vec(),
         exploitability: solution.exploitability(),
@@ -549,15 +560,22 @@ pub(crate) fn model(args: &PreflopArgs) -> Result<EquityModel, CliError> {
 /// Solves the tree that the arguments describe.
 pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
     let model = model(args)?;
-    solve_with(args, &model).map(|(output, _)| output)
+    solve_with(args, &model, None).map(|(output, _)| output)
 }
 
 /// Solves the tree that the arguments describe with a given source of the
 /// values of the lines that reach the flop. Returns the result and the
 /// tree.
+///
+/// With a strategy, a tree of two players is not solved: the strategy is
+/// evaluated, and the result holds its values and what each seat gains
+/// with a best response against it. The strategy has one entry for every
+/// node, as `reisko_preflop::evaluate_heads_up` takes it. The result names
+/// its solver `evaluated` and states no iterations.
 pub(crate) fn solve_with(
     args: &PreflopArgs,
     values: &(dyn PositionValues + Sync),
+    strategy: Option<&[Vec<f64>]>,
 ) -> Result<(PreflopOutput, PreflopTree), CliError> {
     let config = config(args)?;
     let tree = PreflopTree::build(&config)?;
@@ -577,6 +595,7 @@ pub(crate) fn solve_with(
             None => StackValue::Chips,
         },
         selected,
+        strategy,
     };
     let mut settings = settings(args, &config);
     let solved = if config.players() == 2 {
@@ -643,9 +662,8 @@ pub(crate) struct Reached {
     pub(crate) converged: bool,
     /// The exploitability in chips.
     pub(crate) exploitability: f64,
-    /// How many lines that reach the flop were valued by solved play and
-    /// how many by a model.
-    pub(crate) flops: (usize, usize),
+    /// What each seat gains with a best response, in chips.
+    pub(crate) gains: [f64; 2],
 }
 
 impl PreflopOutput {
@@ -655,7 +673,10 @@ impl PreflopOutput {
             iterations: self.report.iterations,
             converged: self.report.converged,
             exploitability: self.report.exploitability,
-            flops: (self.report.leaves.solved, self.report.leaves.modeled),
+            gains: [
+                self.report.gains.first().copied().unwrap_or(0.0),
+                self.report.gains.get(1).copied().unwrap_or(0.0),
+            ],
         }
     }
 
@@ -832,10 +853,10 @@ impl PreflopOutput {
             text,
             format_args!("values by seat in {unit}: {}", rounded(&report.values)),
         );
-        let what = if report.solver == "classes" {
-            "exploitability, the mean of the two gains"
-        } else {
+        let what = if report.solver == "sample" {
             "largest gain"
+        } else {
+            "exploitability, the mean of the two gains"
         };
         put(
             text,

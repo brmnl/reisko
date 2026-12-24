@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "example",
-  "description": "A small iteration to try the command on: 20 big blinds, the pot after a raise, a 3-bet, a 4-bet and a call, two flops and a small tree. It runs in seconds, and its classes below a twentieth of the largest weight are valued by the model.",
-  "preflop": { "stacks": [2000, 2000], "target": 0.0001 },
+  "description": "A small iteration to try the command on: 10 big blinds, the pot after a raise and a call, one flop, a small tree and a rough target for the flop. Two rounds solve one pack with every hand class of both players.",
+  "preflop": { "stacks": [1000, 1000], "target": 0.0001 },
   "postflop": {
     "tree": {
       "max_raises": 0,
@@ -21,12 +21,11 @@
         }
       }
     },
-    "solve": { "target": 0.01, "max_iterations": 30 }
+    "solve": { "target": 0.05, "max_iterations": 6 }
   },
-  "flops": ["Ks 7d 4c", "8h 8d 3c"],
-  "lines": ["raise:250,raise:750,raise:1725,call"],
-  "min_weight": 0.05,
-  "rounds": 3,
-  "tolerance": 0.001,
+  "flops": ["Ks 7d 4c"],
+  "lines": ["raise:250,call"],
+  "rounds": 2,
+  "target": 0.01,
   "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
 }

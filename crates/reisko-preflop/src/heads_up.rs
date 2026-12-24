@@ -347,6 +347,117 @@ pub fn solve_heads_up(
     }
 }
 
+/// How far the frequencies of a hand class may be from a sum of one in a
+/// strategy that is given to [`evaluate_heads_up`].
+const SUM_TOLERANCE: f64 = 1e-6;
+
+/// Evaluates a given strategy of both seats on the preflop tree of two
+/// players: what each seat wins or loses with it, and what each seat gains
+/// with an exact best response against it.
+///
+/// Nothing is solved. The result has the form of a solution with no
+/// iterations: the decisions hold the given frequencies and the values of
+/// the actions under the strategy, and [`HeadsUpSolution::converged`] says
+/// whether the exploitability is at most the target of the options. The
+/// ends of the lines are valued as [`solve_heads_up`] values them, with
+/// `values` at every flop for the ranges that the strategy brings to it.
+/// The stopping rules of the options other than the target are not used.
+///
+/// `strategy` has one entry for every node of the tree. The entry of a
+/// decision holds, action by action in the order of the tree, how often
+/// each of the 169 hand classes takes the action, in the order of
+/// [`HandClass::all`]: the form of [`Decision::frequencies`] for all actions
+/// in a row. The entry of any other node is empty. The frequencies of a
+/// class at a decision sum to one. A sum within 0.000001 of one is taken as
+/// one, and the frequencies are divided by it.
+///
+/// # Errors
+///
+/// Returns [`PreflopError::NotHeadsUp`] if the tree does not have two
+/// players, [`PreflopError::InvalidStrategy`] with the number of the first
+/// node whose entry does not have this form, and the other errors of
+/// [`solve_heads_up`].
+///
+/// # Examples
+///
+/// ```
+/// use reisko_preflop::{
+///     PreflopConfig, PreflopNodeKind, PreflopTree, SolveOptions, evaluate_heads_up,
+/// };
+/// use reisko_values::EquityModel;
+///
+/// // 20 big blinds each. Both seats take every action equally often.
+/// let tree = PreflopTree::build(&PreflopConfig::new(2, 2_000, 50, 100)?)?;
+/// let strategy: Vec<Vec<f64>> = tree
+///     .nodes()
+///     .iter()
+///     .map(|node| match node.kind() {
+///         PreflopNodeKind::Decision { actions, .. } => {
+///             vec![1.0 / actions.len() as f64; actions.len() * 169]
+///         }
+///         _ => Vec::new(),
+///     })
+///     .collect();
+/// let options = SolveOptions::new();
+/// let found = evaluate_heads_up(&tree, &strategy, &EquityModel::new(), &options)?;
+/// assert_eq!(found.iterations(), 0);
+/// // Such a strategy can be exploited by both seats.
+/// assert!(found.gains()[0] > 1.0 && found.gains()[1] > 1.0);
+/// assert!(!found.converged());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn evaluate_heads_up(
+    tree: &PreflopTree,
+    strategy: &[Vec<f64>],
+    values: &dyn PositionValues,
+    options: &SolveOptions,
+) -> Result<HeadsUpSolution, PreflopError> {
+    if tree.config().players() != 2 {
+        return Err(PreflopError::NotHeadsUp(tree.config().players()));
+    }
+    if strategy.len() != tree.len() {
+        return Err(PreflopError::InvalidStrategy(
+            strategy.len().min(tree.len()),
+        ));
+    }
+    let mut tables = Vec::with_capacity(tree.len());
+    for (id, (node, given)) in tree.nodes().iter().zip(strategy).enumerate() {
+        let actions = match node.kind() {
+            PreflopNodeKind::Decision { actions, .. } => actions.len(),
+            _ => 0,
+        };
+        let valid = given.len() == actions * CLASSES
+            && given
+                .iter()
+                .all(|frequency| (0.0..=1.0 + SUM_TOLERANCE).contains(frequency))
+            && (0..CLASSES).all(|class| {
+                let sum: f64 = given.iter().skip(class).step_by(CLASSES).sum();
+                actions == 0 || (sum - 1.0).abs() <= SUM_TOLERANCE
+            });
+        if !valid {
+            return Err(PreflopError::InvalidStrategy(id));
+        }
+        // The evaluation reads the strategy from the sums of a table.
+        let mut table = Table::new(actions);
+        table.sums.copy_from_slice(given);
+        tables.push(table);
+    }
+    let worth = Worth::new(tree.config().stacks(), &options.stack_value)?;
+    let target = options.target * worth.unit(f64::from(tree.config().big_blind()));
+    let model = Model::new(tree, values, worth)?;
+    let evaluation = model.evaluate(&tables)?;
+    let exploitability = f64::midpoint(evaluation.gains[0], evaluation.gains[1]);
+    Ok(HeadsUpSolution {
+        decisions: evaluation.decisions,
+        values: evaluation.values,
+        gains: evaluation.gains,
+        iterations: 0,
+        converged: exploitability <= target,
+        leaves: evaluation.leaves,
+        prize_equity: !model.worth.is_chips(),
+    })
+}
+
 /// The regrets and the strategy sums of one decision, by action and class.
 #[derive(Debug, Clone)]
 pub(crate) struct Table {

@@ -13,7 +13,6 @@ use reisko_values::{Edge, EdgeValues, EquityModel, PositionValues, ValueError, V
 use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
-use crate::preflop::PreflopOutput;
 
 pub(crate) const CLASSES: usize = HandClass::COUNT;
 
@@ -41,13 +40,20 @@ pub(crate) struct Change {
     pub(crate) mean: f64,
 }
 
-/// Returns the ranges at every line of an iteration that reaches the flop,
-/// in the order of the lines, from a solution with all of its decisions.
-pub(crate) fn flop_ranges(
+/// Returns the ranges of both seats at every node of the preflop tree of an
+/// iteration, for a strategy: how often each hand class of a seat takes the
+/// actions of the seat that lead to the node. `frequencies` returns, for
+/// the decision at a node, how often each class takes each action.
+pub(crate) fn node_reach<'a>(
     iteration: &Iteration,
-    output: &PreflopOutput,
+    frequencies: impl Fn(usize) -> Option<&'a [Vec<f64>]>,
 ) -> Result<Vec<Reach>, CliError> {
     let tree = iteration.tree();
+    let missing = |node: usize| {
+        CliError::PreflopLine(format!(
+            "the preflop strategy has nothing for the node {node}"
+        ))
+    };
     let mut reach: Vec<Option<Reach>> = vec![None; tree.len()];
     reach[0] = Some([vec![1.0; CLASSES], vec![1.0; CLASSES]]);
     // A child comes after its parent, so one pass from the root is enough.
@@ -55,12 +61,10 @@ pub(crate) fn flop_ranges(
         let PreflopNodeKind::Decision { seat, children, .. } = node.kind() else {
             continue;
         };
-        let (Some(here), Some(frequencies)) = (reach[id].clone(), output.frequencies(id)) else {
-            return Err(CliError::PreflopLine(format!(
-                "the preflop solution has no strategy for the decision {id}"
-            )));
+        let (Some(here), Some(taken)) = (reach[id].clone(), frequencies(id)) else {
+            return Err(missing(id));
         };
-        for (child, taken) in children.iter().zip(frequencies) {
+        for (child, taken) in children.iter().zip(taken) {
             let mut next = here.clone();
             for (weight, frequency) in next[*seat].iter_mut().zip(taken) {
                 *weight *= frequency;
@@ -70,13 +74,52 @@ pub(crate) fn flop_ranges(
             }
         }
     }
+    reach
+        .into_iter()
+        .enumerate()
+        .map(|(node, reach)| reach.ok_or_else(|| missing(node)))
+        .collect()
+}
+
+/// Returns the ranges at the lines of an iteration that reach the flop, in
+/// the order of the lines, from the ranges at every node.
+pub(crate) fn at_lines(iteration: &Iteration, reach: &[Reach]) -> Vec<Reach> {
     iteration
         .lines()
         .iter()
-        .map(|line| {
-            reach[line.node()].clone().ok_or_else(|| {
-                CliError::PreflopLine(format!("the line {} is not reached", line.text()))
-            })
+        .filter_map(|line| reach.get(line.node()).cloned())
+        .collect()
+}
+
+/// Returns the strategy whose ranges at every node are the given ranges:
+/// for every node the frequencies of all actions in a row, as
+/// `reisko_preflop::evaluate_heads_up` takes them.
+///
+/// A hand class takes an action as often as its weight at the node behind
+/// the action is to its weight at the decision. For the mean of the ranges
+/// of several strategies this is the mean of their frequencies, each
+/// weighted with how often its strategy brings the class to the decision:
+/// the mean strategy of regret minimization. A class that never comes to a
+/// decision takes every action equally often there.
+pub(crate) fn strategy_of(iteration: &Iteration, reach: &[Reach]) -> Vec<Vec<f64>> {
+    let tree = iteration.tree();
+    tree.nodes()
+        .iter()
+        .enumerate()
+        .map(|(id, node)| {
+            let PreflopNodeKind::Decision { seat, children, .. } = node.kind() else {
+                return Vec::new();
+            };
+            let uniform = 1.0 / f64::from(u32::try_from(children.len().max(1)).unwrap_or(1));
+            let mut entry = Vec::with_capacity(children.len() * CLASSES);
+            for child in children {
+                for class in 0..CLASSES {
+                    let here = reach.get(id).map_or(0.0, |reach| reach[*seat][class]);
+                    let behind = reach.get(*child).map_or(0.0, |reach| reach[*seat][class]);
+                    entry.push(if here > 0.0 { behind / here } else { uniform });
+                }
+            }
+            entry
         })
         .collect()
 }
@@ -438,6 +481,97 @@ mod tests {
         let mut aces = [vec![0.0; CLASSES], vec![1.0; CLASSES]];
         aces[0][class("AA")] = 1.0;
         aces
+    }
+
+    #[test]
+    fn the_strategy_of_mean_ranges_has_these_ranges() {
+        let iteration = Iteration::parse(
+            r#"{
+                "schema": 1,
+                "name": "mean",
+                "preflop": { "stacks": [2000, 2000] },
+                "flops": ["Ks 7d 4c"],
+                "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+            }"#,
+        )
+        .unwrap();
+        let tree = iteration.tree();
+        // Two strategies: in the first a class takes its second action
+        // with a share that grows with the class and the node, in the
+        // second with a share that falls. The rest goes to the first
+        // action.
+        let strategy = |rising: bool| -> Vec<Vec<Vec<f64>>> {
+            tree.nodes()
+                .iter()
+                .enumerate()
+                .map(|(id, node)| {
+                    let PreflopNodeKind::Decision { actions, .. } = node.kind() else {
+                        return Vec::new();
+                    };
+                    let mut taken = vec![vec![0.0; CLASSES]; actions.len()];
+                    for class in 0..CLASSES {
+                        let step = f64::from(u32::try_from((class + 7 * id) % 10).unwrap()) / 10.0;
+                        let first = if rising { step } else { 1.0 - step };
+                        taken[1][class] = first;
+                        taken[0][class] += 1.0 - first;
+                    }
+                    taken
+                })
+                .collect()
+        };
+        let (first, second) = (strategy(true), strategy(false));
+        let reach = |strategy: &'_ [Vec<Vec<f64>>]| -> Vec<Reach> {
+            node_reach(&iteration, |node| {
+                Some(strategy[node].as_slice()).filter(|taken| !taken.is_empty())
+            })
+            .unwrap()
+        };
+        let (one, two) = (reach(&first), reach(&second));
+        let mean = moved(&one, &two, 0.5);
+        // The strategy of the mean ranges brings exactly these ranges to
+        // every node, also to the flops.
+        let entries = strategy_of(&iteration, &mean);
+        let by_action: Vec<Vec<Vec<f64>>> = entries
+            .iter()
+            .map(|entry| entry.chunks(CLASSES).map(<[f64]>::to_vec).collect())
+            .collect();
+        let again = reach(&by_action);
+        assert_eq!(again.len(), tree.len());
+        for (found, expected) in again.iter().zip(&mean) {
+            for seat in 0..2 {
+                for (found, expected) in found[seat].iter().zip(&expected[seat]) {
+                    assert!((found - expected).abs() < 1e-12, "{found} {expected}");
+                }
+            }
+        }
+        // It is not the plain mean of the frequencies: a class that the
+        // first strategy never brings to a decision plays there as the
+        // second one does.
+        let (node, class) = (0..tree.len())
+            .flat_map(|node| (0..CLASSES).map(move |class| (node, class)))
+            .find(|&(node, class)| {
+                let PreflopNodeKind::Decision { seat, .. } = tree.nodes()[node].kind() else {
+                    return false;
+                };
+                one[node][*seat][class] == 0.0
+                    && two[node][*seat][class] > 0.0
+                    && (first[node][1][class] - second[node][1][class]).abs() > 0.1
+            })
+            .unwrap();
+        assert!((by_action[node][1][class] - second[node][1][class]).abs() < 1e-12);
+        // The frequencies of a class sum to one at every decision, and the
+        // lines that reach the flop are a part of the nodes.
+        for entry in entries.iter().filter(|entry| !entry.is_empty()) {
+            for class in 0..CLASSES {
+                let sum: f64 = entry.iter().skip(class).step_by(CLASSES).sum();
+                assert!((sum - 1.0).abs() < 1e-12);
+            }
+        }
+        assert_eq!(at_lines(&iteration, &mean).len(), 3);
+        assert_eq!(
+            at_lines(&iteration, &mean)[0],
+            mean[iteration.lines()[0].node()]
+        );
     }
 
     #[test]

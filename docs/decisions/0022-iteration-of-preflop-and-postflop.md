@@ -26,17 +26,32 @@ This record fixes what the frame left open.
 
 ## Considered options
 
-For the ranges that the flops of a round are solved for:
+For what the iteration hands out, and what the flops are solved for:
 
-- The ranges of the last preflop solution. Tried first, also with a fixed
-  step toward them: the ranges did not settle. A preflop solve takes the
-  values of its flops as fixed, so a hand class that is worth nearly the
-  same with two actions moves from one to the other with a small change of
-  its values. In a case of ten big blinds with half a step per round, the
-  mean distance between the ranges of a solution and the ranges of its
-  flops stayed between 0.09 and 0.15 for five rounds.
-- The mean of the ranges of all rounds so far, as regret minimization takes
-  the mean of its strategies.
+- The preflop solution of the last round, with flops solved for the ranges
+  of that solution. Tried first, also with a fixed step toward the new
+  ranges: the ranges did not settle. A preflop solve takes the values of
+  its flops as fixed, so a hand class that is worth nearly the same with
+  two actions moves from one to the other with a small change of its
+  values. In a case of ten big blinds with half a step per round, the mean
+  distance between the ranges of a solution and the ranges of its flops
+  stayed between 0.09 and 0.15 for five rounds.
+- The preflop solution of the last round, with flops solved for the mean of
+  the ranges of all rounds. The second version: the mean ranges settle, but
+  the solution that is handed out stays at a mean distance of about 0.1
+  from the ranges that its flops were solved for. A stop on the change of
+  the mean ranges would then name a result that does not fit its own packs.
+- The mean of the preflop strategies of all rounds, as regret minimization
+  takes the mean of its strategies, with flops solved for the ranges of
+  that mean strategy.
+
+For the measure and the stop:
+
+- The change of the ranges between two rounds. With a mean over the rounds
+  it falls as one over the number of rounds by construction, so it does not
+  show an equilibrium.
+- The exploitability of the strategy that is handed out, within the values
+  of the newest packs.
 
 For the classes that a range does not hold:
 
@@ -47,13 +62,12 @@ For the classes that a range does not hold:
   was lower than the value of the model for the classes outside, and the
   range moved on to those from round to round.
 
-For the sampling error and the stop:
+For the sampling error:
 
-- State the standard error of the class values, and compare it with the
-  tolerance by a rule of thumb. The two have different units: big blinds
-  and a share of the hands of a class.
-- Measure what the error does to the ranges: solve preflop once more with
-  every value moved by its standard error.
+- Compare the standard error of the class values with the target by a rule
+  of thumb.
+- Measure what the error does to the measure: evaluate the strategy once
+  more with every value moved by its standard error.
 
 For the directory:
 
@@ -71,22 +85,117 @@ unknown field is refused, every number has bounds, and an error keeps at
 most 200 characters of the input. It holds the preflop table and tree of
 two players, the settings of the model, a template for the jobs
 (`rake`, `tree`, `solve` and `pack` of a job file, checked by the reader of
-job files), the flops, the lines to solve, the round limit and the
-tolerance. The type is `reisko_cli::Iteration`, and it has a fuzz target.
+job files), the flops, the lines to solve, the round limit and the target
+of the exploitability. The type is `reisko_cli::Iteration`, and it has a
+fuzz target.
 
 ### The loop
 
 1. Round 1 solves preflop with the equity model at every flop.
-2. For every line that is solved, a job gets the pot and the stack of the
-   line and the mean of the ranges that the preflop solutions of all rounds
-   so far bring to its flop. `generate` solves the job into a pack.
+2. The mean of the preflop strategies of all rounds so far is taken. For
+   every line that is solved, a job gets the pot and the stack of the line
+   and the ranges that this mean strategy brings to its flop. `generate`
+   solves the job into a pack.
 3. The next round solves preflop with the class values of these packs.
-4. The rounds stop when the ranges of the jobs change by at most the
-   tolerance, when they change by no more than the sampling error explains,
-   at the round limit, or after one round if no line is solved.
+4. The rounds stop when the mean strategy is exploitable by at most the
+   target, when the sampling error hides the rest, at the round limit, or
+   after one round if no line is solved.
 
-The final result is the preflop solution of the last round. Its flops were
-valued by the packs of the round before.
+### The result is the mean strategy
+
+The result is the mean of the preflop strategies of all rounds. At every
+decision, the frequency of an action for a hand class is the mean over the
+rounds, each round weighted with how often its strategy brings the class to
+the decision. The ranges of this strategy at every node are then the mean
+of the ranges of the rounds, so the command keeps the mean ranges at every
+node of the preflop tree and reads the strategy from them.
+
+The strategy that is handed out and the ranges that the jobs are solved for
+are therefore the same thing by construction, up to what a job does to a
+range: the rounding of a weight to four decimals, the smallest weight for
+every class, and `min_weight`.
+
+The mean strategy of every round is written in the form of `solve preflop`.
+The solution of the round itself stays next to it.
+
+### The measure is the exploitability of the mean strategy
+
+Every round evaluates the mean strategy within the values of the round:
+what each seat gains with an exact best response before the flop, with the
+flops valued by the packs of the round before and by the model where a
+line is modeled. The exploitability is the mean of the two gains, in big
+blinds. `reisko_preflop::evaluate_heads_up` does this for any given
+strategy. It uses the evaluation of the solver and does not change what
+`solve_heads_up` returns.
+
+The packs of a round were solved for the mean strategy of the round before.
+Every round states how far the ranges of the mean strategy moved since
+then, as `change`, and the result states the change of its last round as
+`remaining_change`. In round `k` the change is one `k`-th of `distance`,
+the distance of the ranges of the solution of the round from the ranges
+that its flops were solved for. The change is reported and stops nothing.
+
+The target is a field of the iteration file, in big blinds, with a default
+of 0.01: ten times the default target of a preflop solve, and of the size
+of what a flop that is solved to 0.3 percent of a pot of 3 to 5 big blinds
+leaves open. The first round cannot stop the rounds at the target, because
+its flops are valued by the model alone. The reasons of a stop are
+`target`, `sampling_error`, `round_limit` and `no_lines`. None of them
+claims convergence.
+
+### What was measured
+
+Two cases were measured. Both have ten big blinds, the pot after a raise
+and a call as the one line that is solved, a tree with one bet size on the
+flop and none after it, and a list of flops, so no sampling error is
+stated. The exploitability is that of the mean strategy within the values
+of its round, in big blinds. Round 1 is a solve within the model.
+
+The first case has every hand class of both players in the ranges of the
+jobs, three flops and at most 20 iterations per flop. It is the ignored
+test `the_mean_strategy_with_every_class_in_the_ranges_is_measured`. Its
+six rounds took 472 seconds in release on an Intel N95 with four threads,
+while the machine ran other work at a load average of 6 to 17.
+
+| Round | Exploitability | Gain of the small blind | Gain of the big blind | Mean change | Mean distance |
+|---|---|---|---|---|---|
+| 1 | 0.00010 | 0.00006 | 0.00013 | | |
+| 2 | 0.13912 | 0.11852 | 0.15973 | 0.18499 | 0.36997 |
+| 3 | 0.08881 | 0.10607 | 0.07155 | 0.07001 | 0.21004 |
+| 4 | 0.05944 | 0.07430 | 0.04459 | 0.03607 | 0.14430 |
+| 5 | 0.04510 | 0.05252 | 0.03769 | 0.02297 | 0.11484 |
+| 6 | 0.03616 | 0.03984 | 0.03248 | 0.01596 | 0.09578 |
+
+The exploitability falls in every round from the second on, by a factor of
+3.8 over four rounds. That is a little faster than one over the number of
+rounds. After six rounds it is 3.6 times the default target. The rounds
+stop at their limit.
+
+The second case is the small case of the tests: one flop, at most 8
+iterations per flop, and `min_weight` 0.5, so that 9 to 81 percent of a
+range of its line is valued by the model, depending on the seat and the
+round. A run of six rounds:
+
+| Round | Exploitability | Gain of the small blind | Gain of the big blind | Mean change | Mean distance |
+|---|---|---|---|---|---|
+| 1 | 0.00010 | 0.00006 | 0.00013 | | |
+| 2 | 0.01454 | 0.00163 | 0.02746 | 0.07724 | 0.15448 |
+| 3 | 0.02508 | 0.01016 | 0.03999 | 0.04457 | 0.13371 |
+| 4 | 0.02859 | 0.04377 | 0.01341 | 0.03008 | 0.12033 |
+| 5 | 0.03346 | 0.02889 | 0.03803 | 0.02474 | 0.12370 |
+| 6 | 0.03065 | 0.03540 | 0.02591 | 0.01783 | 0.10697 |
+
+Here the exploitability does not fall. It rises to about 0.03 big blinds
+and stays there, while the change of the ranges falls as it must.
+
+So the iteration is a damped search for a fixed point without a proof.
+With every class in the ranges, the one case that was measured comes
+closer to an equilibrium of its values round by round and does not reach
+the default target in six rounds. With classes left to the model, the one
+case that was measured does not come closer. No case with more flops, more
+lines or deeper stacks was measured. The mean strategy gives every round
+the same weight, also the first one, which answers the model alone: in the
+first case that round is a large part of the exploitability of round 2.
 
 ### The ranges of a job
 
@@ -102,28 +211,6 @@ players. The setting `min_weight` leaves out the classes below a share of
 the largest weight. Such a class is valued by the model, and the line is
 then labeled `partly_solved`. A class that the job of the round before held
 stays in the range.
-
-### The measure of change
-
-For every line that reaches the flop, every seat and every hand class, a
-range holds how often the seat takes the line with the class, a number from
-0 to 1. The difference of two sets of ranges is the mean difference of such
-a number over the lines, the seats and the 1,326 hands, and the largest
-difference. It covers the modeled lines too.
-
-Every round states two differences:
-
-- `change`: how far the ranges of the jobs moved since the round before.
-  The rounds stop when its mean is at most the tolerance. The largest
-  difference is stated and not used, because one class can keep moving
-  between two actions.
-- `distance`: how far the ranges of the preflop solution of the round are
-  from the ranges that its flops were solved for.
-
-In round `k` the change is one `k`-th of the distance. So the change falls
-with the rounds also if the distance does not, and the stop does not prove
-an equilibrium. The distance is stated for that reason: it is the number
-that says how well the last solution and its values fit together.
 
 ### Lines and edges
 
@@ -162,16 +249,16 @@ The result states the error per line in big blinds: the largest error of a
 class and the mean over the classes. For a list of flops no error is
 stated, because a list is not a sample.
 
-### The tolerance and the sampling error
+### The target and the sampling error
 
-The sample is the same in every round, so the rounds can settle below any
-tolerance. That would claim more than the sample knows. From the second
-round on, the command therefore solves preflop a second time with every
-class value moved by its standard error, up or down by a seeded coin, and
-measures how far the ranges of the jobs move. If they changed by more than
-the tolerance but by no more than that, the rounds stop with the reason
-`sampling_error`, and the result says that more flops help and more rounds
-do not. This is one draw and not a bound.
+The exploitability is measured within values that have a sampling error.
+From the second round on, the command evaluates the mean strategy a second
+time with every class value moved by its standard error, up or down by a
+seeded coin, and states how far the exploitability moves. If the
+exploitability is above the target by no more than that, the rounds stop
+with the reason `sampling_error`, and the result says that more flops help
+and more rounds do not. This is one draw and not a bound. It needs no
+second preflop solve.
 
 ### The directory
 
@@ -186,7 +273,8 @@ and the pack of every solved line. The packs are written by the code of
 The command removes nothing. The packs of all rounds stay, and there is no
 option to prune them: a user removes what is not needed any more.
 
-A round file is written when the preflop solve of the round is done. A run
+A round file is written when the preflop solve and the evaluation of the
+round are done. A run
 that starts reads the round files, takes every pack that is in place, and
 goes on where the files end. A run that is finished answers from its round
 files without solving. The result depends on the iteration file only: not
@@ -210,13 +298,12 @@ complete pack of the job from this version of the solver, also one that
   flop with all hands of both players and a tree with one bet size on the
   flop took 90 to 120 seconds for 30 iterations, on an Intel N95 with four
   threads while the machine ran other work, at a load average above 9.
-- Bad: the loop is not proven to converge. The ranges of the jobs settle
-  because they are a mean. The ranges of a single preflop solution can stay
-  at a distance from them, and the result states that distance.
-- Bad: the final preflop solution is that of the last round, not a mean of
-  the solutions of all rounds.
+- Bad: the loop is a damped search for a fixed point without a proof of
+  convergence. What was measured is stated above.
+- Bad: the mean strategy gives every round the same weight, also the first
+  one, whose flops were valued by the model alone.
 - Bad: an iteration that stopped at its round limit cannot be extended in
   place. It is started again with a higher limit in another directory.
-- Bad: the exploitability that is stated is that of the preflop strategy
+- Bad: the exploitability that is stated is that of the mean strategy
   within the values of its round. It does not include what the postflop
   strategies of the packs leave open.

@@ -1,12 +1,15 @@
-//! The command `iterate`: solve preflop and the flops in turn until the
-//! ranges at the flops stop changing.
+//! The command `iterate`: solve preflop and the flops in turn, and hand out
+//! the mean of the preflop strategies of all rounds.
 //!
 //! A round solves the preflop tree of two players. The first round values
 //! the lines that reach the flop with the model. Every later round values
-//! a line with the pack that the round before solved for the ranges of that
-//! line. The rounds stop when the ranges change by less than the tolerance,
-//! when they change by less than the sampling error of the flops can
-//! explain, or at the round limit.
+//! a line with the pack that the round before solved for it. The ranges of
+//! the jobs are those of the mean of the preflop strategies of all rounds
+//! so far, and that mean strategy is the result. Every round states what
+//! each seat gains with a best response against it, within the values of
+//! the round. The rounds stop when that exploitability is at most the
+//! target, when the sampling error of the flops hides the rest, or at the
+//! round limit.
 //!
 //! Everything is kept in the directory of the iteration: see [`dir`]. A
 //! run that was stopped goes on from what the directory holds, and a run
@@ -33,7 +36,7 @@ use reisko_tree::Position;
 use serde::{Deserialize, Serialize};
 
 use self::dir::IterationDir;
-use self::ranges::{Change, Coins, Entry, LineValues, Reach, flop_ranges};
+use self::ranges::{Change, Coins, Entry, LineValues, Reach};
 use crate::SCHEMA;
 use crate::cli::{
     GenerateArgs, IterateArgs, OutputArgs, PreflopArgs, ResumeArgs, RunArgs, ViewArgs,
@@ -44,8 +47,9 @@ use crate::packs::quoted;
 use crate::preflop::{self, RaiseList};
 use crate::work::{SOLVER_VERSION, blocks_per_flop, part_limit, present, shown};
 
-/// The largest round file in bytes that is read. A round file holds 338
-/// numbers and two ranges for every line that reaches the flop.
+/// The largest round file in bytes that is read and written. A round file
+/// holds 338 numbers for every node of the preflop tree, and two ranges
+/// for every line that is solved.
 const MAX_ROUND_BYTES: u64 = 64 << 20;
 
 /// What the preflop solve of a round reached.
@@ -104,17 +108,26 @@ struct LineView {
 struct Round {
     #[serde(rename = "round")]
     number: u32,
+    /// The preflop solve of the round.
     preflop: PreflopView,
-    /// How far the ranges of the jobs are from those of the round before.
+    /// The exploitability of the mean of the preflop strategies of all
+    /// rounds so far, within the values of the round, in big blinds: the
+    /// mean of the two gains.
+    exploitability: f64,
+    /// What the small blind and the big blind gain with a best response
+    /// against that mean strategy, in big blinds.
+    gains: [f64; 2],
+    /// How far the ranges of the mean strategy are from those of the round
+    /// before, which the flops of the round were solved for.
     change: Option<Change>,
     /// How far the ranges of the preflop solution of the round are from
     /// the ranges that its flops were solved for.
     distance: Option<Change>,
-    /// How far the ranges of the jobs move when every value of a pack is
-    /// moved by its standard error.
-    sampling_change: Option<Change>,
-    /// Why the rounds stop here: `converged`, `sampling_error`,
-    /// `round_limit` or `no_lines`.
+    /// How far the exploitability moves when every value of a pack is
+    /// moved by its standard error, in big blinds.
+    sampling: Option<f64>,
+    /// Why the rounds stop here: `target`, `sampling_error`, `round_limit`
+    /// or `no_lines`.
     stopped: Option<String>,
     lines: Vec<LineView>,
 }
@@ -135,12 +148,11 @@ struct RoundFile {
     kind: String,
     iteration_crc: u32,
     round: Round,
-    /// For every line, how often each hand class of each seat takes it in
-    /// the preflop solution of the round.
-    ranges: Vec<Reach>,
-    /// For every line, the ranges that the jobs of the round are made
-    /// from: the mean of `ranges` over the rounds so far.
-    job_ranges: Vec<Reach>,
+    /// For every node of the preflop tree, how often each hand class of
+    /// each seat takes the actions that lead to it, as the mean over the
+    /// preflop solutions of the rounds so far. These are the ranges of the
+    /// mean strategy, and at the flops the ranges of the jobs.
+    mean_reach: Vec<Reach>,
     /// For every line, the ranges of the job that solves it for the next
     /// round, if it is solved.
     plans: Vec<Option<Plan>>,
@@ -166,12 +178,19 @@ pub(crate) struct IterateOutput {
     /// `false` if the run stopped before the rounds did.
     complete: bool,
     stopped: Option<String>,
-    tolerance: f64,
+    /// The target of the exploitability of the mean strategy, in big
+    /// blinds.
+    target: f64,
     round_limit: u32,
     flops: FlopsView,
     rounds: Vec<Round>,
-    /// The file with the preflop solution of the last round.
-    preflop: Option<String>,
+    /// The file with the mean of the preflop strategies of all rounds, as
+    /// the last round evaluated it.
+    strategy: Option<String>,
+    /// How far the ranges of that strategy are from the ranges that the
+    /// flops of the last round were solved for: the change of the last
+    /// round.
+    remaining_change: Option<Change>,
 }
 
 /// Returns the name of the round file, of the preflop solution, of the job
@@ -256,9 +275,10 @@ pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
         name: iteration.name().to_owned(),
         work: shown(dir.path()),
         complete: stopped.is_some(),
-        preflop: last.map(|round| shown(&dir.file(&round_name(round.number, "preflop.json")))),
+        strategy: last.map(|round| shown(&dir.file(&round_name(round.number, "mean.json")))),
+        remaining_change: last.and_then(|round| round.change),
         stopped,
-        tolerance: iteration.tolerance(),
+        target: iteration.target(),
         round_limit: iteration.rounds(),
         flops: FlopsView {
             count: iteration.flops().len(),
@@ -309,10 +329,8 @@ fn load_round(
         && file.round.number == number
         && file.round.lines.len() == lines.len()
         && file.plans.len() == lines.len()
-        && file.ranges.len() == lines.len()
-        && file.job_ranges.len() == lines.len()
-        && file.ranges.iter().flatten().all(weights)
-        && file.job_ranges.iter().flatten().all(weights)
+        && file.mean_reach.len() == iteration.tree().len()
+        && file.mean_reach.iter().flatten().all(weights)
         && file
             .round
             .lines
@@ -328,9 +346,19 @@ fn load_round(
 /// Writes the file of a round.
 fn save_round(dir: &IterationDir, round: &RoundFile) -> Result<(), CliError> {
     let mut text =
-        serde_json::to_string_pretty(round).map_err(|error| CliError::Store(error.to_string()))?;
+        serde_json::to_string(round).map_err(|error| CliError::Store(error.to_string()))?;
     text.push('\n');
-    dir.write(&round_name(round.round.number, "json"), text.as_bytes())
+    let name = round_name(round.round.number, "json");
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_ROUND_BYTES {
+        return Err(CliError::Work {
+            path: shown(&dir.file(&name)),
+            reason: format!(
+                "the round file would have more than {MAX_ROUND_BYTES} bytes: the preflop tree \
+                 has too many nodes for an iteration; use fewer raise sizes"
+            ),
+        });
+    }
+    dir.write(&name, text.as_bytes())
 }
 
 /// Returns the job of a line for the ranges of a plan, on the flops of the
@@ -622,18 +650,19 @@ fn plan(
     Ok(Ok(plan))
 }
 
-/// Returns how far the ranges of a round move when every value of a pack
-/// is moved by its standard error: one more preflop solve with such
-/// values, compared with the ranges of the round. It shows what the sample
-/// of flops leaves open in the ranges. Returns `None` if no value has a
-/// sampling error.
-fn sampling_change(
+/// Returns how far the exploitability of a strategy moves when every value
+/// of a pack is moved by its standard error, in chips: the strategy is
+/// evaluated once more with such values. It shows what the sample of flops
+/// leaves open in the measure. Returns `None` if no value has a sampling
+/// error.
+fn sampling_move(
     iteration: &Iteration,
     number: u32,
     stored: &[Option<ClassValues>],
     entries: &[Option<Entry>],
-    reach: &[Reach],
-) -> Result<Option<Change>, CliError> {
+    strategy: &[Vec<f64>],
+    exploitability: f64,
+) -> Result<Option<f64>, CliError> {
     let sampled = stored.iter().flatten().any(|classes| {
         Position::ALL.iter().any(|position| {
             classes
@@ -656,11 +685,10 @@ fn sampling_change(
         entries: &moved,
         model: &model,
     };
-    let (other, _) = preflop::solve_with(&args, &source)?;
-    Ok(Some(ranges::change(
-        reach,
-        &flop_ranges(iteration, &other)?,
-    )))
+    let (other, _) = preflop::solve_with(&args, &source, Some(strategy))?;
+    Ok(Some(
+        (other.reached().exploitability - exploitability).abs(),
+    ))
 }
 
 /// How a round valued a line.
@@ -674,8 +702,8 @@ struct Valued<'a> {
     reason: Option<String>,
 }
 
-/// Returns a line as the result shows it, for the ranges that the preflop
-/// solution of the round brings to it.
+/// Returns a line as the result shows it, for the ranges that the mean
+/// strategy of the round brings to it.
 fn line_view(
     iteration: &Iteration,
     line: &FlopLine,
@@ -710,50 +738,22 @@ fn line_view(
     }
 }
 
-/// Solves the preflop tree of a round with the values of the packs of the
-/// round before, and returns what the round found.
-fn solve_round(
-    dir: &IterationDir,
+/// Returns every line that reaches the flop as the result shows it, and
+/// what the next round does with it: the ranges of its job, if it is
+/// solved. `at_flops` holds the ranges of the mean strategy at the lines.
+fn lines_and_plans(
     iteration: &Iteration,
     number: u32,
     prior: Option<&RoundFile>,
     stored: &[Option<ClassValues>],
-) -> Result<RoundFile, CliError> {
-    let args = preflop_args(iteration);
-    let model = preflop::model(&args)?;
-    let all: Vec<Option<Entry>> = stored
-        .iter()
-        .map(|classes| classes.as_ref().map(Entry::new))
-        .collect();
-    let entries: Vec<Entry> = all.iter().flatten().cloned().collect();
-    let source = LineValues {
-        entries: &entries,
-        model: &model,
-    };
-    let (output, _) = preflop::solve_with(&args, &source)?;
-    let reach = flop_ranges(iteration, &output)?;
-    // The jobs are solved for the mean of the ranges of all rounds so far.
-    let share = 1.0 / f64::from(number);
-    let job_ranges = match prior {
-        Some(prior) => ranges::moved(&prior.job_ranges, &reach, share),
-        None => reach.clone(),
-    };
-    let change = prior.map(|prior| ranges::change(&prior.job_ranges, &job_ranges));
-    let distance = prior.map(|prior| ranges::change(&prior.job_ranges, &reach));
-    let sampling_change = sampling_change(iteration, number, stored, &all, &reach)?.map(|moved| {
-        // The mean of the rounds moves by its share of what one round moves.
-        Change {
-            largest: moved.largest * share,
-            mean: moved.mean * share,
-        }
-    });
-
-    let big_blind = f64::from(iteration.tree().config().big_blind());
-    let mut plans = Vec::with_capacity(reach.len());
-    let mut lines = Vec::with_capacity(reach.len());
-    for (index, (line, reach)) in iteration.lines().iter().zip(&reach).enumerate() {
+    all: &[Option<Entry>],
+    at_flops: &[Reach],
+) -> Result<(Vec<LineView>, Vec<Option<Plan>>), CliError> {
+    let mut plans = Vec::with_capacity(at_flops.len());
+    let mut lines = Vec::with_capacity(at_flops.len());
+    for (index, (line, reach)) in iteration.lines().iter().zip(at_flops).enumerate() {
         let kept = prior.and_then(|prior| prior.plans[index].as_ref());
-        let next = plan(iteration, number, line, &job_ranges[index], kept)?;
+        let next = plan(iteration, number, line, reach, kept)?;
         let reason = match (&all[index], prior) {
             (Some(_), _) => None,
             (None, Some(prior)) => prior.round.lines[index].next.clone(),
@@ -776,16 +776,74 @@ fn solve_round(
         lines.push(view);
         plans.push(next.ok());
     }
+    Ok((lines, plans))
+}
 
-    let reached = output.reached();
-    let tolerance = iteration.tolerance();
-    let stopped = match (&change, &sampling_change) {
-        (Some(change), _) if change.mean <= tolerance => Some("converged"),
-        (Some(change), Some(sampling)) if change.mean <= sampling.mean => Some("sampling_error"),
-        _ if number >= iteration.rounds() => Some("round_limit"),
-        _ if plans.iter().all(Option::is_none) => Some("no_lines"),
-        _ => None,
+/// Solves the preflop tree of a round with the values of the packs of the
+/// round before, takes the mean of the strategies of all rounds, evaluates
+/// it within the same values, and returns what the round found.
+fn solve_round(
+    dir: &IterationDir,
+    iteration: &Iteration,
+    number: u32,
+    prior: Option<&RoundFile>,
+    stored: &[Option<ClassValues>],
+) -> Result<RoundFile, CliError> {
+    let args = preflop_args(iteration);
+    let model = preflop::model(&args)?;
+    let all: Vec<Option<Entry>> = stored
+        .iter()
+        .map(|classes| classes.as_ref().map(Entry::new))
+        .collect();
+    let entries: Vec<Entry> = all.iter().flatten().cloned().collect();
+    let source = LineValues {
+        entries: &entries,
+        model: &model,
     };
+    let (output, _) = preflop::solve_with(&args, &source, None)?;
+    let reach = ranges::node_reach(iteration, |node| output.frequencies(node))?;
+    // The mean of the ranges of all rounds so far, at every node. Its
+    // strategy is the mean of the strategies of the rounds, and its ranges
+    // at the flops are the ranges of the jobs.
+    let mean_reach = match prior {
+        Some(prior) => ranges::moved(&prior.mean_reach, &reach, 1.0 / f64::from(number)),
+        None => reach.clone(),
+    };
+    let strategy = ranges::strategy_of(iteration, &mean_reach);
+    let (mean, _) = preflop::solve_with(&args, &source, Some(&strategy))?;
+    let measured = mean.reached();
+    let sampling = sampling_move(
+        iteration,
+        number,
+        stored,
+        &all,
+        &strategy,
+        measured.exploitability,
+    )?;
+
+    let at_flops = ranges::at_lines(iteration, &mean_reach);
+    let before = prior.map(|prior| ranges::at_lines(iteration, &prior.mean_reach));
+    let change = before
+        .as_ref()
+        .map(|before| ranges::change(before, &at_flops));
+    let distance = before
+        .as_ref()
+        .map(|before| ranges::change(before, &ranges::at_lines(iteration, &reach)));
+
+    let (mut lines, mut plans) =
+        lines_and_plans(iteration, number, prior, stored, &all, &at_flops)?;
+
+    let big_blind = f64::from(iteration.tree().config().big_blind());
+    let exploitability = measured.exploitability / big_blind;
+    let sampling = sampling.map(|moved| moved / big_blind);
+    let stopped = stop(
+        iteration,
+        number,
+        &entries,
+        exploitability,
+        sampling,
+        &plans,
+    );
     if stopped.is_some() {
         // No round follows, so nothing is solved for one.
         plans.fill(None);
@@ -793,6 +851,7 @@ fn solve_round(
             line.next = None;
         }
     }
+    let reached = output.reached();
     let round = Round {
         number,
         preflop: PreflopView {
@@ -800,28 +859,62 @@ fn solve_round(
             converged: reached.converged,
             exploitability: reached.exploitability / big_blind,
         },
+        exploitability,
+        gains: measured.gains.map(|gain| gain / big_blind),
         change,
         distance,
-        sampling_change,
+        sampling,
         stopped: stopped.map(String::from),
         lines,
     };
     log(&round_line(&round));
-    // The preflop solution is written before the round file, so that a
-    // round file always has its solution.
-    let mut solution =
-        serde_json::to_string(&output).map_err(|error| CliError::Store(error.to_string()))?;
-    solution.push('\n');
-    dir.write(&round_name(number, "preflop.json"), solution.as_bytes())?;
+    // The solutions are written before the round file, so that a round
+    // file always has them.
+    for (solution, ending) in [(&output, "preflop.json"), (&mean, "mean.json")] {
+        let mut text =
+            serde_json::to_string(solution).map_err(|error| CliError::Store(error.to_string()))?;
+        text.push('\n');
+        dir.write(&round_name(number, ending), text.as_bytes())?;
+    }
     Ok(RoundFile {
         schema: SCHEMA,
         kind: String::from("round"),
         iteration_crc: dir.crc(),
         round,
-        ranges: reach,
-        job_ranges,
+        mean_reach,
         plans,
     })
+}
+
+/// Decides whether the rounds stop after a round, and why.
+///
+/// The target can stop the rounds only in a round whose flops were valued
+/// by packs: the first round is solved within the model alone, and its
+/// exploitability says nothing about the flops. The sampling error stops
+/// the rounds when the exploitability is above the target by no more than
+/// one standard error of the values moves it: the sample cannot tell such
+/// a strategy from one at the target.
+fn stop(
+    iteration: &Iteration,
+    number: u32,
+    entries: &[Entry],
+    exploitability: f64,
+    sampling: Option<f64>,
+    plans: &[Option<Plan>],
+) -> Option<&'static str> {
+    let target = iteration.target();
+    let valued = !entries.is_empty();
+    if valued && exploitability <= target {
+        Some("target")
+    } else if valued && sampling.is_some_and(|moved| exploitability - target <= moved) {
+        Some("sampling_error")
+    } else if number >= iteration.rounds() {
+        Some("round_limit")
+    } else if plans.iter().all(Option::is_none) {
+        Some("no_lines")
+    } else {
+        None
+    }
 }
 
 /// Returns the sampling error of the values of a pack in big blinds, or
@@ -845,22 +938,22 @@ fn error_view(classes: &ClassValues, big_blind: f64) -> Option<ErrorView> {
 /// Writes what a round reached as one line.
 fn round_line(round: &Round) -> String {
     let mut text = format!(
-        "round {}: preflop solved in {} iterations, exploitability {:.5} big blinds",
-        round.number, round.preflop.iterations, round.preflop.exploitability
+        "round {}: preflop solved in {} iterations; the mean strategy of the rounds is \
+         exploitable by {:.5} big blinds within the values of the round",
+        round.number, round.preflop.iterations, round.exploitability
     );
     if let (Some(change), Some(distance)) = (&round.change, &round.distance) {
         let _ = write!(
             text,
-            "; the ranges of the jobs changed by {:.5} on average, and the ranges of the solution \
-             are {:.5} from them",
+            "; its ranges changed by {:.5} on average, and the ranges of the solution of the \
+             round are {:.5} from those of its flops",
             change.mean, distance.mean
         );
     }
-    if let Some(change) = &round.sampling_change {
+    if let Some(moved) = round.sampling {
         let _ = write!(
             text,
-            "; one standard error of the values moves them by {:.5}",
-            change.mean
+            "; one standard error of the values moves the exploitability by {moved:.5}"
         );
     }
     text
@@ -892,74 +985,18 @@ impl IterateOutput {
             format_args!("iteration {} in {}", self.name, self.work),
         );
         put(&mut text, format_args!("flops: {chosen}"));
-        let stopped = match self.stopped.as_deref() {
-            Some("converged") => format!(
-                "the ranges of the jobs changed by at most the tolerance of {}",
-                self.tolerance
-            ),
-            Some("sampling_error") => format!(
-                "the ranges of the jobs changed by more than the tolerance of {}, and by no \
-                 more than one standard error of the values moves them; more rounds do not \
-                 help, more flops do",
-                self.tolerance
-            ),
-            Some("round_limit") => format!(
-                "the limit of {} rounds was reached before the ranges of the jobs changed by at \
-                 most the tolerance of {}",
-                self.round_limit, self.tolerance
-            ),
-            Some("no_lines") => {
-                String::from("no line is solved, so a second round would repeat the first")
-            }
-            _ => String::from("not yet; the run is not complete"),
-        };
-        put(&mut text, format_args!("stopped: {stopped}"));
-        put(
-            &mut text,
-            format_args!(
-                "round  iterations  exploitability   change  largest  distance  largest  one error"
-            ),
-        );
-        let number = |change: Option<&Change>, mean: bool| {
-            change.map_or_else(
-                || String::from("-"),
-                |change| format!("{:.5}", if mean { change.mean } else { change.largest }),
-            )
-        };
-        for round in &self.rounds {
-            put(
-                &mut text,
-                format_args!(
-                    "{:>5}  {:>10}  {:>14.5}  {:>7}  {:>7}  {:>8}  {:>7}  {:>9}",
-                    round.number,
-                    round.preflop.iterations,
-                    round.preflop.exploitability,
-                    number(round.change.as_ref(), true),
-                    number(round.change.as_ref(), false),
-                    number(round.distance.as_ref(), true),
-                    number(round.distance.as_ref(), false),
-                    number(round.sampling_change.as_ref(), true),
-                ),
-            );
-        }
-        for note in [
-            "exploitability: of the preflop strategy within the values of its round, in big blinds",
-            "change: of the ranges of the jobs since the round before, on average and at most",
-            "distance: of the ranges of the preflop solution from the ranges of its flops",
-            "one error: the change when every value moves by its standard error, on average",
-        ] {
-            put(&mut text, format_args!("{note}"));
-        }
+        put(&mut text, format_args!("stopped: {}", self.stopped_text()));
+        self.write_rounds(&mut text);
         if let Some(round) = self.rounds.last() {
             put(&mut text, format_args!("lines of round {}:", round.number));
             for line in &round.lines {
                 line.write(&mut text);
             }
         }
-        if let Some(preflop) = &self.preflop {
+        if let Some(strategy) = &self.strategy {
             put(
                 &mut text,
-                format_args!("preflop solution of the last round: {preflop}"),
+                format_args!("mean preflop strategy of all rounds: {strategy}"),
             );
         }
         text
@@ -972,6 +1009,98 @@ fn counted(flops: usize) -> String {
         String::from("1 flop")
     } else {
         format!("{flops} flops")
+    }
+}
+
+impl IterateOutput {
+    /// Returns why the rounds stopped, as a sentence.
+    fn stopped_text(&self) -> String {
+        match self.stopped.as_deref() {
+            Some("target") => format!(
+                "the mean strategy is exploitable by at most the target of {} big blinds, \
+                 within the values of the last round",
+                self.target
+            ),
+            Some("sampling_error") => format!(
+                "the mean strategy is above the target of {} big blinds by no more than one \
+                 standard error of the values moves its exploitability; more rounds do not \
+                 help, more flops do",
+                self.target
+            ),
+            Some("round_limit") => format!(
+                "the limit of {} rounds was reached, and the mean strategy is exploitable by \
+                 more than the target of {} big blinds",
+                self.round_limit, self.target
+            ),
+            Some("no_lines") => {
+                String::from("no line is solved, so a second round would repeat the first")
+            }
+            _ => String::from("not yet; the run is not complete"),
+        }
+    }
+
+    /// Writes the rounds as a table, with what its columns mean and how
+    /// far the result is from the ranges of its flops.
+    fn write_rounds(&self, text: &mut String) {
+        let put = |text: &mut String, line: std::fmt::Arguments<'_>| {
+            // Writing to a `String` cannot fail.
+            let _ = writeln!(text, "{line}");
+        };
+        put(
+            text,
+            format_args!(
+                "round  exploitability  gains by seat     change  largest  distance  largest  \
+                 one error"
+            ),
+        );
+        let number = |change: Option<&Change>, mean: bool| {
+            change.map_or_else(
+                || String::from("-"),
+                |change| format!("{:.5}", if mean { change.mean } else { change.largest }),
+            )
+        };
+        for round in &self.rounds {
+            put(
+                text,
+                format_args!(
+                    "{:>5}  {:>14.5}  {:>7.5} {:>7.5}  {:>7}  {:>7}  {:>8}  {:>7}  {:>9}",
+                    round.number,
+                    round.exploitability,
+                    round.gains[0],
+                    round.gains[1],
+                    number(round.change.as_ref(), true),
+                    number(round.change.as_ref(), false),
+                    number(round.distance.as_ref(), true),
+                    number(round.distance.as_ref(), false),
+                    round
+                        .sampling
+                        .map_or_else(|| String::from("-"), |moved| format!("{moved:.5}")),
+                ),
+            );
+        }
+        for note in [
+            "exploitability: of the mean of the preflop strategies of all rounds so far, within \
+             the values of the round, in big blinds; the gains of the two seats are next to it",
+            "change: of the ranges of that mean strategy since the round before, on average and \
+             at most",
+            "distance: of the ranges of the preflop solution of the round from the ranges of its \
+             flops",
+            "one error: the move of the exploitability when every value moves by its standard \
+             error",
+        ] {
+            put(text, format_args!("{note}"));
+        }
+        if let (Some(change), Some(round)) = (&self.remaining_change, self.rounds.last()) {
+            put(
+                text,
+                format_args!(
+                    "the flops of round {} were solved for the mean strategy of the round \
+                     before; the ranges of the result are {:.5} on average and {:.5} at most \
+                     from those",
+                    round.number, change.mean, change.largest
+                ),
+            );
+        }
     }
 }
 

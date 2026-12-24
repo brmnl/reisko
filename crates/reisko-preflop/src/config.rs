@@ -60,6 +60,12 @@ pub enum PreflopError {
         /// The limit in bytes.
         limit: usize,
     },
+    /// A strategy that was given does not fit the tree: it does not have
+    /// one entry per node, or the entry of the node with this number does
+    /// not hold one frequency from 0 to 1 for every action and hand class,
+    /// with a sum of one for every class.
+    #[error("the strategy does not fit the tree at the node {0}")]
+    InvalidStrategy(usize),
     /// The source of position values could not value a flop.
     #[error("a flop could not be valued: {0}")]
     Values(#[from] reisko_values::ValueError),

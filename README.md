@@ -210,9 +210,11 @@ The command `iterate` solves preflop and the flops of its lines in turn: the
 values of the flops depend on the ranges that the preflop strategy brings to
 them, and the preflop strategy depends on these values. It keeps a pack for
 every line and round in a directory, goes on from that directory after a
-stop, and states the change of the ranges in every round. The example is
-[docs/jobs/iteration.json](docs/jobs/iteration.json), a small iteration that
-runs in seconds:
+stop, hands out the mean of the preflop strategies of all rounds, and states
+in every round what a best response gains against it. The loop has no proof
+of convergence. The example is
+[docs/jobs/iteration.json](docs/jobs/iteration.json), a small iteration with
+one flop and two rounds that runs in under a minute:
 
 ```sh
 target/release/reisko iterate docs/jobs/iteration.json --work iteration

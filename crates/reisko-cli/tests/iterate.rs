@@ -42,7 +42,7 @@ const CHEAP: &str = r#"{
   "lines": ["raise:250,raise:750,raise:1725,call"],
   "min_weight": 0.05,
   "rounds": ROUNDS,
-  "tolerance": 0,
+  "target": 0,
   "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
 }"#;
 
@@ -116,6 +116,28 @@ fn change(round: &Value, field: &str) -> TestResult<(f64, f64)> {
     ))
 }
 
+/// Writes the small case into a directory and returns its path: ten big
+/// blinds and the pot after a raise and a call, one flop with a rough
+/// target, and only the classes that mostly take the line. It is small
+/// enough to run in every test run.
+fn small_case(directory: &Path, rounds: u32, target: &str) -> TestResult<String> {
+    let written = CHEAP
+        .replace("[2000, 2000]", "[1000, 1000]")
+        .replace("\"max_iterations\": 30", "\"max_iterations\": 8")
+        .replace("FLOPS", "[\"Ks 7d 4c\"]")
+        .replace(
+            "[\"raise:250,raise:750,raise:1725,call\"]",
+            "[\"raise:250,call\"]",
+        )
+        .replace("\"min_weight\": 0.05", "\"min_weight\": 0.5")
+        .replace("ROUNDS", &rounds.to_string())
+        .replace("\"target\": 0,", &format!("\"target\": {target},"));
+    assert!(written.contains(&format!("\"target\": {target},")));
+    let file = directory.join("small.json");
+    fs::write(&file, written)?;
+    Ok(file.to_string_lossy().into_owned())
+}
+
 /// Checks the lines of the small case: the first round is modeled, and
 /// later rounds take the listed line from its pack and the other line from
 /// the model.
@@ -153,94 +175,123 @@ fn check_lines(output: &Value, work: &Path) -> TestResult {
     assert_eq!(lines[1]["values"], json!("modeled"));
     assert_eq!(lines[1]["reason"], json!("not_listed"));
     assert_eq!(lines[1]["modeled_share"], json!([1.0, 1.0]));
+    Ok(())
+}
 
-    // The preflop solution of the last round, as `solve preflop` writes
-    // it: it counts the line with a pack that lacks classes as modeled.
-    let solution: Value = serde_json::from_str(&fs::read_to_string(text(output, "/preflop")?)?)?;
-    assert_eq!(solution["kind"], json!("preflop"));
-    assert_eq!(solution["report"]["leaves"]["modeled"], json!(2));
-    assert_eq!(solution["tree"]["flops"], json!(2));
+/// Checks the mean strategy of the last round as its file holds it, in the
+/// form of `solve preflop`: it is evaluated and not solved, and its numbers
+/// are those of the round.
+fn check_strategy(output: &Value) -> TestResult {
+    let rounds = list(output, "/rounds")?;
+    let last = &rounds[rounds.len() - 1];
+    let path = text(output, "/strategy")?;
+    assert!(
+        path.ends_with(&format!("round-{:03}.mean.json", rounds.len())),
+        "{path}"
+    );
+    let strategy: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    assert_eq!(strategy["kind"], json!("preflop"));
+    assert_eq!(strategy["report"]["solver"], json!("evaluated"));
+    assert_eq!(strategy["report"]["iterations"], json!(0));
+    // The numbers of the file are in chips, with 100 chips to a big blind.
+    let chips = number(&strategy, "/report/exploitability")?;
+    assert!((chips / 100.0 - number(last, "/exploitability")?).abs() < 1e-12);
+    for seat in 0..2 {
+        let gain = number(&strategy, &format!("/report/gains/{seat}"))?;
+        assert!((gain / 100.0 - number(last, &format!("/gains/{seat}"))?).abs() < 1e-12);
+    }
+    // It counts the line with a pack that lacks classes as modeled.
+    assert_eq!(strategy["report"]["leaves"]["modeled"], json!(2));
+    assert_eq!(strategy["tree"]["flops"], json!(2));
+    // Its frequencies are those of a strategy: every class takes the
+    // actions of a decision with a sum of one.
+    let decisions = list(&strategy, "/decisions")?;
+    assert!(decisions.len() >= 4, "{}", decisions.len());
+    for decision in decisions {
+        let actions = list(decision, "/frequencies")?;
+        for class in 0..169 {
+            let mut sum = 0.0;
+            for action in actions {
+                sum += number(action, &format!("/{class}"))?;
+            }
+            assert!((sum - 1.0).abs() < 1e-9, "{sum}");
+        }
+    }
+    // The solution of the round itself is kept next to it.
+    let solved: Value = serde_json::from_str(&fs::read_to_string(
+        path.replace(".mean.json", ".preflop.json"),
+    )?)?;
+    assert_eq!(solved["report"]["solver"], json!("classes"));
+    assert!(number(&solved, "/report/exploitability")? / 100.0 <= 0.000_1);
     Ok(())
 }
 
 #[test]
-fn the_iteration_converges_on_a_small_case() -> TestResult {
-    // Ten big blinds and the pot after a raise and a call. One flop with a
-    // rough target, and only the classes that mostly take the line: the
-    // case is small enough to run in every test run.
-    let directory = directory("iterate-converges")?;
-    let written = CHEAP
-        .replace("[2000, 2000]", "[1000, 1000]")
-        .replace("\"max_iterations\": 30", "\"max_iterations\": 8")
-        .replace("FLOPS", "[\"Ks 7d 4c\"]")
-        .replace(
-            "[\"raise:250,raise:750,raise:1725,call\"]",
-            "[\"raise:250,call\"]",
-        )
-        .replace("\"min_weight\": 0.05", "\"min_weight\": 0.5")
-        .replace("ROUNDS", "8")
-        .replace("\"tolerance\": 0", "\"tolerance\": 0.035");
-    let file = directory.join("small.json");
-    fs::write(&file, written)?;
-    let file = file.to_string_lossy().into_owned();
+fn the_mean_strategy_of_a_small_case_is_measured_in_every_round() -> TestResult {
+    let directory = directory("iterate-small")?;
+    let file = small_case(&directory, 4, "0.01")?;
     let work = directory.join("work");
     let run = iterate(&file, &work, &[])?;
     let output = result(&run)?;
     assert_eq!(output["kind"], json!("iterate"));
     assert_eq!(output["complete"], json!(true));
-    assert_eq!(output["stopped"], json!("converged"));
+    assert_eq!(output["target"], json!(0.01));
     assert_eq!(
         output["flops"],
         json!({ "count": 1, "population": 1, "chosen": "list", "seed": null })
     );
-
-    // Every round states the exploitability of its preflop strategy, and
-    // every round after the first the change of the ranges.
     let rounds = list(&output, "/rounds")?;
-    assert!((3..8).contains(&rounds.len()), "{} rounds", rounds.len());
-    let mut before = f64::INFINITY;
+    assert_eq!(rounds.len(), 4);
+    let mut measured = Vec::new();
     for (index, round) in rounds.iter().enumerate() {
         assert_eq!(round["round"], json!(index + 1));
-        let exploitability = number(round, "/preflop/exploitability")?;
-        assert!(
-            exploitability > 0.0 && exploitability <= 0.000_1,
-            "{exploitability}"
-        );
+        // The solve of the round reaches its own target.
+        let solved = number(round, "/preflop/exploitability")?;
+        assert!(solved > 0.0 && solved <= 0.000_1, "{solved}");
         assert_eq!(round["preflop"]["converged"], json!(true));
+        // The exploitability of the mean strategy is the mean of what the
+        // two seats gain with a best response.
+        let exploitability = number(round, "/exploitability")?;
+        let gains = [number(round, "/gains/0")?, number(round, "/gains/1")?];
+        assert!(gains[0] >= 0.0 && gains[1] >= 0.0, "{gains:?}");
+        assert!((exploitability - f64::midpoint(gains[0], gains[1])).abs() < 1e-12);
+        measured.push(exploitability);
+        assert_eq!(round["sampling"], Value::Null);
         if index == 0 {
+            // The mean of one round is that round.
+            assert!(
+                (exploitability - solved).abs() < 1e-9,
+                "{exploitability} {solved}"
+            );
             assert_eq!(round["change"], Value::Null);
             assert_eq!(round["distance"], Value::Null);
             continue;
         }
+        // The ranges of the mean strategy move by the share of the round
+        // of the distance of the new solution.
         let (mean, largest) = change(round, "change")?;
         let (far, farthest) = change(round, "distance")?;
-        // The ranges of the jobs are the mean of the rounds: they move by
-        // the share of the round of the distance.
         let share = 1.0 / f64::from(u32::try_from(index + 1)?);
         assert!((mean - far * share).abs() < 1e-12 && (largest - farthest * share).abs() < 1e-12);
-        assert!(
-            mean > 0.0 && mean < before,
-            "round {}: {mean} after {before}",
-            index + 1
-        );
-        assert!(mean <= largest && largest <= 1.0);
-        before = mean;
-        // The rounds stop at the first change within the tolerance.
-        assert_eq!(
-            mean <= 0.035,
-            index + 1 == rounds.len(),
-            "round {}",
-            index + 1
-        );
-        assert_eq!(round["sampling_change"], Value::Null);
+        assert!(mean > 0.0 && mean <= largest && largest <= 1.0);
     }
-    // The ranges of the solutions come closer to the ranges of their
-    // flops.
-    let first = change(&rounds[1], "distance")?.0;
-    let last = change(&rounds[rounds.len() - 1], "distance")?.0;
-    assert!(last < first, "{last} after {first}");
-
+    // What was measured, and what the test pins: within the values of its
+    // round, the mean strategy of this rough case is exploitable by 0.01
+    // to 0.03 big blinds from the second round on. That does not fall over
+    // the rounds, it is above the target of 0.01, and it stays within 0.05.
+    // So the rounds stop at their limit, and the result says so. This is
+    // not a case that converges.
+    for exploitability in &measured[1..] {
+        assert!((0.01..0.05).contains(exploitability), "{measured:?}");
+    }
+    assert!(measured[3] > measured[1], "{measured:?}");
+    assert_eq!(output["stopped"], json!("round_limit"));
+    assert_eq!(rounds[3]["stopped"], json!("round_limit"));
+    // The flops of the last round were solved for the mean strategy of the
+    // round before, and the result states how far its ranges are from it.
+    assert_eq!(output["remaining_change"], rounds[3]["change"]);
     check_lines(&output, &work)?;
+    check_strategy(&output)?;
 
     // A finished run answers without solving, as JSON and as text.
     let again = iterate(&file, &work, &[])?;
@@ -249,17 +300,51 @@ fn the_iteration_converges_on_a_small_case() -> TestResult {
     let shown = reisko_args(&["iterate", &file, "--work", &work.to_string_lossy()])?;
     assert_eq!((shown.status, shown.stderr.as_str()), (Some(0), ""));
     for part in [
-        "stopped: the ranges of the jobs changed by at most the tolerance of 0.035",
+        "stopped: the limit of 4 rounds was reached, and the mean strategy is exploitable by more \
+         than the target of 0.01 big blinds",
         "flops: a list of 1 flop, for which no sampling error is stated",
-        "round  iterations  exploitability   change  largest  distance  largest  one error",
+        "round  exploitability  gains by seat     change  largest  distance  largest  one error",
+        "the flops of round 4 were solved for the mean strategy of the round before; the ranges \
+         of the result are ",
         "  raise:250,call: pot 500, stack 750, ",
         "partly solved from round-",
         "  raise:250,raise:750,call: pot 1500, stack 250, ",
         "modeled (not listed)",
-        "preflop solution of the last round: ",
+        "mean preflop strategy of all rounds: ",
     ] {
         assert!(shown.stdout.contains(part), "{part}: {}", shown.stdout);
     }
+    Ok(())
+}
+
+#[test]
+fn the_rounds_stop_when_the_mean_strategy_is_within_the_target() -> TestResult {
+    // The small case with a target of 0.02 big blinds, which its mean
+    // strategy is within in the second round.
+    let directory = directory("iterate-target")?;
+    let file = small_case(&directory, 4, "0.02")?;
+    let work = directory.join("work");
+    let output = result(&iterate(&file, &work, &[])?)?;
+    assert_eq!(output["stopped"], json!("target"));
+    let rounds = list(&output, "/rounds")?;
+    assert_eq!(rounds.len(), 2);
+    // The first round is within the target too, but it has no packs: its
+    // exploitability is that of a solve within the model, and it does not
+    // stop the rounds.
+    assert!(number(&rounds[0], "/exploitability")? < 0.02);
+    assert_eq!(rounds[0]["stopped"], Value::Null);
+    let reached = number(&rounds[1], "/exploitability")?;
+    assert!(reached > 0.01 && reached <= 0.02, "{reached}");
+    assert_eq!(rounds[1]["stopped"], json!("target"));
+    assert_eq!(output["remaining_change"], rounds[1]["change"]);
+    let shown = reisko_args(&["iterate", &file, "--work", &work.to_string_lossy()])?;
+    assert!(
+        shown.stdout.contains(
+            "stopped: the mean strategy is exploitable by at most the target of 0.02 big blinds"
+        ),
+        "{}",
+        shown.stdout
+    );
     Ok(())
 }
 
@@ -443,7 +528,7 @@ fn a_sample_of_the_flops_states_its_sampling_error() -> TestResult {
     assert_eq!(rounds.len(), 2);
     // The first round has no pack and no error.
     assert_eq!(rounds[0]["lines"][2]["sampling_error"], Value::Null);
-    assert_eq!(rounds[0]["sampling_change"], Value::Null);
+    assert_eq!(rounds[0]["sampling"], Value::Null);
     let line = &rounds[1]["lines"][2];
     assert_eq!(line["flops"], json!(3));
     let largest = number(line, "/sampling_error/largest")?;
@@ -451,17 +536,43 @@ fn a_sample_of_the_flops_states_its_sampling_error() -> TestResult {
     // Three flops of 1,755 leave a large error, in big blinds. The pot has
     // 34.5 big blinds.
     assert!(mean > 0.01 && mean <= largest, "{mean} {largest}");
-    // The second solve with moved values shows what the error does to the
-    // ranges, and the rounds stop if it explains their change.
-    let moved = number(&rounds[1], "/sampling_change/mean")?;
-    let changed = number(&rounds[1], "/change/mean")?;
-    assert!(moved > 0.0);
-    let expected = if changed <= moved {
+    // A second evaluation with moved values shows what the error does to
+    // the exploitability, and the rounds stop if it hides the rest: the
+    // target of this iteration is 0.
+    let moved = number(&rounds[1], "/sampling")?;
+    let exploitability = number(&rounds[1], "/exploitability")?;
+    assert!(moved > 0.0 && exploitability > 0.0);
+    let expected = if exploitability <= moved {
         "sampling_error"
     } else {
         "round_limit"
     };
     assert_eq!(output["stopped"], json!(expected));
+    assert_eq!(expected, "round_limit");
+    // With a target just below that exploitability, the rest is within
+    // what the sampling error moves: the rounds stop for that reason.
+    assert!(exploitability > 0.000_08 && exploitability - 0.000_08 <= moved);
+    let near = directory.join("near.json");
+    let written = fs::read_to_string(&file)?.replace("\"target\": 0,", "\"target\": 0.00008,");
+    assert!(written.contains("\"target\": 0.00008,"));
+    fs::write(&near, written)?;
+    let near = near.to_string_lossy().into_owned();
+    let other = directory.join("near");
+    let stopped = result(&iterate(&near, &other, &[])?)?;
+    assert_eq!(stopped["stopped"], json!("sampling_error"));
+    assert_eq!(
+        stopped["rounds"][1]["exploitability"],
+        rounds[1]["exploitability"]
+    );
+    let shown = reisko_args(&["iterate", &near, "--work", &other.to_string_lossy()])?;
+    assert!(
+        shown.stdout.contains(
+            "stopped: the mean strategy is above the target of 0.00008 big blinds by no more \
+             than one standard error of the values moves its exploitability"
+        ),
+        "{}",
+        shown.stdout
+    );
     // The lines without a pack state no error.
     assert_eq!(rounds[1]["lines"][0]["sampling_error"], Value::Null);
     Ok(())
@@ -490,6 +601,7 @@ fn a_directory_holds_one_iteration_and_nothing_is_replaced() -> TestResult {
             "lock",
             "round-001.json",
             "round-001.line-10.json",
+            "round-001.mean.json",
             "round-001.preflop.json",
             "state.json"
         ]
@@ -572,8 +684,8 @@ fn assert_same_map(first: &BTreeMap<String, Vec<u8>>, second: &BTreeMap<String, 
 }
 
 #[test]
-#[ignore = "takes about 12 minutes on four slow cores: every class of both players on three flops"]
-fn the_iteration_converges_with_every_class_in_the_ranges() -> TestResult {
+#[ignore = "takes about 8 minutes on four slow cores: every class of both players on three flops"]
+fn the_mean_strategy_with_every_class_in_the_ranges_is_measured() -> TestResult {
     // Ten big blinds, the pot after a raise and a call, and every hand
     // class of both players in the ranges of the jobs. Every line with a
     // pack is then solved for all of its classes.
@@ -588,32 +700,36 @@ fn the_iteration_converges_with_every_class_in_the_ranges() -> TestResult {
             "[\"raise:250,call\"]",
         )
         .replace("\"min_weight\": 0.05", "\"min_weight\": 0")
-        .replace("ROUNDS", "8")
-        .replace("\"tolerance\": 0", "\"tolerance\": 0.02");
+        .replace("ROUNDS", "6")
+        .replace("\"target\": 0,", "\"target\": 0.01,");
     let file = directory.join("full.json");
     fs::write(&file, written)?;
+    let file = file.to_string_lossy().into_owned();
     let work = directory.join("work");
     let started = std::time::Instant::now();
-    let run = iterate(&file.to_string_lossy(), &work, &["--threads", "4"])?;
-    let output = result(&run)?;
+    let output = result(&iterate(&file, &work, &["--threads", "4"])?)?;
     // The table of the run, for the report of a release.
-    let shown = reisko_args(&[
-        "iterate",
-        &file.to_string_lossy(),
-        "--work",
-        &work.to_string_lossy(),
-    ])?;
+    let shown = reisko_args(&["iterate", &file, "--work", &work.to_string_lossy()])?;
     eprintln!("{}after {} s", shown.stdout, started.elapsed().as_secs());
-    assert_eq!(output["stopped"], json!("converged"));
     let rounds = list(&output, "/rounds")?;
     let line = &rounds[rounds.len() - 1]["lines"][0];
     assert_eq!(line["values"], json!("solved"));
     assert_eq!(line["modeled_share"], json!([0.0, 0.0]));
-    let mut before = f64::INFINITY;
-    for round in &rounds[1..] {
-        let mean = number(round, "/change/mean")?;
-        assert!(mean < before, "{mean} after {before}");
-        before = mean;
+    let measured: Vec<f64> = rounds
+        .iter()
+        .map(|round| number(round, "/exploitability"))
+        .collect::<TestResult<_>>()?;
+    // What was measured, and what the test pins: from the second round on
+    // the exploitability of the mean strategy falls in every round, from
+    // 0.139 to 0.036 big blinds in round 6. That is above the target of
+    // 0.01, so the rounds stop at their limit. The test does not claim
+    // that the loop converges.
+    assert_eq!(measured.len(), 6);
+    for pair in measured[1..].windows(2) {
+        assert!(pair[1] < pair[0], "{measured:?}");
     }
+    assert!(measured[5] < measured[1] / 3.0, "{measured:?}");
+    assert!(measured[5] > 0.01, "{measured:?}");
+    assert_eq!(output["stopped"], json!("round_limit"));
     Ok(())
 }
