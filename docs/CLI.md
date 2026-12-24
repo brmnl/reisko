@@ -2,7 +2,8 @@
 
 The crate `reisko-cli` builds the command `reisko`. This page describes its
 commands, its exit status, the format of job files, the work directory of a
-job, the parts of a job, the checks of a pack and the format of its results.
+job, the parts of a job, the checks of a pack, the study commands and the
+format of its results.
 
 ```sh
 cargo build --release -p reisko-cli
@@ -16,7 +17,8 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage` and `diff` write text for people. With
+- `verify`, `inspect`, `coverage` and `diff` write text for people, and so
+  do the study commands `evaluate`, `range`, `report` and `sample`. With
   `--json` or `--pretty` they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
@@ -831,6 +833,259 @@ frequencies: 2 differ, the largest difference is 0.742188
 values: 0 differ, the largest difference is 0.000000
 ```
 
+## `reisko evaluate`
+
+Evaluates a decision for one hand against the strategy of a pack. The
+numbers and the rules are those of the crate `reisko-study`.
+
+```sh
+# The player in position holds two queens after a check, and bets.
+reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check --select bet
+
+# A bet of a size that the tree does not have, replaced by a size of the tree.
+reisko evaluate packs/button.pack --flop Ks7d4c --hand AhAd --line check,bet:40 --translate
+
+# A decision of the turn, against a solve that is made now.
+reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
+    --turn 2h --turn-line check
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--flop <CARDS>` | required | The flop, with its real suits. |
+| `--hand <CARDS>` | required | The hand of the player who acts at the decision. |
+| `--line <ACTIONS>` | the start of the flop | The actions of the flop that lead to the decision. |
+| `--select <ACTION>` | none | An action of the decision. The result states what it loses against the best action. |
+| `--translate` | off | Replace a bet or a raise of a size that the tree does not have by a size of the tree. |
+| `--big-blind <CHIPS>` | none | The size of a big blind in the chips of the pack. The loss is then stated in big blinds too. |
+| `--turn <CARD>` | none | The turn card. The decision is then on the turn or the river. |
+| `--turn-line <ACTIONS>` | the start of the turn | The actions of the turn that lead to the decision. |
+| `--river <CARD>` | none | The river card. The decision is then on the river. |
+| `--river-line <ACTIONS>` | the start of the river | The actions of the river that lead to the decision. |
+| `--target <SHARE>` | 0.003 | The target exploitability of the solve of the turn, as a share of the pot. |
+| `--max-iterations <COUNT>` | 1000 | The largest number of iterations of that solve. |
+| `--memory-limit <SIZE>` | 1GiB | The largest memory of that solve. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+A line is written as for [`inspect`](#reisko-inspect): the actions from the
+start of the street, separated by commas, with the chips of an action after
+a colon. The chips are needed only if the decision has more than one action
+of that name. `--select` takes one action in the same form.
+
+```text
+pack: packs/tiny.pack
+flop Ks7d4c, hand QhQd, line check
+node 1: in_position acts, pot 100
+action  frequency    value
+check      0.9922    0.563      best
+bet:50     0.0078  -48.086  selected
+value of the hand: 0.183 chips
+loss of the selected action: 48.649 chips, 4.865 big blinds, 48.649 percent of the pot
+reference: the stored solution; job tiny, solver 0.1.0, generated 2026-12-23, exploitability 0.104 percent of the pot
+```
+
+- The frequency of an action is how often the strategy takes it with the
+  hand. The value of an action is the expected result of the hand in chips
+  for the action, from the start of the flop and with the pot at that start.
+- The best action is the one with the highest value, and the first of them
+  if several have it. The value of the hand is the values of the actions
+  weighted with their frequencies.
+- The loss of the selected action is the value of the best action less its
+  own value. It is never negative. The command states numbers only. What
+  counts as a mistake is for the reader to decide.
+- The reference says what the numbers come from and how accurate that is:
+  the exploitability that the solve of the flop reached, as the manifest of
+  the pack states it.
+
+### Spots that are not covered
+
+A pack answers for the flops that it holds, for the decisions of the flop
+and for the hands of its ranges. For every other spot the result says
+"not covered" with the reason, and the exit status is 0. The command never
+answers with a nearby spot instead.
+
+| Reason | Meaning |
+|---|---|
+| `flop` | The pack does not hold the flop. |
+| `line` | An action of the line is not an action of the tree at its place, or the line stops before the card of the next street. The result names the street and the place. |
+| `after_the_flop` | The line leaves the flop. Give `--turn` to evaluate a later decision. |
+| `hand` | The hand is not in the range of the player who acts. |
+| `selected` | The selected action is not an action of the decision. |
+| `unsupported` | The pack holds the decision in an encoding that this version does not read. |
+| `unreached` | With `--turn`: no hand of a player takes the line of the flop. |
+| `ended` | With `--turn`: the line ends the hand, or goes on where the tree has no decision. |
+| `river` | With `--turn`: the decision is on the river, and `--river` was not given. |
+
+With `--translate`, a bet or a raise of a size that the tree does not have
+counts as a size of the tree: the smallest size for a smaller bet, the
+largest for a larger one, and between two sizes the one that the
+pseudo-harmonic mapping of Ganzfried and Sandholm (IJCAI 2013) gives the
+larger probability. The result lists every translation and is marked as
+approximate, because its numbers belong to the translated spot.
+
+Some arguments are errors and not spots: a card that is given twice, an
+action without chips that fits more than one action of the decision or
+none, and a pack that cannot be read. The exit status is then 1.
+
+### Decisions of the turn and the river
+
+A pack holds the decisions of the flop. With `--turn` the command solves
+the rest of the hand now: it takes the hands with which the stored strategy
+brings both players to the turn, each with how often it takes the line of
+the flop, and solves the turn and the river with the betting tree of the
+job. The line of the flop must lead to the turn.
+
+This is a solve from ranges. It is not a safe re-solve, because a pack does
+not hold the values that a safe one needs. Its strategy is a best reply to
+the ranges as they are, and it can differ from what the full solution
+would play on the turn. The result names its reference a live solve and
+states the exploitability that the solve reached within its own game, its
+iterations and whether it reached its target. Values are then counted from
+the start of the turn, with the pot at that point.
+
+The solve stops at its target or at the iteration limit, and it is refused
+if it needs more than the memory limit. The command sets no time limit.
+
+## `reisko range`
+
+Shows the range of the player who acts at a decision of a flop.
+
+```sh
+reisko range packs/button.pack --flop Ts9s2s --line check
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--flop <CARDS>` | required | The flop, with its real suits. |
+| `--line <ACTIONS>` | the start of the flop | The actions of the flop that lead to the decision. |
+| `--hands` | off | List every hand of the range too. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+```text
+pack: packs/tiny.pack
+flop Ts9s2s, line check
+node 1: in_position acts, pot 100, weight of the range 16.000
+how the range takes each action
+action  frequency    made    draw  nothing
+check      0.9204  0.8003  0.0000   0.1997
+bet:50     0.0796  0.9540  0.0000   0.0460
+by hand class: frequencies of the actions | values in chips
+class  hands  weight   check  bet:50  |   check  bet:50
+AQs        4   4.000  0.7402  0.2598  |  28.847  29.442
+QQ         6   6.000  0.9805  0.0195  |  23.919  17.012
+JJ         6   6.000  0.9805  0.0195  |  24.778  18.446
+```
+
+- The weight of a hand at the decision is its weight in the range of the
+  job times how often the player takes the earlier actions of the line with
+  it. The numbers of a hand class are the means of its hands, weighted with
+  these weights.
+- Every hand is in one of three groups. `made` is a pair or better beyond
+  what the flop holds on its own. `draw` is no made hand and a draw to a
+  flush or a straight that needs one card. `nothing` is the rest.
+- The summary states how often the range takes each action, and the shares
+  of the three groups among the hands that take it.
+- `--hands` lists every hand with its group, what it has made and what it
+  draws to. The groups belong to hands. A hand class can have hands of more
+  than one group, so a class has no group.
+
+A decision that the pack does not cover is a result with its reason, as for
+`evaluate`. Sizes are not translated here.
+
+## `reisko report`
+
+Reports a decision across all flops of a pack.
+
+```sh
+reisko report packs/button.pack --line check
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--line <ACTIONS>` | the start of the flop | The actions of the flop that lead to the decision. |
+| `--flops` | off | List every flop of the pack too. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+```text
+pack: packs/tiny.pack
+line check
+node 1: in_position acts, pot 100
+frequencies of the actions and the mean value in chips
+flops           in pack  stand for   check  bet:50   value
+all                   3         40  0.9850  0.0150   6.673
+paired yes            1         12  0.9922  0.0078  11.125
+paired no             2         28  0.9819  0.0181   4.765
+suits rainbow         2         36  0.9922  0.0078   4.335
+suits monotone        1          4  0.9204  0.0796  27.716
+connected no          3         40  0.9850  0.0150   6.673
+high_card K           1         24  0.9922  0.0078   0.940
+high_card T           1          4  0.9204  0.0796  27.716
+high_card 8           1         12  0.9922  0.0078  11.125
+```
+
+- A row states how often each action is taken at the decision and the mean
+  value of a hand there, over a set of flops.
+- A flop of the pack stands for the actual flops that differ from it only
+  by the names of the suits, and it counts with their number. A hand counts
+  with its weight at the decision, as in `range`. A flop is not weighted
+  with how often the other player takes the line on it.
+- The flop types are flops with a pair and without one, flops of three
+  suits (`rainbow`), two suits (`two_tone`) and one suit (`monotone`),
+  connected flops and the others, and the flops by their highest card. A
+  flop is connected if it has three ranks that one straight holds, such as
+  9-8-6 or A-3-2. A type that no flop of the pack has is left out.
+
+## `reisko sample`
+
+Draws spots from a pack with a seed, for example for a drill.
+
+```sh
+# Ten spots from the whole pack.
+reisko sample packs/button.pack --seed 7
+
+# Difficult decisions of the player in position after a check, on flops without a pair.
+reisko sample packs/button.pack --count 20 --seed 7 --position ip --line check \
+    --paired false --max-gap 0.02
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<PACK>` | required | The pack file. |
+| `--count <COUNT>` | 10 | The number of spots to draw, at most 10,000. |
+| `--seed <NUMBER>` | 0 | The seed of the draws. |
+| `--position <PLAYER>` | both | Only decisions of this player: `oop` or `ip`. |
+| `--line <ACTIONS>` | every line | Only decisions after this line of the flop. It can be given more than once. |
+| `--paired <BOOL>` | both | Only flops with a pair (`true`) or without one (`false`). |
+| `--monotone <BOOL>` | both | Only flops of one suit (`true`) or of two or three suits (`false`). |
+| `--connected <BOOL>` | both | Only connected flops (`true`) or the others (`false`). |
+| `--high-card <RANKS>` | every rank | Only flops whose highest card is this rank, such as `K`, or in this span, such as `T-A`. |
+| `--min-gap <SHARE>` | 0 | The smallest gap between the values of the two best actions, as a share of the pot. |
+| `--max-gap <SHARE>` | none | The largest such gap. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+```text
+--flop 3c8d8h --hand QsQh --line check   # gap 25.431 percent of the pot
+--flop 2c9cTc --hand QdQc --line bet:50  # gap 13.582 percent of the pot
+--flop 3c8d8h --hand QsQh --line check   # gap 25.431 percent of the pot
+--flop 3c8d8h --hand JdJc --line check   # gap 25.431 percent of the pot
+```
+
+Every line is a spot as arguments of `evaluate`: the flop as the pack holds
+it, the hand, and the line if the decision is not the first one. The gap is
+the difference between the values of the two best actions for the hand, as
+a share of the pot at the decision. A small gap is a difficult spot. With
+`--min-gap` or `--max-gap`, a decision with one action is not drawn.
+
+A spot is drawn in three steps: a flop in proportion to the number of
+actual flops that it stands for, a decision with equal probability, and a
+hand in proportion to its weight at the decision. The same pack, arguments
+and seed give the same spots. A spot can be drawn more than once. If the
+filters accept no spot or too few, fewer spots are written, and the text
+says so in a last line.
+
 ## Result format
 
 Every result is one JSON object. Its first field is `schema`, the version of
@@ -1393,3 +1648,258 @@ A decision:
 | `solver_version`, `generated` | The version of the solver of the parts and the date, as the manifest records them. |
 | `exploitability_share` | The target of the job, and the worst and the mean exploitability of the flops. |
 | `missed` | The flops above the target, in the order of the job. |
+
+### Evaluate
+
+```json
+{
+  "schema": 1,
+  "kind": "evaluation",
+  "pack": "packs/tiny.pack",
+  "flop": "Ks7d4c",
+  "hand": "QhQd",
+  "line": [{ "action": "check", "amount": null }],
+  "turn": null,
+  "turn_line": null,
+  "river": null,
+  "river_line": null,
+  "covered": true,
+  "not_covered": null,
+  "evaluation": {
+    "node": 1,
+    "player": "in_position",
+    "pot": 100,
+    "actions": [
+      { "action": "check", "amount": null, "frequency": 0.9921875, "value": 0.5631932042936754 },
+      { "action": "bet", "amount": 50, "frequency": 0.0078125, "value": -48.085601824139246 }
+    ],
+    "best": 0,
+    "value": 0.18312449313404322,
+    "selected": {
+      "index": 1,
+      "loss_chips": 48.64879502843292,
+      "loss_big_blinds": 4.8648795028432925,
+      "loss_pot_share": 0.48648795028432923
+    },
+    "translations": [],
+    "approximate": false,
+    "reference": {
+      "kind": "stored",
+      "job": "tiny",
+      "solver_version": "0.1.0",
+      "generated": "2026-12-23",
+      "exploitability_share": 0.0010440236189766387,
+      "iterations": null,
+      "converged": null
+    }
+  }
+}
+```
+
+A spot that is not covered:
+
+```json
+{
+  "schema": 1,
+  "kind": "evaluation",
+  "pack": "packs/tiny.pack",
+  "flop": "Ks7d4c",
+  "hand": "QhQd",
+  "line": [{ "action": "check", "amount": null }, { "action": "bet", "amount": 40 }],
+  "turn": null,
+  "turn_line": null,
+  "river": null,
+  "river_line": null,
+  "covered": false,
+  "not_covered": {
+    "reason": "line",
+    "street": "flop",
+    "place": 1,
+    "text": "the action 2 of the line is not an action of the tree there"
+  },
+  "evaluation": null
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `flop`, `hand` | The cards as they were given. |
+| `line` | The actions of the flop, as they were played. An action that was translated keeps its chips here. |
+| `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. |
+| `covered` | Whether the spot is covered. One of `not_covered` and `evaluation` is `null`. |
+| `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
+| `not_covered.street`, `.place` | For the reason `line`: the street of the line, and the place of the action in it, counted from 0. The place is the number of actions of the line if the line stops too early. `null` for other reasons. |
+| `not_covered.text` | The reason as a sentence. |
+| `evaluation.node`, `.player`, `.pot` | The node of the decision in the betting tree, who acts, and the chips in the pot. For a later street the node is that of the tree of the solve of the turn. |
+| `evaluation.actions[]` | Every action of the decision with its frequency in the strategy and its value for the hand in chips. |
+| `evaluation.best` | The index of the action with the highest value in `actions`, counted from 0. |
+| `evaluation.value` | The value of the hand: the values of the actions weighted with their frequencies. |
+| `evaluation.selected` | The index of the selected action and its loss in chips, in big blinds and as a share of the pot at the decision. `null` without `--select`. `loss_big_blinds` is `null` without `--big-blind`. |
+| `evaluation.translations[]` | The sizes that were replaced: the place of the action in its line, or `null` for the selected action, the action as played and the action of the tree that was used. With lines on several streets the place counts through the lines of the turn and the river. |
+| `evaluation.approximate` | `true` if a size was translated. |
+| `evaluation.reference.kind` | `stored` for the solution of the pack, `live_solve` for a solve of the turn from ranges. |
+| `evaluation.reference.job`, `.solver_version`, `.generated` | The name of the job, the version of the solver that made the reference, and the date of the pack. |
+| `evaluation.reference.exploitability_share` | The exploitability that the solve reached, as a share of the pot at its start. `null` if the manifest does not state it. |
+| `evaluation.reference.iterations`, `.converged` | The iterations of a live solve and whether it reached its target. `null` for a stored solution. |
+
+### Range
+
+```json
+{
+  "schema": 1,
+  "kind": "range",
+  "pack": "packs/tiny.pack",
+  "flop": "Ts9s2s",
+  "line": [{ "action": "check", "amount": null }],
+  "covered": true,
+  "not_covered": null,
+  "range": {
+    "node": 1,
+    "player": "in_position",
+    "pot": 100,
+    "actions": [{ "action": "check", "amount": null }, { "action": "bet", "amount": 50 }],
+    "weight": 16.0,
+    "summary": [
+      {
+        "action": "check",
+        "amount": null,
+        "frequency": 0.92041015625,
+        "made": 0.8002652519893899,
+        "draw": 0.0,
+        "nothing": 0.19973474801061009
+      },
+      "..."
+    ],
+    "classes": [
+      {
+        "class": "AQs",
+        "hands": 4,
+        "weight": 4.0,
+        "frequencies": [0.740234375, 0.259765625],
+        "values": [28.84713813784303, 29.44220338935635]
+      },
+      "..."
+    ],
+    "hands": [
+      {
+        "hand": "QsQh",
+        "weight": 1.0,
+        "group": "made",
+        "made": "overpair",
+        "flush_draw": true,
+        "straight_draw": null,
+        "frequencies": [0.98046875, 0.01953125],
+        "values": [33.676179620894494, 34.00928966425713]
+      },
+      "..."
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `covered`, `not_covered` | As for `evaluate`. `range` is `null` for a decision that is not covered. |
+| `range.weight` | The sum of the weights of the hands at the decision. |
+| `range.summary[]` | For every action: how often the range takes it, and the shares of the groups `made`, `draw` and `nothing` among the hands that take it. The shares sum to one, or all are 0 if the range never takes the action. |
+| `range.classes[]` | Every hand class with a hand in the range, with the number of its hands, the sum of their weights and the means of their frequencies and values. |
+| `range.hands` | With `--hands`: every hand with its weight at the decision, its group and its numbers. `null` without `--hands`. |
+| `hands[].made` | `nothing`, `low_pair`, `middle_pair`, `top_pair`, `overpair`, `two_pair`, `three_of_a_kind`, `straight`, `flush`, `full_house`, `four_of_a_kind` or `straight_flush`. |
+| `hands[].flush_draw`, `.straight_draw` | Whether the hand has four cards of one suit, and its draw to a straight: `gutshot`, `open_ended` or `null`. |
+
+### Report
+
+```json
+{
+  "schema": 1,
+  "kind": "decision_report",
+  "pack": "packs/tiny.pack",
+  "line": [{ "action": "check", "amount": null }],
+  "covered": true,
+  "not_covered": null,
+  "report": {
+    "node": 1,
+    "player": "in_position",
+    "pot": 100,
+    "actions": [{ "action": "check", "amount": null }, { "action": "bet", "amount": 50 }],
+    "total": {
+      "flops": 3,
+      "stands_for": 40,
+      "weight": 640.0,
+      "frequencies": [0.985009765625, 0.014990234375],
+      "mean_value": 6.672859494604092
+    },
+    "by_type": [
+      {
+        "feature": "paired",
+        "value": "yes",
+        "flops": 1,
+        "stands_for": 12,
+        "weight": 192.0,
+        "frequencies": [0.9921875, 0.0078125],
+        "mean_value": 11.124518603602816
+      },
+      "..."
+    ],
+    "flops": [
+      {
+        "flop": "2c9cTc",
+        "paired": false,
+        "suits": "monotone",
+        "connected": false,
+        "high_card": "T",
+        "flops": 1,
+        "stands_for": 4,
+        "weight": 64.0,
+        "frequencies": [0.92041015625, 0.07958984375],
+        "mean_value": 27.715817435539584
+      },
+      "..."
+    ]
+  }
+}
+```
+
+The kind is `decision_report`. The kind `report` is that of the
+[report of a pack](#the-report), which `generate` writes.
+
+| Field | Meaning |
+|---|---|
+| `covered`, `not_covered` | As for `evaluate`. `report` is `null` for a decision that is not covered. |
+| `flops`, `stands_for` of a row | The number of flops of the pack in the row, and the number of actual flops that they stand for. |
+| `weight` | The sum of the weights of the hands at the decision, each times the number of flops that its flop stands for. |
+| `frequencies`, `mean_value` | How often each action is taken, and the mean value of a hand in chips. `null` if no hand has a weight. |
+| `report.by_type[]` | One row for every flop type that a flop of the pack has. `feature` is `paired`, `suits`, `connected` or `high_card`. `value` is `yes` or `no`, a suit pattern (`rainbow`, `two_tone`, `monotone`) or a rank. |
+| `report.flops` | With `--flops`: every flop of the pack, in the order of its cards, with its type. `null` without `--flops`. |
+
+### Sample
+
+```json
+{
+  "schema": 1,
+  "kind": "sample",
+  "pack": "packs/tiny.pack",
+  "seed": 7,
+  "count": 1,
+  "spots": [
+    {
+      "flop": "3c8d8h",
+      "hand": "QsQh",
+      "line": [{ "action": "check", "amount": null }],
+      "node": 1,
+      "player": "in_position",
+      "gap": 0.2543143653573477,
+      "arguments": "--flop 3c8d8h --hand QsQh --line check"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `seed`, `count` | The seed, and the number of spots that were asked for. |
+| `spots[]` | The spots that were drawn, in the order of the draws. There can be fewer than `count`. |
+| `spots[].flop`, `.hand`, `.line` | The flop as the pack holds it, the hand, and the actions that lead to the decision. |
+| `spots[].node`, `.player` | The node of the decision in the betting tree, and who acts. |
+| `spots[].gap` | The gap between the values of the two best actions for the hand, as a share of the pot at the decision. `null` for a decision with one action. |
+| `spots[].arguments` | The spot as arguments of `evaluate`. |

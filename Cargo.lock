@@ -457,6 +457,7 @@ dependencies = [
  "reisko-ranges",
  "reisko-reader",
  "reisko-store",
+ "reisko-study",
  "reisko-tree",
  "serde",
  "serde_json",

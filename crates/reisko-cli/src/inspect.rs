@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::InspectArgs;
 use crate::error::CliError;
+use crate::line::steps;
 use crate::packs::{Decision, Move, Opened, flop_decisions, line, percent, player_name, rejected};
 use crate::work::{flop_name, shown};
 
@@ -167,35 +168,13 @@ fn manifest(pack: &Opened) -> ManifestView {
 fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, String> {
     let find = |node: usize| decisions.iter().find(|decision| decision.node == node);
     let mut current = find(0).ok_or_else(|| String::from("the tree has no decision"))?;
-    for (step, token) in text
-        .split(',')
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .enumerate()
-    {
-        let (name, amount) = match token.split_once(':') {
-            Some((name, amount)) => {
-                let amount: u32 = amount.trim().parse().map_err(|_| {
-                    format!("the chips of the action {} are not a number", step + 1)
-                })?;
-                (name.trim(), Some(amount))
-            }
-            None => (token, None),
-        };
-        let name = name.to_ascii_lowercase().replace('-', "_");
-        let name = if name == "allin" {
-            "all_in"
-        } else {
-            name.as_str()
-        };
+    for (step, written) in steps(text)?.iter().enumerate() {
+        let token = &written.text;
         let matching: Vec<usize> = current
             .actions
             .iter()
             .enumerate()
-            .filter(|(_, action)| {
-                let found = Move::from(**action);
-                found.action == name && (amount.is_none() || found.amount == amount)
-            })
+            .filter(|(_, action)| written.fits(**action))
             .map(|(index, _)| index)
             .collect();
         let available = || {

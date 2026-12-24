@@ -51,6 +51,51 @@ const INSPECT: [&str; 6] = [
 const COVERAGE: [&str; 3] = ["--list", "--json", "--pretty"];
 const DIFF: [&str; 3] = ["--top <COUNT>", "--json", "--pretty"];
 
+/// The options of `evaluate` as the help lists them.
+const EVALUATE: [&str; 15] = [
+    "--flop <CARDS>",
+    "--hand <CARDS>",
+    "--line <ACTIONS>",
+    "--select <ACTION>",
+    "--translate",
+    "--big-blind <CHIPS>",
+    "--turn <CARD>",
+    "--turn-line <ACTIONS>",
+    "--river <CARD>",
+    "--river-line <ACTIONS>",
+    "--target <SHARE>",
+    "--max-iterations <COUNT>",
+    "--memory-limit <SIZE>",
+    "--json",
+    "--pretty",
+];
+
+/// The options of `range` and of `report` as the help lists them.
+const RANGE: [&str; 5] = [
+    "--flop <CARDS>",
+    "--line <ACTIONS>",
+    "--hands",
+    "--json",
+    "--pretty",
+];
+const REPORT: [&str; 4] = ["--line <ACTIONS>", "--flops", "--json", "--pretty"];
+
+/// The options of `sample` as the help lists them.
+const SAMPLE: [&str; 12] = [
+    "--count <COUNT>",
+    "--seed <NUMBER>",
+    "--position <PLAYER>",
+    "--line <ACTIONS>",
+    "--paired <BOOL>",
+    "--monotone <BOOL>",
+    "--connected <BOOL>",
+    "--high-card <RANKS>",
+    "--min-gap <SHARE>",
+    "--max-gap <SHARE>",
+    "--json",
+    "--pretty",
+];
+
 /// The options of `generate` as the help lists them.
 const GENERATE: [&str; 9] = [
     "--out <PACK>",
@@ -138,6 +183,10 @@ fn help_goes_to_standard_output() -> TestResult {
         "inspect   Show the manifest of a pack, or a decision on a flop",
         "coverage  List which flops of a situation are solved and which are missing",
         "diff      Compare two packs",
+        "evaluate  Evaluate a decision for a hand against the strategy of a pack",
+        "range     Show the range of the player who acts at a decision of a flop",
+        "report    Report a decision across all flops of a pack",
+        "sample    Draw spots from a pack with a seed",
     ] {
         assert!(run.stdout.contains(command), "{command}: {run:?}");
     }
@@ -170,6 +219,10 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
         ("inspect", &INSPECT[..]),
         ("coverage", &COVERAGE[..]),
         ("diff", &DIFF[..]),
+        ("evaluate", &EVALUATE[..]),
+        ("range", &RANGE[..]),
+        ("report", &REPORT[..]),
+        ("sample", &SAMPLE[..]),
         ("solve pushfold", &PUSHFOLD[..]),
         ("solve postflop", &POSTFLOP[..]),
     ];

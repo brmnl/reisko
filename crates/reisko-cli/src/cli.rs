@@ -2,10 +2,13 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use reisko_cards::Card;
 
 use crate::date;
+use crate::line::{self, LineArg, Step};
 use crate::parse::{self, Board, FlopArg, HandArg, IterationRange, RangeArg, SizeList};
+use crate::study::{self, RankRange};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
 ///
@@ -17,10 +20,10 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
-/// Results are written to standard output as JSON. The commands that check
-/// and show packs write text unless --json is given. Messages and progress
-/// are written to standard error. The exit status is 0 on success, 1 if a
-/// spot or a job cannot be solved as given, a file cannot be read or
+/// Results are written to standard output as JSON. The commands that check,
+/// show and study packs write text unless --json is given. Messages and
+/// progress are written to standard error. The exit status is 0 on success,
+/// 1 if a spot or a job cannot be solved as given, a file cannot be read or
 /// written or a pack is not valid, and 2 if the command line is invalid.
 #[derive(Debug, Parser)]
 #[command(
@@ -164,6 +167,64 @@ pub(crate) enum Command {
     /// differences are listed with their flop, node, hand and action.
     #[command(verbatim_doc_comment)]
     Diff(DiffArgs),
+    /// Evaluate a decision for a hand against the strategy of a pack
+    ///
+    /// The result lists every action of the decision with its frequency in
+    /// the strategy and its value for the hand. It names the best action
+    /// and states what the action of --select loses against it.
+    ///
+    /// The flop and the hand are given with their real suits. A line is the
+    /// actions from the start of a street, separated by commas, such as
+    /// check,bet:50. The chips of an action are needed only if the decision
+    /// has more than one action of that name.
+    ///
+    /// A spot that the pack does not cover is a result with its reason, and
+    /// the exit status is 0. Such a spot is on a flop that the pack does not
+    /// hold, has a hand outside the range of the player, or has a bet size
+    /// that the tree does not have. --translate replaces such a size by a
+    /// size of the tree, and the result says so.
+    ///
+    /// With --turn the decision is on the turn or the river. A pack holds
+    /// the decisions of the flop, so the rest of the hand is solved now, from
+    /// the ranges that the stored strategy brings to the turn. The result
+    /// then names its reference a live solve. It is not a safe re-solve.
+    #[command(verbatim_doc_comment)]
+    Evaluate(Box<EvaluateArgs>),
+    /// Show the range of the player who acts at a decision of a flop
+    ///
+    /// The result has a summary for every action: how often the range takes
+    /// it, and which share of the hands that take it has made a hand, has a
+    /// draw or has nothing. Then every hand class follows with its weight at
+    /// the decision, its frequencies and its values. --hands adds every
+    /// hand with what it has made and what it draws to.
+    ///
+    /// The weight of a hand at the decision is its weight in the range of
+    /// the job times how often the player takes the line with it.
+    #[command(verbatim_doc_comment)]
+    Range(RangeArgs),
+    /// Report a decision across all flops of a pack
+    ///
+    /// The result states how often each action is taken at the decision and
+    /// the mean value of a hand there: over all flops of the pack, and over
+    /// the flops of each type. The types are flops with and without a pair,
+    /// flops of three, two and one suit, connected flops and the others, and
+    /// the flops by their highest card. --flops adds every flop.
+    ///
+    /// A flop of the pack counts with the number of actual flops that differ
+    /// from it only by the names of the suits.
+    #[command(verbatim_doc_comment)]
+    Report(ReportArgs),
+    /// Draw spots from a pack with a seed
+    ///
+    /// A spot is a flop, a decision of the flop and a hand of the player who
+    /// acts. The text has one line per spot with the arguments of the
+    /// command evaluate, and the gap between the values of the two best
+    /// actions for the hand. A small gap is a difficult spot.
+    ///
+    /// The same pack, arguments and seed give the same spots. Fewer spots
+    /// than --count are written if the filters accept too few.
+    #[command(verbatim_doc_comment)]
+    Sample(Box<SampleArgs>),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -955,4 +1016,216 @@ mod tests {
         assert_eq!(args.deals, None);
         assert_eq!(args.seed, None);
     }
+}
+
+/// A player of a postflop spot as an argument names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum PlayerArg {
+    /// The player out of position, who acts first.
+    Oop,
+    /// The player in position.
+    Ip,
+}
+
+/// The arguments of `evaluate`.
+#[derive(Debug, Args)]
+pub(crate) struct EvaluateArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Flop of the decision, with its real suits, such as Ks7d4c
+    #[arg(long, value_name = "CARDS", value_parser = parse::flop)]
+    pub(crate) flop: FlopArg,
+
+    /// Hand of the player who acts, two cards with their suits
+    #[arg(long, value_name = "CARDS", value_parser = parse::hand)]
+    pub(crate) hand: HandArg,
+
+    /// Actions of the flop that lead to the decision, such as check,bet:50
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    pub(crate) line: Option<LineArg>,
+
+    /// Action whose loss against the best action is stated, such as bet:50
+    #[arg(long, value_name = "ACTION", value_parser = line::action)]
+    pub(crate) select: Option<Step>,
+
+    /// Replace a bet size that the tree does not have by a size of the tree
+    #[arg(long)]
+    pub(crate) translate: bool,
+
+    /// Size of a big blind in chips, to state the loss in big blinds too
+    #[arg(long, value_name = "CHIPS", value_parser = study::positive)]
+    pub(crate) big_blind: Option<f64>,
+
+    /// Turn card: evaluate a decision of the turn or the river
+    ///
+    /// The line of the flop must lead to the turn.
+    #[arg(long, value_name = "CARD", value_parser = study::card, verbatim_doc_comment)]
+    pub(crate) turn: Option<Card>,
+
+    /// Actions of the turn that lead to the decision
+    #[arg(long, value_name = "ACTIONS", requires = "turn", value_parser = line::line)]
+    pub(crate) turn_line: Option<LineArg>,
+
+    /// River card: evaluate a decision of the river
+    ///
+    /// The line of the turn must lead to the river.
+    #[arg(
+        long,
+        value_name = "CARD",
+        requires = "turn",
+        value_parser = study::card,
+        verbatim_doc_comment
+    )]
+    pub(crate) river: Option<Card>,
+
+    /// Actions of the river that lead to the decision
+    #[arg(long, value_name = "ACTIONS", requires = "river", value_parser = line::line)]
+    pub(crate) river_line: Option<LineArg>,
+
+    /// Target of the live solve as a share of the pot [default: 0.003]
+    #[arg(
+        long,
+        value_name = "SHARE",
+        requires = "turn",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) target: Option<f64>,
+
+    /// Largest number of iterations of the live solve [default: 1000]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        requires = "turn",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+    )]
+    pub(crate) max_iterations: Option<u64>,
+
+    /// Largest memory of the live solve, such as 512MiB [default: 1GiB]
+    #[arg(long, value_name = "SIZE", requires = "turn", value_parser = parse::memory)]
+    pub(crate) memory_limit: Option<u64>,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `range`.
+#[derive(Debug, Args)]
+pub(crate) struct RangeArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Flop of the decision, with its real suits, such as Ks7d4c
+    #[arg(long, value_name = "CARDS", value_parser = parse::flop)]
+    pub(crate) flop: FlopArg,
+
+    /// Actions of the flop that lead to the decision, such as check,bet:50
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    pub(crate) line: Option<LineArg>,
+
+    /// List every hand of the range too
+    #[arg(long)]
+    pub(crate) hands: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `report`.
+#[derive(Debug, Args)]
+pub(crate) struct ReportArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Actions of the flop that lead to the decision, such as check,bet:50
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    pub(crate) line: Option<LineArg>,
+
+    /// List every flop of the pack too
+    #[arg(long)]
+    pub(crate) flops: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
+/// The arguments of `sample`.
+#[derive(Debug, Args)]
+pub(crate) struct SampleArgs {
+    /// Pack file
+    #[arg(value_name = "PACK")]
+    pub(crate) pack: PathBuf,
+
+    /// Number of spots to draw
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "10",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=10_000),
+    )]
+    pub(crate) count: u32,
+
+    /// Seed of the draws
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        default_value = "0",
+        allow_negative_numbers = true
+    )]
+    pub(crate) seed: u64,
+
+    /// Only decisions of this player
+    #[arg(long, value_name = "PLAYER", value_enum)]
+    pub(crate) position: Option<PlayerArg>,
+
+    /// Only decisions after this line of the flop; can be given more than once
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    pub(crate) line: Vec<LineArg>,
+
+    /// Only flops with a pair (true) or without one (false)
+    #[arg(long, value_name = "BOOL", hide_possible_values = true)]
+    pub(crate) paired: Option<bool>,
+
+    /// Only flops of one suit (true) or of two or three suits (false)
+    #[arg(long, value_name = "BOOL", hide_possible_values = true)]
+    pub(crate) monotone: Option<bool>,
+
+    /// Only flops that one straight holds (true) or the others (false)
+    #[arg(long, value_name = "BOOL", hide_possible_values = true)]
+    pub(crate) connected: Option<bool>,
+
+    /// Highest card of the flops: a rank such as K, or a span such as T-A
+    #[arg(long, value_name = "RANKS", value_parser = study::rank_range)]
+    pub(crate) high_card: Option<RankRange>,
+
+    /// Smallest gap of the two best actions as a share of the pot [default: 0]
+    #[arg(
+        long,
+        value_name = "SHARE",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) min_gap: Option<f64>,
+
+    /// Largest gap of the two best actions as a share of the pot [default: none]
+    #[arg(
+        long,
+        value_name = "SHARE",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) max_gap: Option<f64>,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
 }

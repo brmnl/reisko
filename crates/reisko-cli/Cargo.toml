@@ -26,6 +26,8 @@ reisko-ranges = { workspace = true }
 reisko-reader = { workspace = true }
 # `estimate` computes the size of a pack, and `generate` writes one.
 reisko-store = { workspace = true, features = ["write"] }
+# `evaluate`, `range`, `report` and `sample` are its functions.
+reisko-study = { workspace = true }
 reisko-tree = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 # Numbers of a job file must read back exactly as they were written.
