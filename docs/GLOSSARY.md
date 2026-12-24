@@ -1,0 +1,132 @@
+# Glossary
+
+The terms of the project in plain words, in alphabetical order. The
+documentation of the crates uses them in the same sense.
+
+## Best response
+
+The strategy that wins the most against a given strategy of the other
+player. The solvers compute it exactly to measure a solution. See
+[exploitability](#exploitability).
+
+## Canonical flop
+
+Suits have no strength, so flops that differ only by a renaming of suits are
+played in the same way. The canonical flop is the one form that stands for
+all of them. The 22,100 flops have 1,755 canonical flops, and a job and a
+pack name a flop by this form.
+
+## Decision
+
+A point in a betting tree where a player chooses an action. A pack stores
+every decision of the flop: how often each hand takes each action, and what
+each action is worth for the hand. A decision is found by its
+[line](#line).
+
+## Edge
+
+A point where a solver stops although the hand goes on. The preflop solver
+stops where a line reaches the flop, for example. At an edge the solver asks
+for [position values](#position-values).
+
+## Equilibrium
+
+Strategies for all players such that no player can gain by changing only
+that player's strategy. In a game of two players without rake, a player who
+follows an equilibrium strategy cannot be beaten on average over both
+positions. The solvers look for an equilibrium and state how close they came.
+
+## Exploitability
+
+How far a strategy is from an [equilibrium](#equilibrium). It is what a
+player could gain on average by switching to a
+[best response](#best-response), as the mean over the two players, in chips
+or as a share of the pot. It is zero at an equilibrium. Every solution for
+two players states it, computed with an exact best response.
+
+## Gain from deviating
+
+What one player could gain on average by changing only that player's
+strategy while the others keep theirs. A game with three or more players,
+with rake or with tournament prizes can have many equilibria, and a solver
+is not guaranteed to reach one. A result for such a game states this gain
+for every player. If every gain is zero, the result is an equilibrium.
+
+## Hand class
+
+One of the 169 starting hands when suits are not told apart: a pair such as
+`QQ`, a suited hand such as `AKs` or an offsuit hand such as `AKo`. A pair
+stands for 6 hands, a suited class for 4 and an offsuit class for 12.
+
+## ICM
+
+The Independent Chip Model. It converts the chip stacks of a tournament into
+shares of the prize money. The chance that a player finishes first is the
+player's share of the chips, and the lower places follow by the same rule
+among the players that are left. With ICM a solver values a stack by its
+prize money and not by its chips.
+
+## Job
+
+The description of what is solved for one [pack](#pack): one
+[situation](#situation), the flops it is solved on, the target accuracy and
+the limits of the solve. A job is a JSON file that the command
+`reisko generate` reads. The manifest of the pack keeps the job.
+
+## Line
+
+The actions that were taken so far, in order, for example "check, bet 33,
+call". A line leads from the start of a betting tree to one of its nodes, so
+it names a [decision](#decision) without the number of the node.
+
+## Live solve
+
+A solve that an application runs when it needs the answer, as opposed to a
+solve whose result is stored in a pack. Packs hold the decisions of the flop
+only, so the turn and the river are solved live. A live solve has budgets:
+an iteration limit, a memory limit, and a time limit that the caller
+enforces.
+
+## Manifest
+
+The description that every [pack](#pack) carries. It holds the format
+version, the solver version, the [job](#job), the exploitability that each
+flop reached, the date, the hashes of the content, and the license and the
+origin of the data.
+
+## Pack
+
+A file with the stored solution of one [situation](#situation): the
+decisions of the flop, for each flop of its [job](#job) and for every hand.
+A pack is never changed after it is written, and it carries a
+[manifest](#manifest). An application looks up a single decision without
+reading the whole file.
+
+## Position values
+
+What a position is worth for every hand class of every player at an
+[edge](#edge). One interface answers this for all solvers, so the source of
+the values can change without a change to a solver. Every answer says
+whether its values were solved or come from a model.
+
+## Safe re-solve
+
+A new solve of the game below a node of a stored solution, for example of a
+turn below a stored flop. It is safe because the other player may take what
+each hand was worth in the stored solution instead of playing on. The new
+strategy then cannot be exploited more than the stored one, up to the
+accuracy of the solve. The method is the re-solving of Burch, Johanson and
+Bowling (2014).
+
+## Situation
+
+What a [pack](#pack) covers: the ranges of the two players, the pot, the
+stack behind, the rake and the betting tree at the start of the flop. A
+situation stands for a line before the flop, for example "the button raises
+and the big blind calls with 100 big blinds".
+
+## Suit isomorphism
+
+Two boards or hands are isomorphic when a renaming of suits turns one into
+the other. They are solved and stored once, in their canonical form. See
+[canonical flop](#canonical-flop).

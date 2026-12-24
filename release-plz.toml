@@ -31,10 +31,12 @@ name = "reisko-cards"
 changelog_update = true
 changelog_path = "CHANGELOG.md"
 changelog_include = [
+    "reisko",
     "reisko-cfr",
     "reisko-cli",
     "reisko-eval",
     "reisko-job",
+    "reisko-player",
     "reisko-postflop",
     "reisko-preflop",
     "reisko-pushfold",

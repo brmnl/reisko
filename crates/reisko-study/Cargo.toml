@@ -14,11 +14,15 @@ readme.workspace = true
 all-features = true
 
 [dependencies]
+# The seeded generator of the spot sampler.
+rand = { workspace = true }
 reisko-cards = { workspace = true }
 reisko-eval = { workspace = true }
 reisko-job = { workspace = true }
 reisko-ranges = { workspace = true }
 reisko-reader = { workspace = true }
+# The blocks of a pack, to read a whole range from one block.
+reisko-store = { workspace = true }
 reisko-tree = { workspace = true }
 thiserror = { workspace = true }
 

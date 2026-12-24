@@ -1,0 +1,59 @@
+//! The strategy player of the Reisko GTO Solver.
+//!
+//! A [`Player`] chooses actions for a seat from a stored solution: at a
+//! decision of a flop it draws an action with the frequencies that the
+//! stored strategy has for the hand of the seat. A [`Profile`] changes the
+//! frequencies in a documented way, for opponents with a recognizable
+//! style.
+//!
+//! The player is for training and study tools. It connects to nothing: it
+//! takes a spot and returns an action.
+//!
+//! # Randomness
+//!
+//! A choice depends on the seed of the player, on the number of the deal
+//! and on the place in the line of actions, and on nothing else. The same
+//! input gives the same action on every machine, and the player keeps no
+//! state between calls.
+//!
+//! # Sizes outside the tree
+//!
+//! A bet or a raise in the line that the tree does not have is mapped to
+//! one of the two sizes of the tree around it, at random with the
+//! probabilities of the pseudo-harmonic mapping. See
+//! [`pseudo_harmonic`](reisko_study::pseudo_harmonic). The draw belongs to
+//! the place of the action in the line, so the mapping of an action stays
+//! the same when the line grows.
+//!
+//! # What is covered
+//!
+//! The player plays the decisions of the flop that a pack holds. Elsewhere
+//! the result is [`Played::NotCovered`], with the reason of the study
+//! functions.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use reisko_player::{Played, Player, Profile};
+//! use reisko_reader::PackReader;
+//! use reisko_study::Library;
+//! use reisko_tree::Action;
+//!
+//! let library = Library::new(PackReader::open("button-vs-big-blind.pack")?)?;
+//! let flop = ["Ks".parse()?, "7d".parse()?, "4c".parse()?];
+//! let hand = ["Ah".parse()?, "Kd".parse()?];
+//!
+//! // A tight player on the button, after a check of the big blind.
+//! let player = Player::new(7).with_profile(Profile::tight());
+//! let deal = 1;
+//! if let Played::Chosen(choice) = player.act(&library, flop, hand, &[Action::Check], deal)? {
+//!     println!("the player chooses {:?}", choice.action());
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod player;
+mod profile;
+
+pub use player::{Choice, Mapped, Played, Player};
+pub use profile::{Profile, ProfileError};

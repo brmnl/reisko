@@ -1,6 +1,7 @@
 use reisko_cards::Card;
 use reisko_ranges::HandClass;
-use reisko_reader::{Lookup, ReaderError};
+use reisko_reader::{HandPlace, Lookup, ReaderError};
+use reisko_store::{BlockKind, FrequencyBlock, ValueBlock};
 use reisko_tree::{Action, NodeId, Position};
 
 use crate::category::{Group, HandCategory};
@@ -282,33 +283,20 @@ fn classes(hands: &[HandRow], actions: usize) -> Vec<ClassRow> {
 }
 
 impl Library {
-    /// Reads the stored numbers of one kind for a hand at a decision.
-    fn numbers(
+    /// Reads the block of one kind of a decision on a flop. `place` is the
+    /// place of any hand on the flop.
+    fn block_of(
         &self,
-        flop: [Card; 3],
+        place: &HandPlace,
         point: &DecisionPoint,
-        hand: [Card; 2],
-        values: bool,
-    ) -> Result<Result<Vec<f64>, NotCovered>, StudyError> {
+        kind: BlockKind,
+    ) -> Result<Result<Vec<u8>, NotCovered>, StudyError> {
         let node = u32::try_from(point.node()).unwrap_or(u32::MAX);
-        let found = if values {
-            self.reader().values(flop, node, hand)?
-        } else {
-            self.reader().frequencies(flop, node, hand)?
-        };
-        let numbers = match found {
-            Lookup::Found(numbers) => numbers,
-            Lookup::NotCovered => return Ok(Err(NotCovered::Flop)),
-            Lookup::Unsupported => return Ok(Err(NotCovered::Unsupported)),
-        };
-        if numbers.len() != point.actions().len() {
-            return Err(StudyError::Shape {
-                node: point.node(),
-                expected: point.actions().len(),
-                found: numbers.len(),
-            });
-        }
-        Ok(Ok(numbers))
+        Ok(match self.reader().block(&place.key(node, kind)?)? {
+            Lookup::Found(bytes) => Ok(bytes),
+            Lookup::NotCovered => Err(NotCovered::Flop),
+            Lookup::Unsupported => Err(NotCovered::Unsupported),
+        })
     }
 
     /// Returns the view of the range of the player who acts at a decision
@@ -348,39 +336,73 @@ impl Library {
             };
             point = next;
         }
-        let mut hands = Vec::new();
-        for (hand, weight) in self.job().range(point.player()).iter() {
-            if weight <= 0.0 {
-                continue;
-            }
-            // A hand that shares a card with the flop cannot be held.
-            let Some(category) = HandCategory::on_flop(flop, hand) else {
-                continue;
-            };
-            let mut reach = weight;
-            for &(before, index) in &earlier {
-                if before.player() == point.player() {
-                    match self.numbers(flop, before, hand, false)? {
-                        Ok(frequencies) => reach *= frequencies[index],
+        // The hands of the range that can be held on the flop.
+        let held: Vec<([Card; 2], f64, HandCategory, HandPlace)> = self
+            .job()
+            .range(point.player())
+            .iter()
+            .filter(|(_, weight)| *weight > 0.0)
+            .filter_map(|(hand, weight)| {
+                let category = HandCategory::on_flop(flop, hand)?;
+                let place = HandPlace::locate(flop, hand).ok()?;
+                Some((hand, weight, category, place))
+            })
+            .collect();
+        let mut hands = Vec::with_capacity(held.len());
+        if let Some((_, _, _, any)) = held.first() {
+            // Every block is read once: those of the earlier decisions of
+            // the player on the line, and the two of this decision.
+            let mut before = Vec::new();
+            for &(earlier, index) in &earlier {
+                if earlier.player() == point.player() {
+                    match self.block_of(any, earlier, BlockKind::FREQUENCIES)? {
+                        Ok(bytes) => before.push((bytes, index, earlier)),
                         Err(reason) => return Ok(Viewed::NotCovered(reason)),
                     }
                 }
             }
-            let frequencies = match self.numbers(flop, point, hand, false)? {
-                Ok(frequencies) => frequencies,
+            let frequencies = match self.block_of(any, point, BlockKind::FREQUENCIES)? {
+                Ok(bytes) => bytes,
                 Err(reason) => return Ok(Viewed::NotCovered(reason)),
             };
-            let values = match self.numbers(flop, point, hand, true)? {
-                Ok(values) => values,
+            let values = match self.block_of(any, point, BlockKind::VALUES)? {
+                Ok(bytes) => bytes,
                 Err(reason) => return Ok(Viewed::NotCovered(reason)),
             };
-            hands.push(HandRow {
-                hand,
-                weight: reach,
-                frequencies,
-                values,
-                category,
-            });
+            let shape = |node: &DecisionPoint, found: usize| {
+                if found == node.actions().len() {
+                    Ok(())
+                } else {
+                    Err(StudyError::Shape {
+                        node: node.node(),
+                        expected: node.actions().len(),
+                        found,
+                    })
+                }
+            };
+            let decode = |error| StudyError::Reader(ReaderError::Block(error));
+            let frequencies = FrequencyBlock::parse(&frequencies).map_err(decode)?;
+            let values = ValueBlock::parse(&values).map_err(decode)?;
+            for (hand, weight, category, place) in &held {
+                let mut reach = *weight;
+                for (bytes, index, earlier) in &before {
+                    let block = FrequencyBlock::parse(bytes).map_err(decode)?;
+                    let taken = block.hand(place.position()).map_err(decode)?;
+                    shape(earlier, taken.len())?;
+                    reach *= taken[*index];
+                }
+                let frequencies = frequencies.hand(place.position()).map_err(decode)?;
+                let values = values.hand(place.position()).map_err(decode)?;
+                shape(point, frequencies.len())?;
+                shape(point, values.len())?;
+                hands.push(HandRow {
+                    hand: *hand,
+                    weight: reach,
+                    frequencies,
+                    values,
+                    category: *category,
+                });
+            }
         }
         let classes = classes(&hands, point.actions().len());
         Ok(Viewed::Covered(RangeView {

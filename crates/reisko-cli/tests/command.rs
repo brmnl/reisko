@@ -26,6 +26,16 @@ const SPLIT: [&str; 4] = [
 ];
 const MERGE: [&str; 4] = ["--out <PACK>", "--date <DATE>", "--overwrite", "--pretty"];
 
+/// The options of `bench` as the help lists them.
+const BENCH: [&str; 6] = [
+    "--quick",
+    "--case <CASE>",
+    "--threads <COUNT>",
+    "--memory-limit <SIZE>",
+    "--json",
+    "--pretty",
+];
+
 /// The options of `verify` as the help lists them.
 const VERIFY: [&str; 9] = [
     "--sample <COUNT>",
@@ -168,6 +178,7 @@ fn help_goes_to_standard_output() -> TestResult {
     for command in [
         "split     Divide a job into parts that run on their own",
         "merge     Put the packs of the parts of a job together to one pack",
+        "bench     Measure speed and memory on this machine",
         "verify    Check a pack and solve a sample of its flops again",
         "inspect   Show the manifest of a pack, or a decision on a flop",
         "coverage  List which flops of a situation are solved and which are missing",
@@ -205,6 +216,7 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
         ("resume", &RESUME[..]),
         ("split", &SPLIT[..]),
         ("merge", &MERGE[..]),
+        ("bench", &BENCH[..]),
         ("verify", &VERIFY[..]),
         ("inspect", &INSPECT[..]),
         ("coverage", &COVERAGE[..]),

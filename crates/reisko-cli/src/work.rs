@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use reisko_cards::Card;
 use reisko_cli::{Job, MAX_JOB_BYTES};
-use reisko_store::{Key, Pack, PackInfo, PackWriter, crc32};
+use reisko_store::{Key, Manifest, Pack, PackInfo, PackWriter, crc32};
 use reisko_tree::{NodeKind, Street};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -540,6 +540,27 @@ pub(crate) struct WorkDir {
     _lock: File,
 }
 
+/// Returns what a pack of a job states about its origin.
+fn statement(job: &Job, job_file: &str, date: &str) -> PackInfo {
+    PackInfo::new(SOLVER_VERSION, date)
+        .with_license(job.license())
+        .with_origin(job.generated_by(), job_file)
+}
+
+/// Checks that the manifest of the pack of a job can be written, before
+/// anything is solved: the date, and the texts of the origin, which
+/// include the name of the job file.
+pub(crate) fn check_statement(job: &Job, job_file: &Path, date: &str) -> Result<(), CliError> {
+    let zeros = "0".repeat(64);
+    let name = crate::input::file_name(job_file);
+    Manifest::new(statement(job, &name, date), &zeros, &zeros)
+        .map(|_| ())
+        .map_err(|error| CliError::Work {
+            path: shown(job_file),
+            reason: error.to_string(),
+        })
+}
+
 impl WorkDir {
     /// Creates the work directory of a job that starts now.
     ///
@@ -764,9 +785,7 @@ impl WorkDir {
     /// Returns the statement of a pack or a part of this job. The settings
     /// are still to add.
     fn info(&self) -> PackInfo {
-        PackInfo::new(SOLVER_VERSION, &self.state.date)
-            .with_license(self.job.license())
-            .with_origin(self.job.generated_by(), &self.state.job_file)
+        statement(&self.job, &self.state.job_file, &self.state.date)
     }
 
     /// Returns the number of blocks of one flop: two for every decision of
