@@ -16,6 +16,10 @@
 //! values, the category of every hand on the flop, and a summary of how
 //! the range takes each action.
 //!
+//! [`Library::position_values`] reads what the hand classes of both
+//! players are worth at the start of the flop, as a source of position
+//! values for the preflop solver.
+//!
 //! [`Library::report`] adds up a decision over all flops of a pack, by
 //! flop and by flop type. [`Library::sample`] selects spots for drills with
 //! a seed, by player, line, flop type and difficulty.
@@ -68,6 +72,7 @@ mod range_view;
 mod report;
 mod sampler;
 mod translate;
+mod values;
 
 pub use category::{Group, HandCategory, Made, PairKind, StraightDraw};
 pub use evaluate::{
@@ -81,3 +86,4 @@ pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};
 pub use translate::{Mapping, pseudo_harmonic};
+pub use values::{LibraryValues, RootValues};

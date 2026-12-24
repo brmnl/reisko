@@ -32,6 +32,9 @@ pub(crate) struct Table {
     pub(crate) values: Vec<f64>,
 }
 
+/// The hands of a player with a value for each.
+pub(crate) type Valued = Vec<([Card; 2], f64)>;
+
 /// A pack that was written from a solve, with what the solver gave.
 pub(crate) struct Written {
     pub(crate) path: PathBuf,
@@ -40,6 +43,9 @@ pub(crate) struct Written {
     pub(crate) shares: BTreeMap<[Card; 3], f64>,
     /// The numbers of the solver by flop and node.
     pub(crate) tables: BTreeMap<([Card; 3], usize), Table>,
+    /// The value of every hand of both players at the start of each flop,
+    /// as the solver states it: first the player out of position.
+    pub(crate) hand_values: BTreeMap<[Card; 3], [Valued; 2]>,
 }
 
 /// Returns the precision for a number of bits of a job.
@@ -99,6 +105,7 @@ pub(crate) fn written_from(name: &str, job: &str) -> Result<Written, Box<dyn std
         .with_origin(job.generated_by(), "job.json");
     let mut shares = BTreeMap::new();
     let mut tables = BTreeMap::new();
+    let mut hand_values = BTreeMap::new();
     for &flop in job.flops() {
         let ids = flop.map(Card::id);
         let solver =
@@ -108,6 +115,17 @@ pub(crate) fn written_from(name: &str, job: &str) -> Result<Written, Box<dyn std
         info = info.with_exploitability(ids, report.exploitability_share());
         shares.insert(flop, report.exploitability_share());
         let subgame = solver.subgame();
+        let of = |position| -> Valued {
+            let hands = subgame.hands(position).iter().copied();
+            hands.zip(solver.hand_values(position)).collect()
+        };
+        hand_values.insert(
+            flop,
+            [
+                of(reisko_tree::Position::OutOfPosition),
+                of(reisko_tree::Position::InPosition),
+            ],
+        );
         for (id, node) in subgame.tree().nodes().iter().enumerate() {
             let NodeKind::Decision {
                 player, children, ..
@@ -157,5 +175,6 @@ pub(crate) fn written_from(name: &str, job: &str) -> Result<Written, Box<dyn std
         job,
         shares,
         tables,
+        hand_values,
     })
 }

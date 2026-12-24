@@ -289,8 +289,8 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 | `reisko-job` | Description of a library job: situation, betting tree and flops, as stored in the manifest of a pack; the solve of one flop of a job into the blocks of a pack | `reisko-cards`, `reisko-ranges`, `reisko-tree`, `reisko-cfr`, `reisko-postflop`, `reisko-store` |
 | `reisko-store` | Storage format: writer, manifest, compression | `reisko-tree`, `reisko-cards` |
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |
-| `reisko-values` | The position-value interface and its library and estimate implementations | `reisko-ranges`, `reisko-pushfold`, `reisko-reader` |
-| `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-store`, `reisko-job`, `reisko-postflop`, `reisko-cfr`, `reisko-tree`, `reisko-ranges`, `reisko-eval`, `reisko-cards` |
+| `reisko-values` | The position-value interface and its estimate implementation. The implementation from a library is in `reisko-study` | `reisko-ranges`, `reisko-pushfold` |
+| `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-store`, `reisko-job`, `reisko-values`, `reisko-postflop`, `reisko-cfr`, `reisko-tree`, `reisko-ranges`, `reisko-eval`, `reisko-cards` |
 | `reisko-player` | Strategy player, bet-size translation, style profiles | `reisko-study`, `reisko-tree`, `reisko-cards` |
 | `reisko-cli` | Command-line tools (installs the `reisko` command): solve, generate library, inspect, verify, benchmark | all |
 
