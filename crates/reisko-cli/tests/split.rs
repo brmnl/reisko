@@ -611,8 +611,8 @@ fn merge_checks_the_name_of_the_job_file() -> TestResult {
     )?;
     refused(
         &run,
-        "a\\tjob.json: the name of the job file must have 1 to 255 characters, none of them a \
-         control character or a path separator; rename the job file",
+        "a\\tjob.json: the name of the job file must have 1 to 230 bytes and no control \
+         character or path separator; rename the job file",
     );
     assert!(!out.exists());
 
@@ -661,25 +661,49 @@ fn a_part_that_split_writes_is_a_job_file_that_generate_takes() -> TestResult {
     let long = jobs.join("button-vs-big-blind-100bb-single-raised-rake-5-cap-4.part-1-of-3.json");
     assert_eq!(long.file_name().map_or(0, std::ffi::OsStr::len), 69);
 
-    // A job file whose parts would have names that `generate` refuses is
-    // refused by `split`, before it writes anything.
+    // A job file whose name, or whose parts, would have names that
+    // `generate` refuses is refused by `split`, before it writes anything
+    // or creates the directory of the parts. The limit counts bytes and
+    // leaves room for the temporary name of a part. The name of a part
+    // with a stem of 227 bytes fits into a file name, and its temporary
+    // name does not. The letter of the other stems has two bytes.
     let other = directory.join("other-parts");
-    let longest = directory.join(format!("{}.json", "x".repeat(250)));
-    fs::copy(TINY, &longest)?;
-    let run = reisko_on("split", &[&longest], &[("--out-dir", &other)], "--parts 2")?;
-    refused(
-        &run,
-        ".part-1-of-2.json: the name of the job file must have 1 to 255 characters, none of \
-         them a control character or a path separator; the job file of a part has the name of \
-         the job file with the number of the part, so give the job file a shorter name",
-    );
-    assert!(!other.exists());
+    let rule = "the name of the job file must have 1 to 230 bytes and no control character or \
+                path separator";
+    let of_part = "the job file of a part has the name of the job file with the number of the \
+                   part, so give the job file a shorter name";
+    for (stem, advice) in [
+        ("x".repeat(227), "rename the job file"),
+        ("\u{e9}".repeat(115), "rename the job file"),
+        // The name of the job file passes, and that of a part does not.
+        ("x".repeat(220), of_part),
+        ("\u{e9}".repeat(110), of_part),
+    ] {
+        let long = directory.join(format!("{stem}.json"));
+        fs::copy(TINY, &long)?;
+        let run = reisko_on("split", &[&long], &[("--out-dir", &other)], "--parts 2")?;
+        refused(&run, &format!(": {rule}; {advice}"));
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert!(!other.exists());
+    }
+    // The longest stem whose parts are written: 230 bytes less the 17 of
+    // the number of the part.
+    let stem = "y".repeat(213);
+    let fitting = directory.join(format!("{stem}.json"));
+    fs::copy(TINY, &fitting)?;
+    let run = reisko_on("split", &[&fitting], &[("--out-dir", &other)], "--parts 2")?;
+    let output = result(&run)?;
+    let part = other.join(format!("{stem}.part-1-of-2.json"));
+    assert_eq!(part.file_name().map_or(0, std::ffi::OsStr::len), 230);
+    assert_eq!(output["parts"][0]["file"], json!(part.to_string_lossy()));
+    assert!(part.is_file());
+    fs::remove_dir_all(&other)?;
     let tabbed = directory.join("a\tjob.json");
     fs::copy(TINY, &tabbed)?;
     let run = reisko_on("split", &[&tabbed], &[("--out-dir", &other)], "--parts 2")?;
     refused(
         &run,
-        "a\\tjob.json: the name of the job file must have 1 to 255 characters",
+        "a\\tjob.json: the name of the job file must have 1 to 230 bytes",
     );
     assert!(!other.exists());
     Ok(())
@@ -773,5 +797,52 @@ fn merge_with_overwrite_leaves_no_report_of_the_replaced_pack() -> TestResult {
     // The pack passes the checks that need no solve.
     let run = reisko_on("verify", &[&out], &[], "--sample 0")?;
     assert_eq!(run.status, Some(0), "{run:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_keeps_the_report_of_a_pack_that_it_cannot_replace() -> TestResult {
+    let directory = directory("merge-overwrite-order")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    let (old_pack, old_report) = (fs::read(&out)?, fs::read(&report)?);
+
+    // A directory is in the way of the temporary file of the pack. The
+    // shell makes it under its number and then becomes the command.
+    let texts: Vec<String> = [&packs[0], &packs[1], &out]
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let output = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "mkdir \"$OUT.$$.tmp\" && exec \"$REISKO\" \"$@\"",
+            "sh",
+            "merge",
+            TINY,
+            &texts[0],
+            &texts[1],
+            "--out",
+            &texts[2],
+            "--overwrite",
+            "--date",
+            "2027-01-01",
+        ])
+        .env("REISKO", common::REISKO)
+        .env("OUT", &out)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.stdout, b"");
+    // The error names the path that could not be written.
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(stderr.contains("merged.pack."), "{stderr}");
+    assert!(stderr.contains(".tmp: "), "{stderr}");
+    // The pack that is there keeps its report.
+    assert_eq!(fs::read(&out)?, old_pack);
+    assert_eq!(fs::read(&report)?, old_report);
     Ok(())
 }
