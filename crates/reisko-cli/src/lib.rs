@@ -2,8 +2,9 @@
 //!
 //! The package `reisko-cli` builds the command `reisko`. This library
 //! re-exports the [`Job`] of the `reisko-job` crate, which describes what a
-//! library job solves. The file `docs/CLI.md` of the repository describes
-//! the commands and the format of a job file.
+//! library job solves, and holds the [`Iteration`] that the command
+//! `reisko iterate` reads. The file `docs/CLI.md` of the repository
+//! describes the commands and the formats of both files.
 //!
 //! # Examples
 //!
@@ -24,4 +25,7 @@
 //! # Ok::<(), reisko_cli::JobError>(())
 //! ```
 
+mod iteration;
+
+pub use iteration::{FlopLine, ITERATION_SCHEMA, Iteration, IterationError, MAX_ITERATION_BYTES};
 pub use reisko_job::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES, NODE_BYTES};

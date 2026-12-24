@@ -184,6 +184,43 @@ impl Library {
         Ok(RootValues::Covered(values))
     }
 
+    /// Adds the hands of one flop to the sums of the hand classes of both
+    /// players: for every class the sum of the weighted values and the sum
+    /// of the weights. `values` holds the values of the hands at the start
+    /// of the flop, and `count` is the number of actual flops that the flop
+    /// stands for.
+    pub(crate) fn add_flop(
+        &self,
+        values: &[Valued; 2],
+        count: f64,
+        sums: &mut [Vec<(f64, f64)>; 2],
+    ) {
+        for (position, own) in [Position::OutOfPosition, Position::InPosition]
+            .into_iter()
+            .zip(values)
+        {
+            let range = self.job().range(position);
+            let other = self.job().range(position.opponent());
+            // The hands of the other player on this flop.
+            let others = &values[position.opponent().index()];
+            for &(hand, value) in own {
+                // The value of a hand is a mean over the hands of the
+                // other player that it does not block. A hand counts
+                // with the weight of these hands, so that the mean
+                // over flops is again a mean over deals.
+                let fitting: f64 = others
+                    .iter()
+                    .filter(|(held, _)| !held.iter().any(|card| hand.contains(card)))
+                    .map(|(held, _)| other.weight(*held))
+                    .sum();
+                let weight = count * range.weight(hand) * fitting;
+                let slot = &mut sums[position.index()][class_index(HandClass::of(hand))];
+                slot.0 += weight * value;
+                slot.1 += weight;
+            }
+        }
+    }
+
     /// Reads the position values of the pack: the value of every hand
     /// class of both players at the start of the flop, as the mean over
     /// the flops of the pack. See [`LibraryValues`].
@@ -205,30 +242,7 @@ impl Library {
             };
             let count = f64::from(stands_for);
             held += count;
-            for (position, own) in [Position::OutOfPosition, Position::InPosition]
-                .into_iter()
-                .zip(&values)
-            {
-                let range = self.job().range(position);
-                let other = self.job().range(position.opponent());
-                // The hands of the other player on this flop.
-                let others = &values[position.opponent().index()];
-                for &(hand, value) in own {
-                    // The value of a hand is a mean over the hands of the
-                    // other player that it does not block. A hand counts
-                    // with the weight of these hands, so that the mean
-                    // over flops is again a mean over deals.
-                    let fitting: f64 = others
-                        .iter()
-                        .filter(|(held, _)| !held.iter().any(|card| hand.contains(card)))
-                        .map(|(held, _)| other.weight(*held))
-                        .sum();
-                    let weight = count * range.weight(hand) * fitting;
-                    let slot = &mut sums[position.index()][class_index(HandClass::of(hand))];
-                    slot.0 += weight * value;
-                    slot.1 += weight;
-                }
-            }
+            self.add_flop(&values, count, &mut sums);
         }
         let config = self.job().tree().config();
         Ok(LibraryValues {

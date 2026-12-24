@@ -33,6 +33,14 @@ pub enum StudyError {
         /// The number of values that the pack holds for a hand.
         found: usize,
     },
+    /// A pack holds more flops than the sample that it is read as.
+    #[error("the pack holds {held} flops, more than the {drawn} flops of the sample")]
+    Sample {
+        /// The number of flops of the pack.
+        held: usize,
+        /// The number of flops of the sample.
+        drawn: usize,
+    },
     /// The line of a lock does not lead to a decision of the live solve.
     #[error("the lock {lock} does not name a decision of the turn or the river: {reason:?}")]
     Lock {
