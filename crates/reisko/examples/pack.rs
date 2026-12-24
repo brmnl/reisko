@@ -286,21 +286,53 @@ fn look_up(path: &Path, job: &Job, solved: &[Decision]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Creates a directory for this run in the temporary directory of the
-/// system. Its name has the number of the process and a counter. The call
-/// fails for a name that exists, also for a link, and the next counter is
-/// tried, so nothing that was there before is used.
-fn private_directory() -> Result<PathBuf, Error> {
-    for counter in 0..100 {
-        let name = format!("reisko-example-{}-{counter}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
+/// The name of the pack in the directory of the example.
+const PACK_FILE: &str = "example.pack";
+
+/// A directory of this run in the temporary directory of the system. It is
+/// removed with the pack in it when the value is dropped. That happens
+/// also if the example ends early, with an error or a failed assertion.
+pub(crate) struct Directory {
+    path: PathBuf,
+}
+
+impl Directory {
+    /// Creates the directory. Its name has the number of the process and a
+    /// counter. The call fails for a name that exists, also for a link,
+    /// and the next counter is tried, so nothing that was there before is
+    /// used. On Unix only the user of the run can use the directory.
+    pub(crate) fn create() -> Result<Directory, Error> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
         }
+        for counter in 0..100 {
+            let name = format!("reisko-example-{}-{counter}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Directory { path }),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err("no name is free for the directory of the example".into())
     }
-    Err("no name is free for the directory of the example".into())
+
+    /// Returns the path of the pack in the directory.
+    pub(crate) fn pack(&self) -> PathBuf {
+        self.path.join(PACK_FILE)
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // Nothing can be done about a failure here. The directory is
+        // removed only if it is empty without the pack.
+        let _ = fs::remove_file(self.pack());
+        let _ = fs::remove_dir(&self.path);
+    }
 }
 
 /// Writes the pack of the job to a file in a new directory, reads it, and
@@ -311,21 +343,14 @@ pub(crate) fn main() -> Result<(), Error> {
     job.check_memory()?;
     let (pack, solved) = solve(&job)?;
 
-    // The file is new: the call fails if a file of the name exists.
-    let directory = private_directory()?;
-    let path = directory.join("example.pack");
-    let written = File::options()
+    // The directory is removed when this value goes, however the example
+    // ends. The file is new: the call fails if a file of the name exists.
+    let directory = Directory::create()?;
+    let path = directory.pack();
+    File::options()
         .write(true)
         .create_new(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(&pack));
-    let looked_up = written
-        .map_err(Error::from)
-        .and_then(|()| look_up(&path, &job, &solved));
-    // The file and the directory are removed also if something failed.
-    // The directory is removed only if it is empty then.
-    let _ = fs::remove_file(&path);
-    let removed = fs::remove_dir(&directory);
-    looked_up?;
-    Ok(removed?)
+        .open(&path)?
+        .write_all(&pack)?;
+    look_up(&path, &job, &solved)
 }

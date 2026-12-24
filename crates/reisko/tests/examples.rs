@@ -32,6 +32,30 @@ fn the_preflop_example_runs() -> TestResult {
 
 #[test]
 fn the_pack_example_runs() -> TestResult {
+    // The directory of the example is removed with its pack when the
+    // example ends early. A failed assertion unwinds as this does.
+    let directory = pack::Directory::create()?;
+    let file = directory.pack();
+    let path = file
+        .parent()
+        .ok_or("the pack is in a directory")?
+        .to_owned();
+    #[cfg(unix)]
+    {
+        // Only the user of the run can use the directory.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path)?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    std::fs::write(&file, b"a pack")?;
+    let unwound = std::panic::catch_unwind(move || {
+        let _held = directory;
+        std::panic::resume_unwind(Box::new("an assertion of the example failed"));
+    });
+    assert!(unwound.is_err());
+    assert!(!file.exists());
+    assert!(!path.exists());
+
     // The example compares what it reads from its pack with the solver
     // that wrote the pack, and fails if they differ.
     #[cfg(unix)]
