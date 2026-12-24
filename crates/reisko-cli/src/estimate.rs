@@ -15,7 +15,7 @@ use reisko_cli::Job;
 use reisko_postflop::{Solver, Subgame};
 use reisko_store::{
     ALIGNMENT, ENTRY_LEN, FrequencyBlock, HANDS_PER_FLOP, HEADER_LEN, Manifest, PackInfo,
-    Precision, ValueBlock,
+    ValueBlock,
 };
 use reisko_tree::{NodeKind, Position, Street};
 use serde::Serialize;
@@ -380,15 +380,6 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Returns the precision of a number of bits that a job accepts.
-pub(crate) const fn precision(bits: u8) -> Precision {
-    if bits == 8 {
-        Precision::Bits8
-    } else {
-        Precision::Bits16
-    }
-}
-
 /// Returns the length of a block rounded up to the alignment of a pack.
 fn aligned(length: usize) -> u64 {
     u64::try_from(length)
@@ -402,8 +393,8 @@ fn aligned(length: usize) -> u64 {
 /// manifest. `file` is the name of the job file as the manifest records it.
 fn storage(job: &Job, file: &str) -> Result<Storage, CliError> {
     let store = |error: &dyn std::fmt::Display| CliError::Store(error.to_string());
-    let frequency = precision(job.frequency_bits());
-    let value = precision(job.value_bits());
+    let frequency = job.frequency_precision();
+    let value = job.value_precision();
 
     // The length of the blocks of a decision by its number of actions,
     // taken from the encoder of the pack format.
@@ -492,8 +483,8 @@ mod tests {
             ),
         ] {
             let job = Job::parse(text).unwrap();
-            let frequency = precision(job.frequency_bits());
-            let value = precision(job.value_bits());
+            let frequency = job.frequency_precision();
+            let value = job.value_precision();
             // A few flops are enough to check the layout.
             let flops = &job.flops()[..job.flops().len().min(3)];
             let mut writer = PackWriter::new();

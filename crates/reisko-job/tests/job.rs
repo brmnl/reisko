@@ -404,7 +404,19 @@ fn invalid_chips_and_trees_are_rejected_with_their_field() -> TestResult {
             "tree.sizes.river.out_of_position.raises",
             "above 0 and at most 100 pots",
         ),
-    ])
+        // Seventeen sizes, also if they are all the same.
+        (
+            "/tree/sizes/flop/in_position/bets",
+            json!(vec![0.5; 17]),
+            "tree.sizes.flop.in_position.bets",
+            "at most 16 sizes",
+        ),
+    ])?;
+    // Sixteen sizes are read.
+    let sizes: Vec<f64> = (1..=16).map(|size| f64::from(size) / 100.0).collect();
+    let text = small_with("/tree/sizes/river/in_position/bets", json!(sizes))?;
+    assert!(Job::parse(&text).is_ok());
+    Ok(())
 }
 
 #[test]
