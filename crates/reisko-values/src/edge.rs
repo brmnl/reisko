@@ -33,6 +33,9 @@ pub enum ValueError {
     /// The source of the values does not cover the position.
     #[error("the position is not covered")]
     NotCovered,
+    /// A source returned a value that is not a finite number.
+    #[error("a position value is not a finite number")]
+    NotFinite,
 }
 
 /// A position at the edge of what a solver solves.
@@ -147,6 +150,21 @@ impl EdgeValues {
     #[must_use]
     pub const fn kind(&self) -> ValueKind {
         self.kind
+    }
+
+    /// Checks that every value is a finite number. A solver calls this on
+    /// what a source returns, because one value that is not a number would
+    /// spread through all of its results.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValueError::NotFinite`] otherwise.
+    pub fn checked(self) -> Result<EdgeValues, ValueError> {
+        if self.values.iter().flatten().all(|value| value.is_finite()) {
+            Ok(self)
+        } else {
+            Err(ValueError::NotFinite)
+        }
     }
 
     /// Returns the number of players.

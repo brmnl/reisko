@@ -49,17 +49,51 @@ const fn table() -> [u32; 256] {
 /// ```
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &byte in bytes {
-        let [low, ..] = crc.to_le_bytes();
-        crc = (crc >> 8) ^ TABLE[usize::from(low ^ byte)];
+    let mut running = Running::new();
+    running.add(bytes);
+    running.finish()
+}
+
+/// A CRC-32 checksum of bytes that arrive in parts.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Running(u32);
+
+impl Running {
+    /// Starts a checksum of no bytes.
+    pub(crate) const fn new() -> Running {
+        Running(u32::MAX)
     }
-    !crc
+
+    /// Adds the next bytes.
+    pub(crate) fn add(&mut self, bytes: &[u8]) {
+        let mut crc = self.0;
+        for &byte in bytes {
+            let [low, ..] = crc.to_le_bytes();
+            crc = (crc >> 8) ^ TABLE[usize::from(low ^ byte)];
+        }
+        self.0 = crc;
+    }
+
+    /// Returns the checksum of all bytes that were added.
+    pub(crate) const fn finish(self) -> u32 {
+        !self.0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_in_parts_have_the_checksum_of_the_whole() {
+        let bytes: Vec<u8> = (0..=255).cycle().take(1_000).collect();
+        for split in [0, 1, 7, 500, 999, 1_000] {
+            let mut running = Running::new();
+            running.add(&bytes[..split]);
+            running.add(&bytes[split..]);
+            assert_eq!(running.finish(), crc32(&bytes), "{split}");
+        }
+    }
 
     #[test]
     fn known_inputs_have_their_published_checksums() {

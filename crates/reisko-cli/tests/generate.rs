@@ -721,3 +721,21 @@ fn invalid_jobs_and_command_lines_are_rejected() -> TestResult {
     assert_eq!(files(&directory)?, Vec::<String>::new());
     Ok(())
 }
+
+#[test]
+fn a_job_file_name_that_a_manifest_cannot_hold_is_refused_before_solving() -> TestResult {
+    // The name of the job file goes into the manifest of the pack, which
+    // holds no control characters. The run stops before it creates a work
+    // directory or solves a flop.
+    let directory = directory("generate-name")?;
+    let job = directory.join("ti\tny.json");
+    fs::copy(TINY, &job)?;
+    let out = directory.join("tiny.pack");
+    let run = generate(&job.to_string_lossy(), &out, "")?;
+    // The message names the job file. Its wording is that of the check
+    // that finds the name first.
+    refused(&run, 1, "ny.json");
+    assert!(!run.stderr.contains("solved"), "{run:?}");
+    assert_eq!(files(&directory)?, ["ti\tny.json"]);
+    Ok(())
+}

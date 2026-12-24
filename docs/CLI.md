@@ -246,6 +246,11 @@ every level.
 | `data.license` | required | The license of the data of the pack. |
 | `data.generated_by` | required | Who generates the data. |
 
+Sizes, the all-in threshold and the rake rate with up to six decimals are
+multiplied with chips as decimal numbers: 0.7 of a pot of 45 is 31.5 and
+gives a bet of 32. A number with more decimals, such as a third written as
+0.3333333333333333, is multiplied as a binary number.
+
 A size list that a job leaves out has the default sizes, also when the job
 gives the list of the other player or of another street. The defaults of the
 tree are those of `reisko-tree`, and the default target and iteration limit
@@ -290,7 +295,8 @@ These are rejected:
   two hands can be dealt together on a flop;
 - a flop that is not three different cards, an empty list of flops and a
   flop that is listed twice;
-- a pot of 0, sizes that are not above 0 and at most 100 pots, an invalid
+- a pot of 0, sizes that are not above 0 and at most 100 pots, a list of
+  more than 16 sizes, an invalid
   rake, threshold or smallest bet, a cap without a rate, and a betting tree
   of more than 10,000,000 nodes;
 - a target below 0, a limit of 0 and a precision other than 8 or 16 bits;

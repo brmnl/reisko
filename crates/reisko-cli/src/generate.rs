@@ -133,6 +133,7 @@ pub(crate) fn generate(args: &GenerateArgs) -> Result<GenerateOutput, CliError> 
         PathBuf::from(name)
     });
     let date = args.date.clone().unwrap_or_else(date::today);
+    crate::work::check_statement(&job, &args.job, &date)?;
     let work = WorkDir::create(&work, job, &input::file_name(&args.job), &date)?;
     run(&work, &args.out, &args.run)
 }
