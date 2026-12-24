@@ -246,6 +246,11 @@ every level.
 | `data.license` | required | The license of the data of the pack. |
 | `data.generated_by` | required | Who generates the data. |
 
+Sizes, the all-in threshold and the rake rate with up to six decimals are
+multiplied with chips as decimal numbers: 0.7 of a pot of 45 is 31.5 and
+gives a bet of 32. A number with more decimals, such as a third written as
+0.3333333333333333, is multiplied as a binary number.
+
 A size list that a job leaves out has the default sizes, also when the job
 gives the list of the other player or of another street. The defaults of the
 tree are those of `reisko-tree`, and the default target and iteration limit

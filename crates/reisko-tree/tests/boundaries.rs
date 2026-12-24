@@ -170,3 +170,25 @@ fn decimal_shares_agree_with_whole_number_arithmetic() {
         }
     }
 }
+
+#[test]
+fn a_size_with_more_decimals_is_multiplied_as_a_binary_number() {
+    // Five sixths of 9 is 7.5. Written with sixteen digits the size is a
+    // hair below five sixths, and so is the product: 7 chips. With six
+    // decimals it is 0.833333 of 9, which is 7.499997.
+    assert_eq!(
+        root(&river(9, 1_000, &[0.833_333_333_333_333_3])),
+        [Action::Check, Action::Bet(7)]
+    );
+    // The sum of 0.1 and 0.2 is not the float 0.3. It counts as 0.3: of a
+    // pot of 15 that is 4.5, and a bet of 5.
+    assert_eq!(
+        root(&river(15, 1_000, &[0.1 + 0.2])),
+        [Action::Check, Action::Bet(5)]
+    );
+    // A third of 3 and two thirds of 3, as floats.
+    assert_eq!(
+        root(&river(3, 1_000, &[1.0 / 3.0, 2.0 / 3.0])),
+        [Action::Check, Action::Bet(1), Action::Bet(2)]
+    );
+}

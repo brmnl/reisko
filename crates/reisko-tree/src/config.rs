@@ -12,7 +12,12 @@ const MAX_SIZE: f64 = 100.0;
 /// rounded up: 0.7 of a pot of 45 is 31.5 and gives 32, like 0.1 of it is
 /// 4.5 and gives 5. A size with up to six decimals is multiplied as a
 /// decimal number, so the result is that of the decimal product for every
-/// pot.
+/// pot. A number within the rounding of float arithmetic of such a decimal,
+/// like the sum of 0.1 and 0.2, counts as that decimal. Any other size,
+/// such as five sixths written as 0.8333333333333333, is multiplied as a
+/// binary number: its product with a pot of 9 is a hair below 7.5 and gives
+/// 7. Write such a size with up to six decimals to have it rounded as a
+/// decimal.
 ///
 /// # Examples
 ///
@@ -145,7 +150,8 @@ impl Rake {
     ///
     /// A rate with up to six decimals is multiplied as a decimal number:
     /// 7.25 percent of 400 is 29, although the same product of binary
-    /// floats comes out a hair below it.
+    /// floats comes out a hair below it. A rate with more decimals is
+    /// multiplied as a binary number. See [`BetSizes`].
     #[must_use]
     pub fn amount(&self, pot: u32, saw_flop: bool) -> u32 {
         if self.no_flop_no_drop && !saw_flop {
@@ -363,6 +369,11 @@ impl TreeConfig {
     /// Sets the all-in threshold. A bet or raise that would put in at least
     /// this share of the player's remaining chips becomes an all-in. With 1,
     /// only a bet of all remaining chips is an all-in.
+    ///
+    /// A threshold with up to six decimals is compared as a decimal number:
+    /// with 0.67, a bet of 1,005 chips out of 1,500 is an all-in. A
+    /// threshold with more decimals is compared as a binary number. See
+    /// [`BetSizes`].
     #[must_use]
     pub const fn with_all_in_threshold(mut self, threshold: f64) -> TreeConfig {
         self.all_in_threshold = threshold;
