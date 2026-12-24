@@ -175,15 +175,17 @@ pub(crate) fn to_chips(value: f64) -> u32 {
     }
 }
 
-/// Returns a product of a share and a chip count, moved up by a part in a
-/// trillion.
+/// Returns a product of a share and a chip count, moved up by four times
+/// the distance between two neighboring numbers.
 ///
 /// Shares such as 0.67 or 0.7 have no exact binary form. Their product
-/// with a chip count can come out a hair below a whole or a half number
-/// that it equals in decimal. Moving it up by less than any chip makes
-/// rounding and comparing treat it as that number.
+/// with a chip count can come out one such distance below a whole or a
+/// half number that it equals in decimal. The move makes rounding and
+/// comparing treat it as that number. It is too small to carry a product
+/// over a boundary that it is not on: with a pot of 3,500,003 a share of
+/// 0.333333 stays a millionth of a chip below a half.
 pub(crate) fn on_or_above(product: f64) -> f64 {
-    product * (1.0 + 1e-12)
+    product * (1.0 + 4.0 * f64::EPSILON)
 }
 
 /// The description of a heads-up betting tree after the flop.
