@@ -806,7 +806,7 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
         String::new(),
         String::from("../tiny.json"),
         String::from("tiny\n.json"),
-        "x".repeat(256),
+        "x".repeat(231),
     ] {
         let mut changed = state.clone();
         changed["job_file"] = json!(name);
@@ -820,8 +820,8 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
         assert!(!pack.exists());
     }
-    // A name of 255 characters is the longest. It goes into the manifest.
-    let longest = format!("{}.json", "x".repeat(250));
+    // A name of 230 bytes is the longest. It goes into the manifest.
+    let longest = format!("{}.json", "x".repeat(225));
     let mut changed = state.clone();
     changed["job_file"] = json!(longest);
     fs::write(&state_file, serde_json::to_string(&changed)?)?;
@@ -844,8 +844,8 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
     refused(
         &run,
         1,
-        "a\\tjob.json: the name of the job file must have 1 to 255 characters, none of them a \
-         control character or a path separator; rename the job file",
+        "a\\tjob.json: the name of the job file must have 1 to 230 bytes and no control \
+         character or path separator; rename the job file",
     );
     assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
     assert!(!other.exists());
