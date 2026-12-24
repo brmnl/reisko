@@ -194,17 +194,26 @@ fn references() -> [Reference; 3] {
 pub(crate) fn bench(args: &BenchArgs) -> Result<BenchOutput, CliError> {
     let wanted = |case: BenchCase| args.cases.is_empty() || args.cases.contains(&case);
     let threads = threads(args.threads);
+    // The directory of the lookup case is created before the first case,
+    // so that a temporary directory that cannot be used is found at once
+    // and not after the subgames. It is removed when the run ends, also if
+    // a case fails.
+    let directory = if wanted(BenchCase::Lookup) {
+        Some(PrivateDirectory::create(&std::env::temp_dir())?)
+    } else {
+        None
+    };
     let mut subgames = Vec::new();
     for reference in references() {
         if wanted(reference.case) {
             subgames.push(subgame_case(&reference, args, threads)?);
         }
     }
-    let lookup = if wanted(BenchCase::Lookup) {
-        Some(lookup_case(args.quick)?)
-    } else {
-        None
+    let lookup = match &directory {
+        Some(directory) => Some(lookup_case(args.quick, directory)?),
+        None => None,
     };
+    drop(directory);
     Ok(BenchOutput {
         schema: SCHEMA,
         kind: "bench",
@@ -378,10 +387,10 @@ fn create_private(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Writes a pack with made-up numbers to a file in a new directory of this
-/// run in the temporary directory of the system, and times lookups of hands
-/// in it. The file and the directory are removed.
-fn lookup_case(quick: bool) -> Result<LookupCase, CliError> {
+/// Writes a pack with made-up numbers to a file in the directory of this
+/// run, and times lookups of hands in it. The file is removed with the
+/// directory.
+fn lookup_case(quick: bool, directory: &PrivateDirectory) -> Result<LookupCase, CliError> {
     let store = |error: &dyn std::fmt::Display| CliError::Store(error.to_string());
     let flops: Vec<[Card; 3]> = canonical_flops()
         .iter()
@@ -425,11 +434,9 @@ fn lookup_case(quick: bool) -> Result<LookupCase, CliError> {
     let bytes = writer.finish(&info).map_err(|error| store(&error))?;
 
     // No file is opened at a name that existed before the run.
-    let directory = PrivateDirectory::create(&std::env::temp_dir())?;
     let path = directory.write_pack(&bytes)?;
-    let measured = time_lookups(&path, &flops, if quick { 2_000 } else { 20_000 });
-    drop(directory);
-    let (lookups, open, frequencies, values) = measured?;
+    let (lookups, open, frequencies, values) =
+        time_lookups(&path, &flops, if quick { 2_000 } else { 20_000 })?;
     Ok(LookupCase {
         pack_bytes: bytes.len(),
         flops: flops.len(),

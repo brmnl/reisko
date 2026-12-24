@@ -883,6 +883,13 @@ The pack of the lookups goes into a directory that the run creates:
 that exists is not used, the run takes the next counter. No file is opened
 at a name that existed before the run.
 
+The directory is created before the first case when the lookups are among
+the cases. A temporary directory that cannot be used is then an error at
+once, before any subgame is solved. The run removes the directory and the
+pack when it ends, also if a case fails. A run that is killed cannot do
+that: it can leave the directory behind, with the file `lookup.pack` in it
+or empty. Such a directory is not used again, and it is safe to delete.
+
 The result states the machine: the name of the processor and the memory, as
 `/proc/cpuinfo` and `/proc/meminfo` give them, and the number of logical
 processors that the process can use. A core with two threads counts as two

@@ -283,3 +283,46 @@ fn invalid_command_lines_are_rejected() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_temporary_directory_that_cannot_be_used_is_found_before_the_cases() -> TestResult {
+    // The temporary directory of the system does not exist. The turn is
+    // solved to its target, which takes minutes, and the lookups come
+    // after it. The command fails at once, before it solves anything.
+    let directory = directory("bench-no-tmp")?;
+    let missing = directory.join("missing");
+    let mut child = Command::new(REISKO)
+        .args([
+            "bench",
+            "--case",
+            "turn",
+            "--case",
+            "lookup",
+            "--threads",
+            "1",
+        ])
+        .env("TMPDIR", &missing)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let waiting = std::time::Instant::now();
+    while child.try_wait()?.is_none() {
+        if waiting.elapsed().as_secs() >= 20 {
+            child.kill()?;
+            child.wait()?;
+            return Err("the command went on to the cases".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    // The error names the directory that could not be created.
+    assert!(stderr.contains("missing"), "{stderr}");
+    assert!(stderr.contains("reisko-bench-"), "{stderr}");
+    assert!(!missing.exists());
+    Ok(())
+}
