@@ -1,6 +1,8 @@
 //! Tests of the position value interface and the showdown equity model.
 
 use proptest::prelude::*;
+use reisko_cards::Card;
+use reisko_eval::{EquityOptions, equity};
 use reisko_pushfold::{hand_pairs, preflop_equity};
 use reisko_ranges::HandClass;
 use reisko_values::{Edge, EquityModel, PositionValues, ValueError, ValueKind, class_index};
@@ -139,10 +141,11 @@ fn the_adjustments_move_the_pot_as_documented() {
 }
 
 #[test]
-fn three_players_share_the_pot_by_the_product_of_their_equities() {
-    // One class each: aces, kings and queens. The share of a player is the
-    // product of the equities against the two others, and the three shares
-    // are scaled to sum to the pot.
+fn three_players_share_the_pot_by_a_power_of_the_product_of_their_equities() {
+    // One class each: aces, kings and queens. The product of the equities
+    // against the two others is 0.66 for the aces, 0.15 for the kings and
+    // 0.03 for the queens: 0.85 in all, less than the whole pot. All three
+    // are raised to the power that makes them sum to one.
     let ranges = [
         range(&[("AA", 1.0)]),
         range(&[("KK", 1.0)]),
@@ -164,17 +167,61 @@ fn three_players_share_the_pot_by_the_product_of_their_equities() {
                 .product()
         })
         .collect();
-    let total: f64 = raw.iter().sum();
-    let mut sum = 0.0;
-    for player in 0..3 {
-        let expected = 90.0 * raw[player] / total;
-        let found = value(&values, player, names[player]);
-        assert!((found - expected).abs() < 1e-9, "{found} and {expected}");
-        sum += found;
+    assert!(raw.iter().sum::<f64>() < 1.0);
+    // The power, found here by halving an interval.
+    let sum = |power: f64| raw.iter().map(|share| share.powf(power)).sum::<f64>();
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..80 {
+        let middle = f64::midpoint(low, high);
+        if sum(middle) > 1.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
     }
-    assert!((sum - 90.0).abs() < 1e-9);
-    // Aces get most of the pot.
-    assert!(value(&values, 0, "AA") > 55.0);
+    assert!(high > 0.5 && high < 1.0, "{high}");
+    let mut total = 0.0;
+    for player in 0..3 {
+        let expected = 90.0 * raw[player].powf(high);
+        let found = value(&values, player, names[player]);
+        assert!((found - expected).abs() < 1e-8, "{found} and {expected}");
+        total += found;
+    }
+    assert!((total - 90.0).abs() < 1e-9);
+    // Aces get most of the pot, and less than with the plain product
+    // scaled to the pot, which would be 0.66 / 0.85 of it.
+    let aces = value(&values, 0, "AA");
+    assert!(aces > 55.0 && aces < 90.0 * raw[0] / raw.iter().sum::<f64>());
+}
+
+#[test]
+fn no_hand_gets_more_than_the_pot_with_many_players() {
+    // Every player holds every hand. With the plain product scaled to the
+    // pot, aces would get 1.1 pots with four players and 2.8 with nine.
+    let full = vec![1.0; HandClass::COUNT];
+    let mut before = f64::INFINITY;
+    for players in 3..=9 {
+        let ranges: Vec<&[f64]> = vec![&full; players];
+        let edge = Edge::new(1_000.0, 0.0, &ranges).unwrap();
+        let values = EquityModel::new().values(&edge).unwrap();
+        for player in 0..players {
+            let own = values.player(player).unwrap();
+            assert!(own.iter().all(|value| (0.0..=1_000.0).contains(value)));
+        }
+        // Aces are worth the most, and less with every player more.
+        let aces = value(&values, 0, "AA");
+        let best = values
+            .player(0)
+            .unwrap()
+            .iter()
+            .copied()
+            .fold(0.0, f64::max);
+        assert!((aces - best).abs() < 1e-12);
+        assert!(aces < before && aces > 300.0, "{players} players: {aces}");
+        before = aces;
+        // All players are in the same place.
+        assert!((value(&values, players - 1, "AA") - aces).abs() < 1e-9);
+    }
 }
 
 #[test]
@@ -320,5 +367,83 @@ proptest! {
         }
         // If no hand of a player fits the others, nobody is paid.
         prop_assert!((total - pot).abs() < 1e-9 * pot || total.abs() < 1e-12);
+    }
+}
+
+#[test]
+fn the_values_of_a_multiway_flop_are_the_same_bits_on_every_platform() {
+    // Three players with a few classes each. The model raises products of
+    // equities to a power that it finds by iteration. It does this with
+    // additions, multiplications and divisions only, so the bits below
+    // hold on every platform. With the power function of the platform they
+    // could differ in the last place.
+    let ranges = [
+        range(&[("AA", 1.0), ("AKs", 0.5), ("76s", 1.0)]),
+        range(&[("KK", 1.0), ("AQo", 1.0), ("T9s", 0.25)]),
+        range(&[("QQ", 0.75), ("22", 1.0), ("KJs", 1.0)]),
+    ];
+    let edge = Edge::new(900.0, 2_000.0, &[&ranges[0], &ranges[1], &ranges[2]]).unwrap();
+    let values = EquityModel::new().values(&edge).unwrap();
+    let found = [
+        value(&values, 0, "AA").to_bits(),
+        value(&values, 0, "76s").to_bits(),
+        value(&values, 1, "AQo").to_bits(),
+        value(&values, 2, "22").to_bits(),
+    ];
+    assert_eq!(found, PINNED_VALUES, "{found:#x?}");
+}
+
+const PINNED_VALUES: [u64; 4] = [
+    0x4085_1c18_f08b_0f45,
+    0x4065_3b1d_ebd3_27c3,
+    0x4068_f2c9_71f7_e897,
+    0x4064_e684_c562_2297,
+];
+
+#[test]
+fn the_model_is_as_far_from_sampled_equities_as_its_documentation_says() {
+    // Every player with all hands. The share of the pot of aces and of
+    // three-two offsuit from the model, and by sampling 20,000 deals. The
+    // numbers are those in the documentation of the model.
+    let all = vec![1.0; CLASSES];
+    let random: Vec<([Card; 2], f64)> = {
+        let cards: Vec<Card> = Card::all().collect();
+        let mut hands = Vec::new();
+        for (place, &first) in cards.iter().enumerate() {
+            for &second in &cards[place + 1..] {
+                hands.push(([first, second], 1.0));
+            }
+        }
+        hands
+    };
+    let hand = |codes: &str| -> Vec<([Card; 2], f64)> {
+        let cards = Card::parse_list(codes).unwrap();
+        vec![([cards[0], cards[1]], 1.0)]
+    };
+    let documented = [
+        (4, (0.719, 0.636), (0.097, 0.142)),
+        (6, (0.648, 0.495), (0.047, 0.092)),
+        (9, (0.581, 0.350), (0.022, 0.059)),
+    ];
+    for (players, aces, low) in documented {
+        let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
+        let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
+        let values = EquityModel::new().values(&edge).unwrap();
+        for (class, codes, (model, sampled)) in [("AA", "AsAh", aces), ("32o", "3s2h", low)] {
+            let found = value(&values, 0, class);
+            assert!((found - model).abs() < 0.001, "{players} {class}: {found}");
+            let mut table = vec![hand(codes)];
+            table.resize(players, random.clone());
+            let options = EquityOptions::new()
+                .with_exhaustive_limit(0)
+                .with_samples(20_000)
+                .with_seed(7);
+            let result = equity(&table, &[], &[], &options).unwrap();
+            let drawn = result.players()[0].equity();
+            assert!(
+                (drawn - sampled).abs() < 0.012,
+                "{players} {class}: {drawn}"
+            );
+        }
     }
 }

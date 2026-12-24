@@ -1,0 +1,34 @@
+[package]
+name = "reisko-player"
+description = "Strategy player of the Reisko GTO Solver: plays a stored strategy with a seed and style profiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+# The seeded generator of the choices.
+rand = { workspace = true }
+reisko-cards = { workspace = true }
+reisko-study = { workspace = true }
+reisko-tree = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# The tests solve a small job and write the pack that they read.
+reisko-cfr = { workspace = true }
+reisko-job = { workspace = true }
+reisko-postflop = { workspace = true }
+reisko-reader = { workspace = true }
+reisko-store = { workspace = true, features = ["write"] }
+
+[lints]
+workspace = true

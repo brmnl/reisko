@@ -133,6 +133,13 @@ pub(crate) fn generate(args: &GenerateArgs) -> Result<GenerateOutput, CliError> 
     }
     check_output(&args.out, args.run.overwrite)?;
     let date = args.date.clone().unwrap_or_else(date::today);
+    // The name of the job file is checked with its own message first.
+    let job_file = input::file_name(&args.job);
+    crate::work::check_job_file(&job_file).map_err(|reason| CliError::Work {
+        path: job_file.escape_debug().to_string(),
+        reason: format!("{reason}; rename the job file"),
+    })?;
+    crate::work::check_statement(&job, &args.job, &date)?;
     let work = WorkDir::create(&work, job, &input::file_name(&args.job), &date)?;
     run(&work, &args.out, &args.run)
 }

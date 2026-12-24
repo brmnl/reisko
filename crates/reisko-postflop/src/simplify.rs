@@ -225,6 +225,11 @@ impl Solver {
                 if context.dealt.count_ones() as usize != depth {
                     continue;
                 }
+                // A locked decision is a strategy that the player is known
+                // to follow. It is not the solver's to simplify.
+                if self.is_locked_at(node, index) {
+                    continue;
+                }
                 let store: Option<&mut Store> = match context.branch {
                     Some(branch) => solver.branches.get_mut(branch),
                     None => Some(&mut solver.root),

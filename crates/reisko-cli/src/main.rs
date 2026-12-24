@@ -14,7 +14,8 @@
 //! solves the flops of a job and writes a pack, and `resume` goes on with a
 //! job that was stopped. `split` divides a job into parts, and `merge` puts
 //! the packs of the parts together. The commands `verify`, `inspect`,
-//! `coverage` and `diff` check and show packs.
+//! `coverage` and `diff` check and show packs, and `bench` measures speed
+//! and memory on this machine.
 //!
 //! The arguments, the exit status, the shape of the JSON and the format of
 //! a job file are described in `docs/CLI.md` of the repository.
@@ -31,6 +32,7 @@
 //! the generation and for the progress lines. The pack that they write
 //! depends only on the job, the date and the name of the job file.
 
+mod bench;
 mod cli;
 mod coverage;
 mod date;
@@ -96,6 +98,10 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Resume(args) => output::json(&generate::resume(args)?, args.run.output.pretty),
         Command::Split(args) => output::json(&split::split(args)?, args.output.pretty),
         Command::Merge(args) => output::json(&split::merge(args)?, args.output.pretty),
+        Command::Bench(args) => {
+            let result = bench::bench(args)?;
+            show(&args.view, &result, || result.text())
+        }
         Command::Verify(args) => {
             // The result of `verify` is written also for a pack that fails
             // a check. It says what is wrong.
