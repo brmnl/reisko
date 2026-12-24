@@ -128,6 +128,10 @@ and the memory of every subgame.
 
 ### Results for the reference game
 
+The times of this section were measured before the iterations were made
+cheaper. [Cheaper iterations](#cheaper-iterations) has the times after that
+change. The iterations and the stored values are the same.
+
 Measured on 2026-12-24. The machine ran other work with a load average of 5
 to 15 on its 4 cores. The solves to a target are from `reisko bench` with
 `--threads` and `--target`, for example:
@@ -168,24 +172,135 @@ an exact best response, and the time of a solve includes the checks.
   ignored by default. The test of the turn runs with
   `cargo test --release -p reisko-postflop --test reference -- --ignored`.
 
+### Cheaper iterations
+
+One iteration was made cheaper without a change of its results
+([issue 52](https://github.com/brmnl/reisko/issues/52)). A solve gives the
+same strategies, values, exploitability and number of iterations as before,
+to the last bit, on any number of threads. Tests of `reisko-postflop` pin a
+digest of the bits of the results of small solves.
+
+Measured on 2026-12-24 on the machine of this page. The build before the
+change and the build after it ran in turns, so both saw the same other work.
+A number is the best of three runs, of five runs for the river, unless the
+table says otherwise. The CPU time is the user time that the shell reports
+for `reisko bench`.
+
+| Case of `reisko bench` | Before | After | Load average |
+|---|---|---|---|
+| `reference-river` to 0.3 percent, one thread | 0.157 s for the solve, 0.151 s of CPU time | 0.101 s for the solve, 0.098 s of CPU time | 10 |
+| `reference-turn` to 0.5 percent, one thread | 18.3 s, with 17.3 s of CPU time | 10.8 s, with 10.7 s of CPU time | 8 to 10 |
+| `reference-turn` to 0.3 percent, one thread, one run | 26.0 s, with 24.8 s of CPU time | 16.0 s, with 15.7 s of CPU time | 7 |
+| `reference-turn` to 0.5 percent, four threads | 9.9 s, with 19.5 s of CPU time | 6.8 s, with 12.7 s of CPU time | 7 to 8 |
+| `reference-turn` with `--quick`, one thread | 0.139 s per iteration, 0.113 s per check | 0.090 s per iteration, 0.069 s per check | 6 |
+| `reference-flop-no-raises` with `--quick`, four threads | 2.12 s per iteration, 1.63 s per check, 15.2 s of CPU time for the run | 1.57 s per iteration, 1.12 s per check, 10.6 s of CPU time for the run | 6 to 7 |
+| `reference-flop-no-raises` to 0.3 percent, four threads, one run | 274 s, with 701 s of CPU time | 200 s, with 475 s of CPU time | 5 to 8 |
+
+A run with `--quick` times the first two iterations and one check of the
+exploitability. The flop solve to 0.3 percent took 130 iterations both
+times. The peak memory of the process grew by about 1 MiB: 47.9 MiB instead
+of 47.1 MiB for the turn on one thread, and 48.8 MiB instead of 47.8 MiB on
+four threads. For the flop it was 1.43 GiB both times.
+
+The criterion benchmark `targets` ran at a load average of 5 to 7, first
+with the build after the change and then with the build before it:
+
+| Benchmark | Before | After |
+|---|---|---|
+| `reference_river/solve_to_0.3_percent/1_thread` | 143.0 ms | 95.9 ms |
+| `reference_river/solve_to_0.5_percent/1_thread` | 105.7 ms | 69.0 ms |
+| `reference_turn/1_iteration/1_thread` | 115.1 ms | 73.7 ms |
+| `reference_turn/exploitability/1_thread` | 106.1 ms | 67.4 ms |
+| `reference_turn/1_iteration/4_threads` | 67.7 ms | 48.4 ms |
+| `reference_turn/1_iteration_compact/1_thread` | 220.6 ms | 184.9 ms |
+| `reference_turn/exploitability_compact/1_thread` | 138.3 ms | 100.6 ms |
+
+The saving per iteration:
+
+- **River:** 33 percent. A solve to 0.3 percent of the pot runs 240
+  iterations and 25 checks in 95.9 ms instead of 143.0 ms.
+- **Turn:** 36 percent on one thread, 73.7 ms instead of 115.1 ms, and 29
+  percent on four threads. A check of the exploitability takes 36 percent
+  less.
+- **Flop without raises:** 26 percent on four threads, 1.57 s instead of
+  2.12 s for each of the first two iterations.
+- With compact storage one iteration of the turn takes 16 percent less. The
+  packing and unpacking of the stored numbers was not changed.
+
+Where the time of one iteration of `reference-turn` goes on one thread, in
+milliseconds. The numbers are from timers in a build outside the
+repository. Each is the smallest of four runs of 20 iterations, with both
+builds in turns at a load average of 6 to 8. The timers add about 4 ms to
+an iteration: criterion measures 73.7 ms for the iteration after the
+change.
+
+| Part of an iteration | Before | After |
+|---|---|---|
+| Showdowns | 40.8 | 23.8 |
+| Strategies from the stored regrets | 30.4 | 17.8 |
+| Folds | 19.6 | 13.0 |
+| Update of the regrets and the strategy sums | 11.1 | 8.8 |
+| Reach of the hands after each action | 6.2 | 4.9 |
+| Sum of the values of the actions | 5.2 | 4.3 |
+| Dealing the river card | 1.1 | 1.0 |
+| Rest: freeing memory, calls and the timers | 8.0 | 4.3 |
+| Total | 122.5 | 78.0 |
+
+An iteration computes the strategies of 8,374 decisions and the values of
+7,968 showdowns and 7,026 folds, each for every hand of a player. Before
+the change it made about 77,000 allocations with 381 MB in total. With full
+storage on one thread it makes none now.
+
+What changed:
+
+- **Working memory.** A visit of a node takes its vectors from a stack of
+  numbers that is allocated once for each thread: the strategy, the reach
+  after an action, the values below every action and the result. The
+  values of a walk for the exploitability come from such a stack too.
+- **Showdowns.** The running sums of a sweep are written into reused
+  memory. The sum of a card is read where the hand before with the card
+  wrote it, so a second list of sums per card is not kept. The places of a
+  trail are read without a check of the bounds.
+- **Folds.** The sums per card come from one pass over the hands instead of
+  one loop per card. They are the same sums, added in the same order.
+- **Strategies.** The strategy of a decision with two to six actions is
+  computed hand by hand, with the number of actions known to the compiler.
+  The division of a hand then overlaps with the work on the next hands. A
+  hand without a positive regret no longer costs a branch.
+- **Updates.** The update of the regrets is compiled to vector code.
+  Before, the discount factor of every stored regret was read from memory,
+  one regret at a time.
+
+One saving was left out, because it changes results in their last bits. A
+fold and a showdown below the same decision of a player see the same reach
+of the other player. The fold could take its sums from the sweep of the
+showdown, which adds the same numbers in another order.
+
+Compact storage still unpacks the numbers of a decision into a new vector
+on every visit. With more than one thread, threads are still started for
+the cards of every line that reaches the first dealt card
+([issue 55](https://github.com/brmnl/reisko/issues/55)).
+
 ### Against the targets
 
 The targets are those of
 [section 15 of the PRD](PRD.md#15-non-functional-requirements). They refer
 to the reference game and to the hardware of this page. A target that is
-not met is a goal.
+not met is a goal. The measured numbers are those after the iterations were
+made cheaper, with the numbers before that change beside them.
 
 | Target of the PRD | Measured | Result |
 |---|---|---|
-| River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.14 s | Met |
-| Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 17.5 s, with 16.8 s of CPU time | Missed by a factor of 3.5 |
+| River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.10 s. Before: 0.14 s | Met |
+| Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 10.8 s, with 10.7 s of CPU time. Before: 17.5 s, with 16.8 s of CPU time | Missed by a factor of 2.2. Before: 3.5 |
 | The same subgame: under 512 MB | 50 MB | Met |
-| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 7.9 minutes on four busy cores. 11.5 minutes of CPU time, so at best 2.9 minutes on four idle cores | Missed by a factor of 3 to 8 |
+| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 3.3 minutes on four busy cores. 7.9 minutes of CPU time, so at best 2.0 minutes on four idle cores. Before: 7.9 minutes at a higher load, and 4.6 minutes in a run next to the new one, with 11.5 and 11.7 minutes of CPU time | Missed by a factor of 2 to 3.3. Before: 3 to 8 |
 | The same subgame: under 2 GB | 1.54 GB | Met |
 | Flop subgame of the reference game with its raise: no target on this hardware | Needs 15.4 GB of stored values. Not run | Does not fit |
 
 To 0.3 percent of the pot, the accuracy of stored data, the turn subgame
-takes 26.8 s on one thread.
+takes 16.0 s on one thread. Before the iterations were made cheaper it took
+26.8 s.
 
 ### What changed and why
 
@@ -243,22 +358,31 @@ nodes. A test pins these numbers.
 
 ### What the gaps mean
 
-- **A live solve of the turn takes about 17 seconds, not 1 to 5.** It runs
-  140 iterations of 0.12 s. The reference game closed most of the gap. What
-  is left, a factor of 3.5, is the goal for tuning. Every visit of a node
-  still allocates its working memory
-  ([issue 52](https://github.com/brmnl/reisko/issues/52)).
-- **Four threads do not speed up a turn solve yet.** They took 15.4 s
-  instead of 17.5 s to 0.5 percent, and 28.0 s instead of 26.8 s to 0.3
-  percent, and used more CPU time. The threads share the work below the
-  first dealt card. In a turn subgame that is the river card: every line of
-  the turn that reaches the river starts threads for the river cards, and
-  the work below one river card is small. A probe outside the benchmarks
+- **A live solve of the turn takes about 11 seconds, not 1 to 5.** It runs
+  140 iterations of 0.07 s and 15 checks of the exploitability, each of
+  which costs about as much as an iteration. Before the iterations were
+  made cheaper it took about 17 seconds, with iterations of 0.12 s
+  ([issue 52](https://github.com/brmnl/reisko/issues/52)). The reference
+  game closed most of the gap, and the cheaper iterations a part of the
+  rest. What is left, a factor of 2.2, is the goal for further tuning.
+  Showdowns, folds and the strategies of the decisions are 70 percent of an
+  iteration now, see [cheaper iterations](#cheaper-iterations).
+- **Four threads speed up a turn solve by less than a factor of two.**
+  After the iterations were made cheaper, a solve to 0.5 percent took 6.8 s
+  on four threads and 10.8 s on one, and used 12.7 s of CPU time instead of
+  10.7 s. The first measurement, before that change and at a load average
+  of 5 to 8, had found no gain: 15.4 s instead of 17.5 s to 0.5 percent, and
+  28.0 s instead of 26.8 s to 0.3 percent. The build before the change was
+  measured again at a load average of 7 and took 9.9 s on four threads. So
+  the gain depends on what else the machine runs. An idle machine was not
+  measured. The threads share the work below the first dealt card. In a
+  turn subgame that is the river card: every line of the turn that reaches
+  the river starts threads for the river cards, and the work below one
+  river card is small. A probe outside the benchmarks, before the change,
   showed that with four threads 96 percent of the CPU time runs in these
   threads, but one after another: 30 iterations took 3.9 s for 4.0 s of CPU
-  time, at a load average of 11. Whether an idle machine does better was
-  not measured. In a flop subgame the threads share the turn cards, with
-  far more work each
+  time, at a load average of 11. In a flop subgame the threads share the
+  turn cards, with far more work each
   ([issue 55](https://github.com/brmnl/reisko/issues/55)).
 - **The flop of the reference game does not fit.** With one raise per street
   it needs 15.4 GB for its stored values, on a machine with 16 GB. Compact
@@ -269,9 +393,12 @@ nodes. A test pins these numbers.
   a limit.
 - **The flop without raises meets its memory target and misses its time
   target.** It needs 1.50 GB, or 0.90 GB with compact storage. To 0.3
-  percent of the pot it took 7.9 minutes on four busy cores. Its CPU time
-  allows 2.9 minutes on four idle cores at best, which is still a factor of
-  3 above the target.
+  percent of the pot it took 3.3 minutes on four busy cores, at a load
+  average of 5 to 8. Its 7.9 minutes of CPU time allow 2.0 minutes on four
+  idle cores at best, which is still a factor of 2 above the target. Before
+  the iterations were made cheaper it took 4.6 minutes in a run next to
+  this one, and 7.9 minutes at a load average of 11 to 14, with 11.7 and
+  11.5 minutes of CPU time.
 - **The ranges of the turn come from a flop without raises.** There a bet
   cannot be raised, and the button bets almost every hand, with one of its
   two sizes. The turn subgame has the size of a real spot. Its ranges are
@@ -353,7 +480,9 @@ Today the river needs 310 iterations, which a test pins.
 
 ### Steps taken so far
 
-These steps were measured on the subgames with the default tree.
+These steps were measured on the subgames with the default tree. The step
+after them is measured on the reference game, see
+[cheaper iterations](#cheaper-iterations).
 
 | Change | Effect, CPU time on one thread |
 |---|---|
@@ -378,7 +507,9 @@ Compact storage trades time for memory. It is meant for subgames that do
 not fit into memory otherwise. On the turn of the reference game one
 iteration takes 0.278 s with compact storage instead of 0.120 s, a factor of
 2.3, and the stored values need 24.8 MB instead of 41.8 MB. This is from
-criterion on 2026-12-24 at a load average of 10 to 15.
+criterion on 2026-12-24 at a load average of 10 to 15. After the iterations
+were made cheaper, one iteration takes 0.185 s with compact storage instead
+of 0.074 s, a factor of 2.5, at a load average of 5 to 7.
 
 ## Lookups in a pack
 

@@ -155,6 +155,12 @@ impl Numbers {
     }
 
     /// Changes the numbers of a block of rows, one row per action.
+    #[expect(
+        clippy::inline_always,
+        reason = "the change is a loop over the hands that the compiler turns into \
+                  vector code only when it sees the loop together with its caller"
+    )]
+    #[inline(always)]
     pub(crate) fn modify(
         &mut self,
         block: Range<usize>,
