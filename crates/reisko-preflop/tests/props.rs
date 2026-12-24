@@ -72,12 +72,57 @@ fn config() -> impl Strategy<Value = Option<PreflopConfig>> {
     })
 }
 
-/// What a walk of the tree carries along a line: the bet to match and the
-/// size of the last full raise.
+/// What a walk of the tree carries along a line: the bet to match, the
+/// size of the last full raise, and for every seat that has acted the bet
+/// to match at its last action.
 #[derive(Clone, Copy)]
 struct Betting {
     current: u32,
     last_raise: u32,
+    acted_at: [Option<u32>; 9],
+}
+
+/// Checks who may raise at a decision. A seat that has acted may raise
+/// again exactly when the bet has grown by a full raise since then.
+/// `could` says whether the seat has chips beyond a call and another seat
+/// with chips can answer.
+fn check_reopening(
+    all_in: bool,
+    betting: &Betting,
+    seat: usize,
+    actions: &[PreflopAction],
+    could: bool,
+) -> Result<(), TestCaseError> {
+    let reopened =
+        betting.acted_at[seat].is_none_or(|at| betting.current - at >= betting.last_raise);
+    let raises = actions.iter().any(|action| action.is_raise());
+    prop_assert!(!raises || reopened, "a raise without reopened betting");
+    // With the all-in option, a seat for which the betting is open has a
+    // raise.
+    if all_in && reopened && could {
+        prop_assert!(raises, "no raise although the betting is open");
+    }
+    Ok(())
+}
+
+/// Checks the chips of a node: nobody has bet more than the stack allows,
+/// and the pot is the sum of the bets and the antes.
+fn check_chips(tree: &PreflopTree, id: usize) -> Result<(), TestCaseError> {
+    let config = tree.config();
+    let players = config.players();
+    let node = &tree.nodes()[id];
+    let count = u32::try_from(players).map_err(|_| TestCaseError::fail("too many players"))?;
+    let mut pot = config.ante() * count;
+    for seat in 0..players {
+        let bet = node.bets()[seat];
+        pot += bet;
+        prop_assert!(bet + config.ante() <= config.stacks()[seat]);
+        if node.is_all_in(seat) {
+            prop_assert_eq!(bet + config.ante(), config.stacks()[seat]);
+        }
+    }
+    prop_assert_eq!(node.pot(), pot);
+    Ok(())
 }
 
 /// Checks a node and everything below it. Counts the visits of every node.
@@ -92,19 +137,7 @@ fn check(
     let node = &tree.nodes()[id];
     visits[id] += 1;
 
-    // Chips: nobody has bet more than the stack allows, and the pot is the
-    // sum of the bets and the antes.
-    let count = u32::try_from(players).map_err(|_| TestCaseError::fail("too many players"))?;
-    let mut pot = config.ante() * count;
-    for seat in 0..players {
-        let bet = node.bets()[seat];
-        pot += bet;
-        prop_assert!(bet + config.ante() <= config.stacks()[seat]);
-        if node.is_all_in(seat) {
-            prop_assert_eq!(bet + config.ante(), config.stacks()[seat]);
-        }
-    }
-    prop_assert_eq!(node.pot(), pot);
+    check_chips(tree, id)?;
     let left: Vec<usize> = (0..players).filter(|&seat| !node.is_folded(seat)).collect();
     prop_assert_eq!(left.len(), node.players_left());
     let with_chips: Vec<usize> = left
@@ -160,6 +193,14 @@ fn check(
                     .windows(2)
                     .all(|pair| rank(&pair[0]) < rank(&pair[1]))
             );
+            let answer = with_chips.iter().any(|other| other != seat);
+            check_reopening(
+                config.all_in(),
+                &betting,
+                *seat,
+                actions,
+                all > betting.current && answer,
+            )?;
             for (action, &child) in actions.iter().zip(children) {
                 // Children come after their parent.
                 prop_assert!(child > id);
@@ -185,6 +226,7 @@ fn check(
                     next.current = total;
                     prop_assert_eq!(tree.nodes()[child].bets()[*seat], total);
                 }
+                next.acted_at[*seat] = Some(next.current);
                 check(tree, child, next, visits)?;
             }
         }
@@ -208,7 +250,11 @@ proptest! {
         let players = config.players();
         prop_assert_eq!(root.bets()[players - 1], config.big_blind());
         let forced = config.straddle().unwrap_or(config.big_blind());
-        let betting = Betting { current: forced, last_raise: forced };
+        let betting = Betting {
+            current: forced,
+            last_raise: forced,
+            acted_at: [None; 9],
+        };
         let mut visits = vec![0; tree.len()];
         check(&tree, 0, betting, &mut visits)?;
         // Every node is on exactly one line.

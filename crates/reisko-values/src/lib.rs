@@ -48,6 +48,7 @@
 //! ```
 
 mod edge;
+mod exact;
 mod model;
 
 pub use edge::{Edge, EdgeValues, PositionValues, ValueError, ValueKind, class_index};

@@ -21,13 +21,14 @@ use std::path::{Path, PathBuf};
 
 use reisko_cards::Card;
 use reisko_cli::{Job, MAX_JOB_BYTES};
-use reisko_store::{Key, Pack, PackInfo, PackWriter, crc32};
+use reisko_store::{Key, Manifest, Pack, PackInfo, PackWriter, crc32};
 use reisko_tree::{NodeKind, Street};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::SCHEMA;
 use crate::error::CliError;
+use crate::packs::{UNREADABLE, unreadable};
 
 /// The file with the state of a work directory.
 const STATE_FILE: &str = "state.json";
@@ -43,6 +44,33 @@ const TEMPORARY_SUFFIX: &str = ".tmp";
 
 /// The largest state file in bytes that is read.
 const MAX_STATE_BYTES: u64 = 4_096;
+
+/// The longest name of a job file that a work directory and a manifest
+/// record, in bytes. File systems count the bytes of a name, and most of
+/// them take 255. A job file is written under a temporary name first, which
+/// is longer by a period, the number of the process and `.tmp`: up to 15
+/// bytes. The limit leaves room for that.
+pub(crate) const MAX_JOB_FILE_BYTES: usize = 230;
+
+/// Checks the name of a job file before it goes into a state file and into
+/// the manifest of a pack, which records it as a text of the origin of the
+/// data. The name is that of a file and not a path: 1 to 230 bytes, none of
+/// them of a control character or a path separator.
+pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
+    let valid = !name.is_empty()
+        && name.len() <= MAX_JOB_FILE_BYTES
+        && !name
+            .chars()
+            .any(|letter| letter.is_control() || std::path::is_separator(letter));
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "the name of the job file must have 1 to {MAX_JOB_FILE_BYTES} bytes and no control \
+             character or path separator"
+        ))
+    }
+}
 
 /// The version of the solver, which a pack and a work directory record.
 pub(crate) const SOLVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -137,6 +165,27 @@ pub(crate) struct WorkDir {
     job_crc: u32,
 }
 
+/// Returns what a pack of a job states about its origin.
+fn statement(job: &Job, job_file: &str, date: &str) -> PackInfo {
+    PackInfo::new(SOLVER_VERSION, date)
+        .with_license(job.license())
+        .with_origin(job.generated_by(), job_file)
+}
+
+/// Checks that the manifest of the pack of a job can be written, before
+/// anything is solved: the date, and the texts of the origin, which
+/// include the name of the job file.
+pub(crate) fn check_statement(job: &Job, job_file: &Path, date: &str) -> Result<(), CliError> {
+    let zeros = "0".repeat(64);
+    let name = crate::input::file_name(job_file);
+    Manifest::new(statement(job, &name, date), &zeros, &zeros)
+        .map(|_| ())
+        .map_err(|error| CliError::Work {
+            path: shown(job_file),
+            reason: error.to_string(),
+        })
+}
+
 impl WorkDir {
     /// Creates the work directory of a job that starts now.
     ///
@@ -153,6 +202,11 @@ impl WorkDir {
             path: shown(path),
             reason,
         };
+        // The manifest of the pack records the name of the job file.
+        check_job_file(job_file).map_err(|reason| CliError::Work {
+            path: job_file.escape_debug().to_string(),
+            reason: format!("{reason}; rename the job file"),
+        })?;
         if path.exists() {
             let reason = match WorkDir::open(path) {
                 Ok(existing) if existing.job == job => format!(
@@ -228,6 +282,8 @@ impl WorkDir {
         }
         crate::date::parse(&state.date)
             .map_err(|_| refused(format!("{STATE_FILE} has no valid date")))?;
+        check_job_file(&state.job_file)
+            .map_err(|reason| refused(format!("{STATE_FILE} names no valid job file: {reason}")))?;
         let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
         let job = Job::parse(&read(JOB_FILE, limit)?).map_err(|source| CliError::Job {
             path: shown(&path.join(JOB_FILE)),
@@ -255,9 +311,7 @@ impl WorkDir {
     /// Returns the statement of a pack or a part of this job. The settings
     /// are still to add.
     fn info(&self) -> PackInfo {
-        PackInfo::new(SOLVER_VERSION, &self.state.date)
-            .with_license(self.job.license())
-            .with_origin(self.job.generated_by(), &self.state.job_file)
+        statement(&self.job, &self.state.job_file, &self.state.date)
     }
 
     /// Returns the number of blocks of one flop: two for every decision of
@@ -297,6 +351,16 @@ impl WorkDir {
         }
         if settings["job_crc"] != json!(self.job_crc) {
             return Err(String::from("it is the part of another job"));
+        }
+        // A part of another run of the job is not a part of this one: the
+        // pack states one version of the solver and one date.
+        if info.solver_version() != SOLVER_VERSION || info.generated() != self.state.date {
+            return Err(String::from(
+                "it is the part of another run: its solver version or its date is another one",
+            ));
+        }
+        if unreadable(pack.entries()).is_some() {
+            return Err(format!("it holds a block of another form: {UNREADABLE}"));
         }
         let complete = pack.entries().len() == self.blocks_per_flop()
             && pack.entries().iter().all(|entry| entry.key().flop() == ids);
@@ -406,5 +470,53 @@ impl WorkDir {
         // A directory that is not empty stays. That is not an error.
         let _ = fs::remove_dir(&self.path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_job_file_is_the_name_of_a_file() {
+        for name in [
+            "tiny.json",
+            "button-vs-big-blind.json",
+            "a_b.part-1-of-4.json",
+            "x",
+            // Names that the rule of an earlier version refused.
+            ".json",
+            "a job.json",
+            "tin\u{e9}.json",
+            &"x".repeat(65),
+            &"x".repeat(230),
+            // The limit counts bytes: this letter has two.
+            &"\u{e9}".repeat(115),
+        ] {
+            assert_eq!(check_job_file(name), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            "jobs/tiny.json",
+            "tiny\n.json",
+            "tiny\t.json",
+            "tiny\u{7f}.json",
+            &"x".repeat(231),
+            &"x".repeat(255),
+            &format!("x{}", "\u{e9}".repeat(115)),
+        ] {
+            assert!(check_job_file(name).is_err(), "{name:?}");
+        }
+        // A name of the limit and its temporary name fit into a file name
+        // of 255 bytes, with the largest number of a process.
+        let temporary = format!("{}.{}.tmp", "x".repeat(MAX_JOB_FILE_BYTES), u32::MAX);
+        assert_eq!(temporary.len(), 245);
+        // Every name that the earlier rule accepted is still accepted: 1 to
+        // 64 letters, digits, hyphens, underscores and periods.
+        let earlier = "ABCxyz019-_.";
+        for letter in earlier.chars() {
+            let name = format!("a{}", letter.to_string().repeat(63));
+            assert_eq!(check_job_file(&name), Ok(()), "{name}");
+        }
     }
 }
