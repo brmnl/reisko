@@ -3,7 +3,10 @@
 use reisko_cards::{Card, canonical_flop, canonical_flops};
 use reisko_job::{Job, JobError};
 use reisko_preflop::{PreflopAction, PreflopConfig, PreflopNodeKind, PreflopTree, RaiseSizes};
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 /// The version of the iteration file format that this crate reads and
@@ -73,9 +76,19 @@ fn invalid(field: impl Into<String>, reason: impl AsRef<str>) -> IterationError 
     }
 }
 
-/// Returns at most [`MAX_REASON_CHARS`] characters of a text.
+/// Returns at most [`MAX_REASON_CHARS`] characters of a text. A control
+/// character is written as its escape sequence, so that a part of the
+/// input that a message quotes cannot steer a terminal.
 fn bounded(text: &str) -> String {
-    text.chars().take(MAX_REASON_CHARS).collect()
+    let mut kept = String::new();
+    for letter in text.chars().take(MAX_REASON_CHARS) {
+        if letter.is_control() {
+            kept.extend(letter.escape_default());
+        } else {
+            kept.push(letter);
+        }
+    }
+    kept.chars().take(MAX_REASON_CHARS).collect()
 }
 
 /// The table and the tree of the round before the flop.
@@ -188,7 +201,7 @@ struct SampleSpec {
 }
 
 /// The flops of an iteration: the text `all`, a sample or a list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 enum FlopsSpec {
     Text(String),
@@ -197,11 +210,115 @@ enum FlopsSpec {
 }
 
 /// The lines that are solved: the text `all` or a list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 enum LinesSpec {
     Text(String),
     List(Vec<String>),
+}
+
+/// Reads a field that is a text, a list of texts or, if `sample` is set,
+/// the object of a sample. The reader of each form names what is wrong
+/// with it, such as an unknown field of a sample.
+struct FormVisitor {
+    sample: bool,
+}
+
+/// The forms of such a field.
+enum Form {
+    Text(String),
+    Sample(SampleSpec),
+    List(Vec<String>),
+}
+
+impl<'de> Visitor<'de> for FormVisitor {
+    type Value = Form;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(if self.sample {
+            "the text \"all\", a sample or a list of flops"
+        } else {
+            "the text \"all\" or a list of lines"
+        })
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Form, E> {
+        Ok(Form::Text(text.to_owned()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Form, A::Error> {
+        let mut texts = Vec::new();
+        while let Some(text) = list.next_element::<String>()? {
+            texts.push(text);
+        }
+        Ok(Form::List(texts))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Form, A::Error> {
+        if !self.sample {
+            return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
+        }
+        SampleSpec::deserialize(de::value::MapAccessDeserializer::new(map)).map(Form::Sample)
+    }
+}
+
+impl<'de> Deserialize<'de> for FlopsSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<FlopsSpec, D::Error> {
+        Ok(
+            match deserializer.deserialize_any(FormVisitor { sample: true })? {
+                Form::Text(text) => FlopsSpec::Text(text),
+                Form::Sample(sample) => FlopsSpec::Sample(sample),
+                Form::List(texts) => FlopsSpec::List(texts),
+            },
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for LinesSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<LinesSpec, D::Error> {
+        match deserializer.deserialize_any(FormVisitor { sample: false })? {
+            Form::Text(text) => Ok(LinesSpec::Text(text)),
+            Form::List(texts) => Ok(LinesSpec::List(texts)),
+            Form::Sample(_) => Err(de::Error::custom("a list of lines is not a sample")),
+        }
+    }
+}
+
+/// The fields of an iteration file that hold an object. A struct can be
+/// read from a list of its values in their order, which no iteration file
+/// means: such a list is refused.
+const OBJECTS: [&[&str]; 8] = [
+    &[],
+    &["preflop"],
+    &["model"],
+    &["postflop"],
+    &["postflop", "rake"],
+    &["postflop", "tree"],
+    &["postflop", "solve"],
+    &["postflop", "pack"],
+];
+
+/// Checks that the file and every field of [`OBJECTS`] that it holds, and
+/// the field `data`, is an object.
+fn check_objects(json: &str) -> Result<(), IterationError> {
+    let whole: Value = serde_json::from_str(json)
+        .map_err(|error| IterationError::Syntax(bounded(&error.to_string())))?;
+    let data: &[&str] = &["data"];
+    for path in OBJECTS.iter().chain([&data]) {
+        let mut value = Some(&whole);
+        for name in *path {
+            value = value.and_then(|value| value.get(name));
+        }
+        if value.is_some_and(|value| !value.is_object()) {
+            let field = if path.is_empty() {
+                String::from("the file")
+            } else {
+                path.join(".")
+            };
+            return Err(invalid(field, "expected an object with named fields"));
+        }
+    }
+    Ok(())
 }
 
 /// The license and the origin of the data of the packs.
@@ -378,6 +495,7 @@ impl Iteration {
         if json.len() > MAX_ITERATION_BYTES {
             return Err(IterationError::TooLong);
         }
+        check_objects(json)?;
         let mut spec: Spec = serde_json::from_str(json)
             .map_err(|error| IterationError::Syntax(bounded(&error.to_string())))?;
         if spec.schema != ITERATION_SCHEMA {
@@ -429,6 +547,41 @@ impl Iteration {
         // An iteration holds only texts, numbers, lists and objects with
         // text keys, which always serialize.
         serde_json::to_string_pretty(&self.spec).unwrap_or_default()
+    }
+
+    /// Returns the iteration without the settings that do not change a
+    /// result, as JSON: the limit of the nodes of the preflop tree and the
+    /// memory limit of a flop are left out. Two iterations with the same
+    /// text here give the same rounds, the same strategies and the same
+    /// blocks of every pack.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        let mut value = serde_json::to_value(&self.spec).unwrap_or_default();
+        if let Some(preflop) = value.get_mut("preflop").and_then(Value::as_object_mut) {
+            preflop.remove("max_nodes");
+        }
+        // A template whose `solve` holds nothing else is one without it.
+        if let Some(postflop) = value.get_mut("postflop").and_then(Value::as_object_mut) {
+            let emptied = postflop
+                .get_mut("solve")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|solve| {
+                    solve.remove("memory_limit");
+                    solve.is_empty()
+                });
+            if emptied {
+                postflop.remove("solve");
+            }
+        }
+        value.to_string()
+    }
+
+    /// Returns `true` if another iteration gives the same results: it
+    /// differs at most in the limit of the nodes of the preflop tree and
+    /// in the memory limit of a flop. See [`Iteration::identity`].
+    #[must_use]
+    pub fn same_results(&self, other: &Iteration) -> bool {
+        self.identity() == other.identity()
     }
 
     /// Returns the name of the iteration.
@@ -1150,6 +1303,130 @@ mod tests {
             Err(IterationError::Field { reason, .. }) => assert!(reason.chars().count() <= 200),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_wrong_form_of_a_field_is_named() {
+        let syntax = |text: &str| match Iteration::parse(text) {
+            Err(IterationError::Syntax(reason)) => reason,
+            other => panic!("expected a syntax error: {other:?}"),
+        };
+        let flops = |form: &str| SMALL.replace("[\"Ks 7d 4c\", \"8h 8d 3c\"]", form);
+        // A wrong field of a sample and a seed that is not a whole number
+        // from 0 are named.
+        assert!(
+            syntax(&flops("{ \"sample\": 3, \"seeed\": 1 }")).contains("unknown field `seeed`")
+        );
+        assert!(syntax(&flops("{ \"sample\": 3, \"seed\": -1 }")).contains("`-1`"));
+        assert!(syntax(&flops("{ \"seed\": 1 }")).contains("missing field `sample`"));
+        assert!(syntax(&flops("7")).contains("a sample or a list of flops"));
+        assert!(syntax(&flops("[\"Ks 7d 4c\", 7]")).contains("expected a string"));
+        let lines = SMALL.replace("\"flops\"", "\"lines\": { \"sample\": 1 }, \"flops\"");
+        assert!(syntax(&lines).contains("a list of lines"));
+
+        // A list in place of an object is refused, also for the file.
+        for (from, to, expected) in [
+            ("{ \"stacks\": [2000, 2000] }", "[[2000, 2000]]", "preflop"),
+            (
+                "{ \"license\": \"CC-BY-4.0\", \"generated_by\": \"Example Lab\" }",
+                "[\"CC-BY-4.0\", \"Example Lab\"]",
+                "data",
+            ),
+            (
+                "\"flops\"",
+                "\"model\": [0.1, 0.0, null], \"flops\"",
+                "model",
+            ),
+            ("\"flops\"", "\"postflop\": [], \"flops\"", "postflop"),
+            (
+                "\"flops\"",
+                "\"postflop\": { \"solve\": [0.01] }, \"flops\"",
+                "postflop.solve",
+            ),
+        ] {
+            let text = SMALL.replace(from, to);
+            assert_ne!(text, SMALL, "{from}");
+            assert_eq!(field(&text), expected, "{to}");
+        }
+        assert_eq!(field("[1, \"small\"]"), "the file");
+
+        // A control character of the input is written as an escape.
+        let escape = SMALL.replace("\"name\"", "\"\\u001b[31mred\\u0007\": 1, \"name\"");
+        let reason = syntax(&escape);
+        assert!(reason.contains("\\u{1b}[31mred\\u{7}"), "{reason}");
+        assert!(!reason.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn a_line_has_the_smaller_stack_and_the_antes_in_its_pot() {
+        // Stacks of 1,500 and 1,000 with an ante of 10. After a raise to
+        // 250, a raise to 750 and a call, both seats have put in 760: the
+        // pot is 1,520, and the big blind has 240 left, the small blind
+        // 740.
+        let text = SMALL.replace(
+            "{ \"stacks\": [2000, 2000] }",
+            "{ \"stacks\": [1500, 1000], \"ante\": 10 }",
+        );
+        let iteration = Iteration::parse(&text).unwrap();
+        let line = iteration
+            .lines()
+            .iter()
+            .find(|line| line.text() == "raise:250,raise:750,call")
+            .unwrap();
+        assert_eq!((line.pot(), line.stack()), (1_520, 240));
+        let job = iteration
+            .job(1, line, ["any", "any"], iteration.flops())
+            .unwrap();
+        let config = job.tree().config();
+        assert_eq!(
+            (config.starting_pot(), config.effective_stack()),
+            (1_520, 240)
+        );
+        // The other way round: the small blind has the smaller stack.
+        let text = SMALL.replace(
+            "{ \"stacks\": [2000, 2000] }",
+            "{ \"stacks\": [1000, 1500], \"ante\": 10 }",
+        );
+        let iteration = Iteration::parse(&text).unwrap();
+        let line = &iteration.lines()[0];
+        assert_eq!(
+            (line.text(), line.pot(), line.stack()),
+            ("raise:250,call", 520, 740)
+        );
+    }
+
+    #[test]
+    fn two_limits_do_not_change_the_results_of_an_iteration() {
+        let base = Iteration::parse(SMALL).unwrap();
+        let same = |from: &str, to: &str| {
+            let text = SMALL.replace(from, to);
+            assert_ne!(text, SMALL, "{from}");
+            let other = Iteration::parse(&text).unwrap();
+            assert_ne!(other, base);
+            base.same_results(&other) && other.same_results(&base)
+        };
+        // The memory limit of a flop and the limit of the nodes.
+        assert!(same(
+            "\"flops\"",
+            "\"postflop\": { \"solve\": { \"memory_limit\": 5000000000 } }, \"flops\""
+        ));
+        assert!(same("[2000, 2000] }", "[2000, 2000], \"max_nodes\": 500 }"));
+        // Anything else changes a result or what a pack states.
+        for (from, to) in [
+            (
+                "\"flops\"",
+                "\"postflop\": { \"solve\": { \"target\": 0.01 } }, \"flops\"",
+            ),
+            ("\"flops\"", "\"rounds\": 3, \"flops\""),
+            ("\"flops\"", "\"target\": 0.5, \"flops\""),
+            ("\"flops\"", "\"description\": \"Another text.\", \"flops\""),
+            ("[2000, 2000] }", "[2000, 2000], \"target\": 0.01 }"),
+            ("\"8h 8d 3c\"", "\"8h 8d 2c\""),
+        ] {
+            assert!(!same(from, to), "{to}");
+        }
+        assert!(base.same_results(&base));
+        assert!(!base.identity().contains("max_nodes"));
     }
 
     #[test]

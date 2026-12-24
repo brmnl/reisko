@@ -37,6 +37,19 @@ pub struct FlopSample {
 }
 
 impl FlopSample {
+    /// The smallest number of flops of a sample whose standard errors are
+    /// of about the right size.
+    ///
+    /// The error of a sample is estimated from the same flops as the
+    /// value, and with few flops that estimate is too small. In a test
+    /// with samples from a set of 45 solved flops, the share of the class
+    /// values within one, two and three stated errors of the value of all
+    /// 45 flops was 63, 93 and 99 percent with 25 flops, 66, 90 and 96
+    /// percent with 10 flops, 60, 82 and 92 percent with 5 flops, and 38, 55
+    /// and 63 percent with 2 flops. A normal error gives 68, 95 and 99.7
+    /// percent.
+    pub const RELIABLE: usize = 10;
+
     /// Creates a sample of `drawn` flops from a set of `population` flops,
     /// or returns `None` if the sample is empty or larger than the set.
     #[must_use]
@@ -76,6 +89,15 @@ impl FlopSample {
     pub const fn is_complete(&self) -> bool {
         self.drawn == self.population
     }
+
+    /// Returns `true` if the sample is too small for the standard errors
+    /// of [`ClassValues`] to be relied on: it has fewer than
+    /// [`FlopSample::RELIABLE`] flops and does not hold every flop of its
+    /// set. The standard errors of such a sample are too small.
+    #[must_use]
+    pub const fn is_small(&self) -> bool {
+        !self.is_complete() && self.drawn < FlopSample::RELIABLE
+    }
 }
 
 /// The value of every hand class of both players at the start of the flop,
@@ -103,10 +125,15 @@ impl FlopSample {
 /// hand counts with `x = 0`: such flops are a part of `n` also if the pack
 /// does not hold them.
 ///
-/// The error is 0 for a sample that holds every flop of its set, and it is
-/// not known for a sample of one flop. It is an estimate from the same
-/// flops as the value. With few flops it is rough, and a ratio of sums has
-/// a bias of the order of `1 / n` that the error does not count.
+/// The error is 0 only for a sample that holds every flop of its set. It is
+/// not stated, `None`, for a sample of one flop, and for a hand class that
+/// has hands on fewer than two flops of the sample: one flop shows no
+/// spread. [`ClassValues::unstated`] lists these classes.
+///
+/// The error is an estimate from the same flops as the value. With few
+/// flops it is too small: see [`FlopSample::RELIABLE`] and
+/// [`FlopSample::is_small`]. A ratio of sums also has a bias of the order
+/// of `1 / n` that the error does not count.
 ///
 /// The error states how far the value of the sample is from the value of
 /// all flops of the set, for the strategies of the pack. It says nothing
@@ -158,6 +185,21 @@ impl ClassValues {
     #[must_use]
     pub fn share(&self, position: Position, class: HandClass) -> f64 {
         self.shares[position.index()][class_index(class)]
+    }
+
+    /// Returns the hand classes of a player that the pack has a value for
+    /// and no standard error: every such class for a sample of one flop of
+    /// several, and otherwise the classes with hands on fewer than two
+    /// flops of the sample.
+    #[must_use]
+    pub fn unstated(&self, position: Position) -> Vec<HandClass> {
+        HandClass::all()
+            .into_iter()
+            .filter(|class| {
+                self.value(position, *class).is_some()
+                    && self.standard_error(position, *class).is_none()
+            })
+            .collect()
     }
 
     /// Returns the largest standard error of a hand class of a player, or
@@ -266,8 +308,16 @@ impl Library {
                         (sum - value * weight) * (sum - value * weight)
                     })
                     .sum();
-                errors[player][class] =
-                    variance_factor(sample).map(|factor| (factor * squares).sqrt() / weight);
+                // A class with hands on fewer than two flops of the sample
+                // shows no spread: its error cannot be stated, and it is not
+                // 0 unless the sample holds every flop.
+                let seen = flops
+                    .iter()
+                    .filter(|flop| flop[player][class].1 > 0.0)
+                    .count();
+                errors[player][class] = variance_factor(sample)
+                    .filter(|_| sample.is_complete() || seen >= 2)
+                    .map(|factor| (factor * squares).sqrt() / weight);
             }
             let total: f64 = shares[player].iter().sum();
             if total > 0.0 {
