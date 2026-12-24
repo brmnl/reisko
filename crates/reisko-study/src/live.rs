@@ -12,6 +12,7 @@ use crate::evaluate::{
 };
 use crate::library::{DecisionPoint, Library, StudyError};
 use crate::range_view::{HandRow, RangeView, Viewed};
+use crate::translate::bet_to_match;
 
 /// The limits of a live solve.
 ///
@@ -210,7 +211,9 @@ impl TurnSolve {
         let mut translations = Vec::new();
         let lines = (&spot.turn_line[..], spot.river, &spot.river_line[..]);
         Ok(match self.locate(lines, spot.off_tree, &mut translations) {
-            Ok((node, dealt)) => self.decision(spot, node, &dealt, translations),
+            Ok((node, dealt, street_start)) => {
+                self.decision(spot, node, (&dealt, street_start), translations)
+            }
             Err(reason) => Evaluated::NotCovered(reason),
         })
     }
@@ -224,10 +227,12 @@ impl TurnSolve {
         (turn_line, river, river_line): (&[Action], Option<Card>, &[Action]),
         off_tree: OffTree,
         translations: &mut Vec<Translation>,
-    ) -> Result<(NodeId, Vec<Card>), NotCovered> {
+    ) -> Result<(NodeId, Vec<Card>, u32), NotCovered> {
         let tree = self.solver.subgame().tree();
         let mut node: NodeId = 0;
         let mut dealt: Vec<Card> = Vec::new();
+        // What each player had put in when the street began.
+        let mut street_start = 0;
         let steps = turn_line.iter().map(|action| (action, false));
         let steps = steps.chain(river_line.iter().map(|action| (action, true)));
         let mut place = 0;
@@ -242,6 +247,7 @@ impl TurnSolve {
                         return Err(NotCovered::Line(place));
                     }
                     dealt.push(river);
+                    street_start = tree_node.invested(Position::OutOfPosition);
                     node = *child;
                 }
                 NodeKind::Decision {
@@ -255,12 +261,15 @@ impl TurnSolve {
                         if river.is_some() && dealt.is_empty() {
                             return Err(NotCovered::Line(place));
                         }
-                        return Ok((node, dealt));
+                        return Ok((node, dealt, street_start));
                     };
                     if on_river == dealt.is_empty() {
                         return Err(NotCovered::Line(place));
                     }
-                    let chips = (tree_node.pot(), to_call(tree_node, *player));
+                    let chips = (
+                        tree_node.pot(),
+                        bet_to_match(tree_node, *player, street_start),
+                    );
                     let (index, translated) =
                         resolve(actions, chips, played, off_tree).ok_or(NotCovered::Line(place))?;
                     if translated {
@@ -310,7 +319,7 @@ impl TurnSolve {
             river.map(|(card, _)| card),
             river.map_or(&[][..], |(_, line)| line),
         );
-        let (node, dealt) = match self.locate(lines, OffTree::NotCovered, &mut Vec::new()) {
+        let (node, dealt, _) = match self.locate(lines, OffTree::NotCovered, &mut Vec::new()) {
             Ok(found) => found,
             Err(reason) => return Ok(Viewed::NotCovered(reason)),
         };
@@ -354,7 +363,7 @@ impl TurnSolve {
         &self,
         spot: &LaterSpot,
         node: NodeId,
-        dealt: &[Card],
+        (dealt, street_start): (&[Card], u32),
         translations: Vec<Translation>,
     ) -> Evaluated {
         let subgame = self.solver.subgame();
@@ -385,7 +394,7 @@ impl TurnSolve {
             node,
             player,
             pot: tree_node.map_or(0, reisko_tree::Node::pot),
-            to_call: tree_node.map_or(0, |tree_node| to_call(tree_node, player)),
+            facing: tree_node.map_or(0, |tree_node| bet_to_match(tree_node, player, street_start)),
         };
         let asked = Asked {
             selected: spot.selected,
@@ -408,12 +417,6 @@ type Step<'a> = (&'a DecisionPoint, usize);
 
 /// The hands of a player with their weights.
 type Weighted = Vec<([Card; 2], f64)>;
-
-/// Returns the chips that a player has to add to call at a node.
-fn to_call(node: &reisko_tree::Node, player: Position) -> u32 {
-    node.invested(player.opponent())
-        .saturating_sub(node.invested(player))
-}
 
 /// The result of [`Library::solve_turn`].
 #[derive(Debug)]

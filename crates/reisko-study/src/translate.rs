@@ -1,6 +1,6 @@
 //! Translation of a bet that is not in the tree to a size of the tree.
 
-use reisko_tree::Action;
+use reisko_tree::{Action, Position};
 
 /// How a bet maps to the sizes of a tree: the two sizes around it and the
 /// probability of the smaller one.
@@ -108,18 +108,37 @@ pub fn pseudo_harmonic(pot: u32, sizes: &[u32], bet: u32) -> Option<Mapping> {
 }
 
 /// Returns `true` if a played action can be taken at a decision where the
-/// player has to add `to_call` chips to call.
+/// bet to match is `facing`: the chips that the other player has put in on
+/// the street, or 0 if there is no bet.
 ///
-/// A bet needs chips and no bet to face. A raise needs a bet to face and
-/// more chips than the call. An all-in needs chips. A fold, a check and a
-/// call can always be asked for, and stand only for themselves.
+/// A bet needs chips and no bet to face. A raise states the chips of the
+/// player on the street after it, as in a betting tree. It needs a bet to
+/// face and more chips than that bet: a raise to the bet or less is a
+/// call or less. An all-in needs chips. A fold, a check and a call can
+/// always be asked for, and stand only for themselves.
 #[must_use]
-pub const fn can_be_played(played: Action, to_call: u32) -> bool {
+pub const fn can_be_played(played: Action, facing: u32) -> bool {
     match played {
         Action::Fold | Action::Check | Action::Call => true,
-        Action::Bet(chips) => chips > 0 && to_call == 0,
-        Action::Raise(chips) => to_call > 0 && chips > to_call,
+        Action::Bet(chips) => chips > 0 && facing == 0,
+        Action::Raise(chips) => facing > 0 && chips > facing,
         Action::AllIn(chips) => chips > 0,
+    }
+}
+
+/// Returns the bet that a player has to match at a node of a betting tree,
+/// as chips of the other player on the street, or 0 if there is no bet.
+///
+/// `street_start` holds the chips that each player had put in when the
+/// street of the node began, counted from the start of the tree: 0 for the
+/// first street of a tree.
+#[must_use]
+pub const fn bet_to_match(node: &reisko_tree::Node, player: Position, street_start: u32) -> u32 {
+    let other = node.invested(player.opponent());
+    if other > node.invested(player) {
+        other.saturating_sub(street_start)
+    } else {
+        0
     }
 }
 
@@ -210,11 +229,15 @@ mod tests {
         assert!(can_be_played(Action::Bet(50), 0));
         assert!(!can_be_played(Action::Bet(0), 0));
         assert!(!can_be_played(Action::Bet(50), 33));
-        // A raise needs a bet to face and more chips than the call.
+        // A raise needs a bet to face and more chips on the street than
+        // that bet, whatever the player has put in before.
         assert!(can_be_played(Action::Raise(100), 33));
         assert!(!can_be_played(Action::Raise(33), 33));
         assert!(!can_be_played(Action::Raise(20), 33));
         assert!(!can_be_played(Action::Raise(100), 0));
+        assert!(can_be_played(Action::Raise(117), 116));
+        assert!(!can_be_played(Action::Raise(116), 116));
+        assert!(!can_be_played(Action::Raise(84), 116));
         assert!(can_be_played(Action::AllIn(400), 0) && can_be_played(Action::AllIn(400), 33));
         assert!(!can_be_played(Action::AllIn(0), 0));
         assert!(can_be_played(Action::Fold, 0) && can_be_played(Action::Call, 0));

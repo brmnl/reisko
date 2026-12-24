@@ -1,4 +1,6 @@
 use reisko_job::Job;
+
+use crate::translate::bet_to_match;
 use reisko_reader::{PackReader, ReaderError};
 use reisko_tree::{Action, NodeId, NodeKind, Position, Street};
 
@@ -41,6 +43,7 @@ pub struct DecisionPoint {
     player: Position,
     pot: u32,
     to_call: u32,
+    facing: u32,
     actions: Vec<Action>,
     children: Vec<NodeId>,
     line: Vec<Action>,
@@ -70,6 +73,15 @@ impl DecisionPoint {
     #[must_use]
     pub const fn to_call(&self) -> u32 {
         self.to_call
+    }
+
+    /// Returns the bet that the player has to match, as the chips that the
+    /// other player has put in on the flop, or 0 if there is no bet to
+    /// face. A raise of the tree states the chips of the player on the
+    /// street after it, and is above this number.
+    #[must_use]
+    pub const fn facing(&self) -> u32 {
+        self.facing
     }
 
     /// Returns the actions of the decision, in the order of the tree.
@@ -193,6 +205,8 @@ fn flop_decisions(job: &Job) -> Vec<DecisionPoint> {
             to_call: node
                 .invested(player.opponent())
                 .saturating_sub(node.invested(*player)),
+            // The tree of a pack starts on the flop.
+            facing: bet_to_match(node, *player, 0),
             actions: actions.clone(),
             children: children.clone(),
             line,

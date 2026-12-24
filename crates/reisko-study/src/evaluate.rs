@@ -22,8 +22,8 @@ pub enum OffTree {
     /// A raise is compared by the chips that the player has put in on the
     /// street after it. An all-in of the tree counts as its largest size.
     /// A size that cannot be played is not translated: a bet of no chips,
-    /// a bet where there is a bet to face, and a raise that is not more
-    /// than a call.
+    /// a bet where there is a bet to face, and a raise to no more chips
+    /// than the bet that it faces.
     /// The result of an evaluation lists every translation and is marked
     /// as approximate.
     Translate,
@@ -465,7 +465,7 @@ fn best(actions: &[ActionResult]) -> usize {
 /// the tree stands for it.
 pub(crate) fn resolve(
     actions: &[Action],
-    (pot, to_call): (u32, u32),
+    (pot, facing): (u32, u32),
     played: Action,
     off_tree: OffTree,
 ) -> Option<(usize, bool)> {
@@ -474,7 +474,7 @@ pub(crate) fn resolve(
     }
     // An action that cannot be taken here stands for nothing: a bet of no
     // chips, a bet into a bet, or a raise that is not more than a call.
-    let chips = sized(played).filter(|_| can_be_played(played, to_call))?;
+    let chips = sized(played).filter(|_| can_be_played(played, facing))?;
     // The same chips under another name: a bet of all chips is the all-in.
     if let Some(index) = actions
         .iter()
@@ -508,7 +508,7 @@ impl Library {
         for (place, &played) in spot.line.iter().enumerate() {
             let (index, translated) = resolve(
                 point.actions(),
-                (point.pot(), point.to_call()),
+                (point.pot(), point.facing()),
                 played,
                 spot.off_tree,
             )
@@ -612,7 +612,7 @@ impl Library {
             node: point.node(),
             player: point.player(),
             pot: point.pot(),
-            to_call: point.to_call(),
+            facing: point.facing(),
         };
         let asked = Asked {
             selected: spot.selected,
@@ -628,8 +628,9 @@ pub(crate) struct Place {
     pub(crate) node: NodeId,
     pub(crate) player: Position,
     pub(crate) pot: u32,
-    /// The chips that the player has to add to call.
-    pub(crate) to_call: u32,
+    /// The bet to match: the chips of the other player on the street, or
+    /// 0 if there is no bet.
+    pub(crate) facing: u32,
 }
 
 /// What a spot asks about the decision.
@@ -672,7 +673,7 @@ pub(crate) fn assemble(
         Some(played) => {
             let tree: Vec<Action> = actions.iter().map(|result| result.action).collect();
             let Some((index, translated)) =
-                resolve(&tree, (place.pot, place.to_call), played, asked.off_tree)
+                resolve(&tree, (place.pot, place.facing), played, asked.off_tree)
             else {
                 return Evaluated::NotCovered(NotCovered::Selected);
             };
