@@ -291,7 +291,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |
 | `reisko-values` | The position-value interface and its estimate implementation. The implementation from a library is in `reisko-study` | `reisko-ranges`, `reisko-pushfold` |
 | `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-store`, `reisko-job`, `reisko-values`, `reisko-postflop`, `reisko-cfr`, `reisko-tree`, `reisko-ranges`, `reisko-eval`, `reisko-cards` |
-| `reisko-player` | Strategy player, bet-size translation, style profiles | `reisko-study`, `reisko-preflop`, `reisko-values`, `reisko-ranges`, `reisko-tree`, `reisko-cards` |
+| `reisko-player` | Strategy player, bet-size translation, style profiles, rules for pots without a solution | `reisko-study`, `reisko-preflop`, `reisko-values`, `reisko-ranges`, `reisko-tree`, `reisko-eval`, `reisko-cards` |
 | `reisko-cli` | Command-line tools (installs the `reisko` command): solve, generate library, inspect, verify, benchmark | all |
 
 Data flow: generation (`reisko-cli` over `reisko-postflop` and `reisko-preflop`) writes packs through `reisko-store`; applications read them with `reisko-reader`, call `reisko-postflop` for live subgames, `reisko-pushfold` for short stacks, `reisko-study` for drills and study views, and `reisko-player` for training opponents.
