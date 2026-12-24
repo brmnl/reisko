@@ -207,6 +207,8 @@ fn sum_of(reach: &[f64], hands: &[u16]) -> f64 {
 pub(crate) struct Removal<'a> {
     /// The sum over all hands.
     total: f64,
+    /// The part of the total below which a difference is not trusted.
+    floor: f64,
     /// The sum over the hands that contain each card.
     by_card: [f64; Card::COUNT],
     /// The bits of the two cards of each hand of the other player.
@@ -228,8 +230,10 @@ impl Removal<'_> {
         for (sum, bounds) in by_card.iter_mut().zip(other.card_start.windows(2)) {
             *sum = sum_of(reach, &other.with_card[bounds[0]..bounds[1]]);
         }
+        let total = sum(reach);
         Removal {
-            total: sum(reach),
+            total,
+            floor: total * NEARLY_CANCELED,
             by_card,
             masks: &other.masks,
             reaching: OnceCell::new(),
@@ -256,13 +260,19 @@ impl Removal<'_> {
         let [a, b] = own.ids[index];
         let twin = own.twin[index].map_or(0.0, |twin| reach[twin]);
         let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
-        if rest > self.total * NEARLY_CANCELED {
+        if rest > self.floor {
             return rest;
         }
+        self.counted(own.masks[index], reach)
+    }
+
+    /// Adds up the reach of the hands that share no card with a hand, one
+    /// by one. This is the rare path of [`Removal::compatible`].
+    #[cold]
+    fn counted(&self, held: u64, reach: &[f64]) -> f64 {
         if self.total <= 0.0 {
             return 0.0;
         }
-        let held = own.masks[index];
         let reaching = self.reaching.get_or_init(|| {
             (0..reach.len())
                 .filter(|&hand| reach[hand] > 0.0)
@@ -435,7 +445,8 @@ pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], v
     // The steps of the sweep whose hand has a reach, listed when the first
     // hand is valued one by one.
     let mut reaching: Option<Vec<u16>> = None;
-    for ((value, reader), cards) in values.iter_mut().zip(&sweep.readers).zip(&sweep.cards) {
+    let floor = total * NEARLY_CANCELED;
+    for (hand, (value, reader)) in values.iter_mut().zip(&sweep.readers).enumerate() {
         let at = |place: u16| trail[usize::from(place)];
         // The reach of the hands up to a point that share no card with the
         // player's hand.
@@ -447,33 +458,49 @@ pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], v
         let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
         let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
         *value = win * weaker + tie * (not_stronger - weaker) + lose * (all - not_stronger);
-        if total > 0.0 && all <= total * NEARLY_CANCELED {
-            let steps = reaching.get_or_insert_with(|| {
-                (0..sweep.order.len())
-                    .filter(|&step| reach[usize::from(sweep.order[step].hand)] > 0.0)
-                    .map(short)
-                    .collect()
-            });
-            // The steps below `weaker / 3` are weaker hands, those below
-            // `not_stronger / 3` are equal, and the rest are stronger.
-            let mut sums = [0.0; 3];
-            for &step in steps.iter() {
-                let swept = sweep.order[usize::from(step)];
-                if swept.cards.iter().any(|card| cards.contains(card)) {
-                    continue;
-                }
-                let kind = if 3 * step < reader.weaker {
-                    0
-                } else if 3 * step < reader.not_stronger {
-                    1
-                } else {
-                    2
-                };
-                sums[kind] += reach[usize::from(swept.hand)];
-            }
-            *value = win * sums[0] + tie * sums[1] + lose * sums[2];
+        if all <= floor && total > 0.0 {
+            *value = counted_showdown(payoffs, sweep, reach, hand, &mut reaching);
         }
     }
+}
+
+/// Values a showdown for one hand of the player by adding up the hands
+/// that it can meet one by one. This is the rare path of
+/// [`showdown_values`].
+#[cold]
+fn counted_showdown(
+    payoffs: [f64; 3],
+    sweep: &Sweep,
+    reach: &[f64],
+    hand: usize,
+    reaching: &mut Option<Vec<u16>>,
+) -> f64 {
+    let steps = reaching.get_or_insert_with(|| {
+        (0..sweep.order.len())
+            .filter(|&step| reach[usize::from(sweep.order[step].hand)] > 0.0)
+            .map(short)
+            .collect()
+    });
+    let reader = &sweep.readers[hand];
+    let cards = sweep.cards[hand];
+    // The steps below `weaker / 3` are weaker hands, those below
+    // `not_stronger / 3` are equal, and the rest are stronger.
+    let mut sums = [0.0; 3];
+    for &step in steps.iter() {
+        let swept = sweep.order[usize::from(step)];
+        if swept.cards.iter().any(|card| cards.contains(card)) {
+            continue;
+        }
+        let kind = if 3 * step < reader.weaker {
+            0
+        } else if 3 * step < reader.not_stronger {
+            1
+        } else {
+            2
+        };
+        sums[kind] += reach[usize::from(swept.hand)];
+    }
+    payoffs[0] * sums[0] + payoffs[1] * sums[1] + payoffs[2] * sums[2]
 }
 
 #[cfg(test)]
