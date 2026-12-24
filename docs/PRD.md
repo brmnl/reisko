@@ -229,7 +229,7 @@ The targets for postflop subgames refer to a reference game and to reference har
 | River subgame of the reference game, to 0.3% of the pot | under 1 s on one core | 0.14 s: met |
 | Turn-and-river subgame of the reference game, to 0.5% of the pot, the accuracy of a live solve | goal: under 5 s on one core | 17.5 s: a factor of 3.5 above the goal. Four threads do not help yet |
 | The same subgame, memory | under 512 MB | 50 MB: met |
-| Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 7.9 minutes on four busy cores, at best 2.9 minutes on idle cores: a factor of 3 to 8 above the goal |
+| Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 7.9 minutes on four busy cores, with 11.5 minutes of processor time: a factor of 3 to 8 above the goal |
 | The same subgame, memory | under 2 GB | 1.5 GB: met |
 | Flop subgame of the reference game with its raise | no target on the reference hardware: it needs 15.4 GB | not run |
 | Push/fold, heads-up or three-handed, one configuration | under 1 s | 5 ms to 0.8 s: met |
