@@ -26,7 +26,7 @@ use crate::packs::{
     UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
     report_problems, unreadable,
 };
-use crate::work::{check_job_file, flop_name, shown, write_file};
+use crate::work::{check_job_file, flop_name, shown, write_file, write_new_file};
 
 /// The result of `split` as it is written.
 #[derive(Debug, Serialize)]
@@ -370,12 +370,19 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     Pack::parse(&bytes).map_err(|error| store(&error))?;
     // The reports are checked before anything is written.
     let report = merged_report(&parts, &job, &date, &version)?;
-    write_file(&args.out, &bytes)?;
+    // Without --overwrite a pack or a report that appeared since the start
+    // is not replaced.
+    let write = if args.overwrite {
+        write_file
+    } else {
+        write_new_file
+    };
+    write(&args.out, &bytes)?;
 
     let report_file = match &report {
         Some(report) => {
             let path = report_path(&args.out);
-            write_file(&path, report.text()?.as_bytes())?;
+            write(&path, report.text()?.as_bytes())?;
             Some(shown(&path))
         }
         None => None,

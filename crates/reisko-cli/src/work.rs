@@ -14,8 +14,12 @@
 //!
 //! Every file is written under a temporary name and renamed when it is
 //! complete, so a run that is stopped leaves no half-written part.
+//!
+//! The file `lock` keeps two runs apart: a run holds a lock on it for as
+//! long as it lives. The operating system drops the lock when the process
+//! ends, so a run that is killed leaves no lock behind.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -28,7 +32,7 @@ use serde_json::json;
 
 use crate::SCHEMA;
 use crate::error::CliError;
-use crate::packs::{UNREADABLE, unreadable};
+use crate::packs::{UNREADABLE, quoted, unreadable};
 
 /// The file with the state of a work directory.
 const STATE_FILE: &str = "state.json";
@@ -41,6 +45,12 @@ const PART_SUFFIX: &str = ".part";
 
 /// The end of the name of a file that is being written.
 const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// The file that a run locks for as long as it uses a work directory.
+const LOCK_FILE: &str = "lock";
+
+/// The reason for a work directory that another run holds.
+const IN_USE: &str = "the work directory is in use by another run";
 
 /// The largest state file in bytes that is read.
 const MAX_STATE_BYTES: u64 = 4_096;
@@ -83,21 +93,80 @@ pub(crate) fn shown(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// Returns the name under which this process writes a file before it
+/// renames it: the name of the file with the number of the process. Two
+/// runs never write the same temporary file, and no run replaces a file of
+/// another name.
+pub(crate) fn temporary_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}{TEMPORARY_SUFFIX}", std::process::id()));
+    PathBuf::from(name)
+}
+
 /// Writes a file under a temporary name and renames it when all bytes are
-/// on the disk.
+/// on the disk. A file of that name is replaced.
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    write_checked(path, bytes, true)
+}
+
+/// Writes a file that must not replace another one: if a file of that name
+/// exists when all bytes are on the disk, nothing is written. The check and
+/// the renaming are two steps, so a file that appears between them is
+/// replaced.
+pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    write_checked(path, bytes, false)
+}
+
+fn write_checked(path: &Path, bytes: &[u8], replace: bool) -> Result<(), CliError> {
     let failed = |source| CliError::Write {
         path: shown(path),
         source,
     };
-    let mut name = path.as_os_str().to_owned();
-    name.push(TEMPORARY_SUFFIX);
-    let temporary = PathBuf::from(name);
-    let mut file = File::create(&temporary).map_err(failed)?;
-    file.write_all(bytes).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
+    let temporary = temporary_path(path);
+    // A file of this name that exists is not ours, and it stays.
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(failed)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&temporary, path).map_err(failed)
+    let renamed = written.map_err(failed).and_then(|()| {
+        if !replace && path.exists() {
+            return Err(CliError::Exists(shown(path)));
+        }
+        fs::rename(&temporary, path).map_err(failed)
+    });
+    if renamed.is_err() {
+        // Nothing is left behind. The first error is the one to report.
+        let _ = fs::remove_file(&temporary);
+    }
+    renamed
+}
+
+/// Takes the lock of a work directory for this process, or says that
+/// another run holds it. The lock is held until the file is closed.
+fn lock(path: &Path) -> Result<File, CliError> {
+    let refused = |reason: String| CliError::Work {
+        path: shown(path),
+        reason,
+    };
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.join(LOCK_FILE))
+        .map_err(|source| CliError::Write {
+            path: shown(&path.join(LOCK_FILE)),
+            source,
+        })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(refused(String::from(IN_USE))),
+        Err(TryLockError::Error(error)) => Err(refused(format!(
+            "the work directory cannot be locked: {error}"
+        ))),
+    }
 }
 
 /// Reads a file of at most `limit` bytes.
@@ -113,6 +182,40 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, io::Error> {
         ));
     }
     Ok(bytes)
+}
+
+/// Returns `true` for the directory of a run that stopped before it wrote
+/// its state: it has no state file, and it holds nothing but the lock,
+/// temporary files and the file of this job. Such a run solved no flop.
+fn unstarted(path: &Path, job: &Job) -> bool {
+    if path.join(STATE_FILE).exists() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let same_job = || {
+            let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
+            read_file(&entry.path(), limit)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|text| Job::parse(&text).ok())
+                .is_some_and(|found| found == *job)
+        };
+        let expected = name == LOCK_FILE
+            || name.ends_with(TEMPORARY_SUFFIX)
+            || (name == JOB_FILE && same_job());
+        if !expected {
+            return false;
+        }
+    }
+    true
 }
 
 /// What a work directory records besides the job.
@@ -160,6 +263,8 @@ pub(crate) struct WorkDir {
     pub(crate) job: Job,
     /// A checksum of the full job, which every part records.
     job_crc: u32,
+    /// The lock of the directory. It is held while this value lives.
+    _lock: File,
 }
 
 impl WorkDir {
@@ -168,6 +273,10 @@ impl WorkDir {
     /// A directory that exists is not touched. If it is the work directory
     /// of this job, the error says how to go on with it. If it holds
     /// another job, the error names that job.
+    ///
+    /// The one exception is a directory of a run that stopped before it
+    /// wrote its state: it is empty, or it holds this job and nothing else.
+    /// Such a directory is used as if it were new.
     pub(crate) fn create(
         path: &Path,
         job: Job,
@@ -183,7 +292,7 @@ impl WorkDir {
             path: job_file.chars().take(MAX_JOB_FILE_CHARS).collect(),
             reason: format!("{reason}; rename the job file"),
         })?;
-        if path.exists() {
+        if path.exists() && !unstarted(path, &job) {
             let reason = match WorkDir::open(path) {
                 Ok(existing) if existing.job == job => format!(
                     "this job was started before; go on with `reisko resume {}`, or remove the \
@@ -195,6 +304,7 @@ impl WorkDir {
                      or remove it",
                     existing.job.name()
                 ),
+                Err(CliError::Work { reason, .. }) if reason == IN_USE => reason,
                 Err(_) => String::from(
                     "the path exists and is not a work directory of this version; give another \
                      directory with --work",
@@ -206,6 +316,7 @@ impl WorkDir {
             path: shown(path),
             source,
         })?;
+        let lock = lock(path)?;
         let state = State {
             schema: SCHEMA,
             kind: String::from("work"),
@@ -225,6 +336,7 @@ impl WorkDir {
             state,
             job,
             job_crc,
+            _lock: lock,
         })
     }
 
@@ -242,8 +354,23 @@ impl WorkDir {
             })?;
             String::from_utf8(bytes).map_err(|_| refused(format!("{name} is not text")))
         };
-        let state: State = serde_json::from_str(&read(STATE_FILE, MAX_STATE_BYTES)?)
-            .map_err(|error| refused(format!("{STATE_FILE} cannot be read: {error}")))?;
+        // A directory without a state file is not locked: it may not be a
+        // work directory, and then nothing is written into it.
+        if path.is_dir() && !path.join(STATE_FILE).exists() {
+            return Err(refused(format!(
+                "the directory has no {STATE_FILE}, so no flop of a job was solved in it; if a \
+                 run stopped right after its start, start the job again with `reisko generate`, \
+                 which uses the directory"
+            )));
+        }
+        // For a path that does not exist, this read fails and names the
+        // file.
+        let state_text = read(STATE_FILE, MAX_STATE_BYTES)?;
+        let lock = lock(path)?;
+        let state: State = serde_json::from_str(&state_text).map_err(|error| {
+            let error = quoted(&error.to_string());
+            refused(format!("{STATE_FILE} cannot be read: {error}"))
+        })?;
         if state.schema != SCHEMA || state.kind != "work" {
             return Err(refused(format!(
                 "{STATE_FILE} is not the state of a work directory"
@@ -253,7 +380,7 @@ impl WorkDir {
             return Err(refused(format!(
                 "the directory was written by version {} and this is version {SOLVER_VERSION}; \
                  a job is finished with the version that started it",
-                state.solver_version
+                quoted(&state.solver_version)
             )));
         }
         crate::date::parse(&state.date)
@@ -271,6 +398,7 @@ impl WorkDir {
             state,
             job,
             job_crc,
+            _lock: lock,
         })
     }
 
@@ -439,6 +567,7 @@ impl WorkDir {
             let name = name.to_string_lossy();
             let ours = name == STATE_FILE
                 || name == JOB_FILE
+                || name == LOCK_FILE
                 || name.ends_with(PART_SUFFIX)
                 || name.ends_with(TEMPORARY_SUFFIX);
             if ours {
@@ -478,5 +607,17 @@ mod tests {
         ] {
             assert!(check_job_file(name).is_err(), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_temporary_file_has_the_number_of_its_process() {
+        let path = temporary_path(Path::new("packs/tiny.pack"));
+        let expected = format!("packs/tiny.pack.{}.tmp", std::process::id());
+        assert_eq!(path, PathBuf::from(expected));
     }
 }

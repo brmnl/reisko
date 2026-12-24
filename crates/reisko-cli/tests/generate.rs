@@ -300,7 +300,10 @@ fn a_resumed_job_gives_the_same_pack_byte_for_byte() -> TestResult {
     });
     assert_eq!(output["flops"], flops);
     assert!(!pack.exists());
-    assert_eq!(files(&work)?, ["4c7dKh.part", "job.json", "state.json"]);
+    assert_eq!(
+        files(&work)?,
+        ["4c7dKh.part", "job.json", "lock", "state.json"]
+    );
     let lines: Vec<&str> = first.stderr.lines().collect();
     assert_eq!(lines.len(), 4, "{}", first.stderr);
     assert_eq!(lines[2], "1 of 3 flops solved");
@@ -367,6 +370,7 @@ fn a_resumed_job_gives_the_same_pack_byte_for_byte() -> TestResult {
             "3c8d8h.part",
             "4c7dKh.part",
             "job.json",
+            "lock",
             "state.json"
         ]
     );
@@ -639,14 +643,20 @@ fn a_flop_that_misses_the_target_is_stored_and_named() -> TestResult {
     assert_eq!(run.stderr.lines().count(), 3, "{}", run.stderr);
     assert!(!strict.exists());
     assert!(!with_suffix(&strict, ".report.json").exists());
-    assert_eq!(files(&work)?, ["4c7dKh.part", "job.json", "state.json"]);
+    assert_eq!(
+        files(&work)?,
+        ["4c7dKh.part", "job.json", "lock", "state.json"]
+    );
 
     // A strict resume fails on the part before it solves anything.
     let run = resume(&work, "--strict")?;
     assert_eq!(run.status, Some(1));
     assert_eq!(run.stderr.lines().last(), Some(message.as_str()));
     assert_eq!(run.stderr.lines().count(), 2, "{}", run.stderr);
-    assert_eq!(files(&work)?, ["4c7dKh.part", "job.json", "state.json"]);
+    assert_eq!(
+        files(&work)?,
+        ["4c7dKh.part", "job.json", "lock", "state.json"]
+    );
 
     // A resume without the flag finishes the job with the same pack.
     result(&resume(&work, "")?)?;
@@ -743,12 +753,12 @@ fn a_part_of_another_run_is_solved_again() -> TestResult {
 
     let pack = directory.join("foreign.pack");
     let work = with_suffix(&pack, ".work");
-    // A finished run that keeps its work directory: the job, the state and
-    // the parts of the three flops.
+    // A finished run that keeps its work directory: the job, the state,
+    // the lock and the parts of the three flops.
     result(&generate(TINY, &pack, "--keep-work")?)?;
     fs::remove_file(&pack)?;
     fs::remove_file(with_suffix(&pack, ".report.json"))?;
-    assert_eq!(files(&work)?.len(), 5);
+    assert_eq!(files(&work)?.len(), 6);
 
     // The same blocks under another solver version, under another date,
     // and with a block in an encoding that no version knows.
@@ -840,5 +850,302 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
     );
     assert!(!other.exists());
     assert!(!with_suffix(&other, ".work").exists());
+    Ok(())
+}
+
+#[test]
+fn an_output_that_cannot_be_written_is_found_before_the_solve() -> TestResult {
+    let directory = directory("output-path")?;
+
+    // The path of the pack is a directory, also with --overwrite.
+    let taken = directory.join("taken.pack");
+    fs::create_dir_all(&taken)?;
+    for arguments in ["", "--overwrite"] {
+        let run = generate(TINY, &taken, arguments)?;
+        refused(&run, 1, "taken.pack: the path of the pack is a directory");
+        // Nothing was solved and nothing was left behind.
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert_eq!(files(&directory)?, ["taken.pack"]);
+    }
+
+    // The directory of the pack cannot be written, and the work directory
+    // is elsewhere.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = directory.join("read-only");
+        fs::create_dir_all(&locked)?;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
+        let work = directory.join("elsewhere.work");
+        let run = generate_in(TINY, &locked.join("tiny.pack"), Some(&work), "")?;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        // A user who may write everywhere does not see this error.
+        if run.status != Some(0) {
+            refused(&run, 1, "tiny.pack: ");
+            assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+            assert!(!work.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn files_next_to_the_pack_are_not_replaced_without_a_flag() -> TestResult {
+    let directory = directory("neighbors")?;
+    let pack = directory.join("tiny.pack");
+    let report = with_suffix(&pack, ".report.json");
+
+    // A report without its pack is refused at the start, like a pack.
+    fs::write(&report, b"an earlier report")?;
+    let run = generate(TINY, &pack, "")?;
+    let message = format!(
+        "error: {} exists already; give --overwrite to replace it\n",
+        report.to_string_lossy()
+    );
+    assert_eq!(
+        (run.status, run.stderr.as_str()),
+        (Some(1), message.as_str())
+    );
+    assert_eq!(fs::read(&report)?, b"an earlier report");
+    assert_eq!(files(&directory)?, ["tiny.pack.report.json"]);
+    fs::remove_file(&report)?;
+
+    // A file with the name that an earlier version wrote the pack under
+    // first is not touched. Temporary files have a name of their process.
+    let neighbor = with_suffix(&pack, ".tmp");
+    fs::write(&neighbor, b"not ours")?;
+    result(&generate(TINY, &pack, "")?)?;
+    assert_eq!(fs::read(&neighbor)?, b"not ours");
+    assert_eq!(
+        files(&directory)?,
+        ["tiny.pack", "tiny.pack.report.json", "tiny.pack.tmp"]
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_pack_that_appears_during_a_run_is_not_replaced() -> TestResult {
+    let directory = directory("appears")?;
+    let pack = directory.join("late.pack");
+    let work = with_suffix(&pack, ".work");
+
+    // The tiny job with six flops, so that the run goes on for a while
+    // after its first flop.
+    let flops = "\"flops\": [\"Ks 7d 4c\", \"2c 3d 4h\", \"2c 3d 5h\", \"2c 3d 6h\", \"2c 4d 6h\", \
+                 \"2c 5d 7h\"]";
+    let text = TINY_TEXT.replace(
+        "\"flops\": [\"Ks 7d 4c\", \"8h 8d 3c\", \"Ts 9s 2s\"]",
+        flops,
+    );
+    assert_ne!(text, TINY_TEXT);
+    assert_eq!(Job::parse(&text)?.flops().len(), 6);
+    let job = directory.join("six.json");
+    fs::write(&job, text)?;
+    let job = job.to_string_lossy().into_owned();
+
+    // The run starts without a pack in its way. When its first flop is
+    // solved, five flops are left, and a pack appears under its name.
+    let child = std::process::Command::new(common::REISKO)
+        .args(["generate", &job, "--out"])
+        .arg(&pack)
+        .args(["--date", DATE, "--threads", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let first_part = work.join("4c7dKh.part");
+    let waiting = std::time::Instant::now();
+    while !first_part.exists() {
+        assert!(waiting.elapsed().as_secs() < 60, "no flop was solved");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    fs::write(&pack, b"appeared")?;
+    let output = child.wait_with_output()?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(String::from_utf8(output.stdout)?, "");
+    let message = format!(
+        "error: {} exists already; give --overwrite to replace it",
+        pack.to_string_lossy()
+    );
+    assert_eq!(stderr.lines().last(), Some(message.as_str()));
+    // The pack that appeared is as it was, no temporary file is left, and
+    // the solved flops are kept for a resume.
+    assert_eq!(fs::read(&pack)?, b"appeared");
+    assert_eq!(
+        files(&directory)?,
+        ["late.pack", "late.pack.work", "six.json"]
+    );
+    // The job, the state, the lock and the parts of the six flops.
+    assert_eq!(files(&work)?.len(), 9);
+    let output = result(&resume(&work, "--overwrite")?)?;
+    assert_eq!(output["flops"]["solved_in_this_run"], json!(0));
+    assert_eq!(output["complete"], json!(true));
+    assert_eq!(Pack::parse(&fs::read(&pack)?)?.entries().len(), 6 * 8);
+    Ok(())
+}
+
+#[test]
+fn resume_takes_a_work_directory_with_a_separator_at_its_end() -> TestResult {
+    let directory = directory("trailing-separator")?;
+    let (whole_pack, _) = uninterrupted(&directory)?;
+    let pack = directory.join("slash.pack");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+    let work = format!("{}/", with_suffix(&pack, ".work").to_string_lossy());
+    let run = reisko_args(&["resume", &work, "--threads", "2"])?;
+    let output = result(&run)?;
+    assert_eq!(output["complete"], json!(true), "{run:?}");
+    assert_eq!(output["pack"], json!(pack.to_string_lossy()));
+    assert_eq!(fs::read(&pack)?, whole_pack);
+
+    // A name without the ending still needs --out.
+    let other = directory.join("other");
+    result(&generate_in(
+        TINY,
+        &directory.join("o.pack"),
+        Some(&other),
+        "--max-flops 1",
+    )?)?;
+    let work = format!("{}/", other.to_string_lossy());
+    let run = reisko_args(&["resume", &work, "--threads", "2"])?;
+    refused(&run, 1, "the name does not end with .work");
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_is_used_by_one_run_at_a_time() -> TestResult {
+    let directory = directory("locked")?;
+    let pack = directory.join("locked.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+
+    // This test holds the lock that a run takes.
+    let lock = fs::File::options().write(true).open(work.join("lock"))?;
+    lock.try_lock()?;
+    let before = files(&work)?;
+    let run = resume(&work, "")?;
+    let message = format!(
+        "error: {}: the work directory is in use by another run\n",
+        work.to_string_lossy()
+    );
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert_eq!(run.stderr, message);
+    let run = generate(TINY, &pack, "")?;
+    assert_eq!(
+        (run.status, run.stderr.as_str()),
+        (Some(1), message.as_str())
+    );
+    assert_eq!(files(&work)?, before);
+    assert!(!pack.exists());
+
+    // When the lock is dropped, as it is when a process ends, the job goes
+    // on. The file of the lock stays and is no lock by itself.
+    drop(lock);
+    assert!(work.join("lock").exists());
+    // Another test of this program can start a command at the same time.
+    // Between its fork and the start of that command, the new process has
+    // a copy of the lock, so the lock can outlive the drop for a moment.
+    let mut run = resume(&work, "")?;
+    for _ in 0..500 {
+        if run.status == Some(0) {
+            break;
+        }
+        assert_eq!(run.stderr, message);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        run = resume(&work, "")?;
+    }
+    result(&run)?;
+    assert!(pack.exists());
+    assert!(!work.exists());
+    Ok(())
+}
+
+#[test]
+fn a_run_that_stopped_before_its_state_was_written_starts_again() -> TestResult {
+    let directory = directory("unstarted")?;
+    let (whole_pack, _) = uninterrupted(&directory)?;
+
+    // A work directory as a run leaves it that stops after it wrote the
+    // job: no state file yet.
+    let pack = directory.join("stopped.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+    fs::remove_file(work.join("state.json"))?;
+    fs::remove_file(work.join("4c7dKh.part"))?;
+    assert_eq!(files(&work)?, ["job.json", "lock"]);
+
+    // `resume` cannot go on without the state, and says what to do.
+    let run = resume(&work, "")?;
+    refused(&run, 1, "the directory has no state.json");
+    refused(&run, 1, "start the job again with `reisko generate`");
+    assert_eq!(files(&work)?, ["job.json", "lock"]);
+
+    // `generate` of the same job uses the directory.
+    result(&generate(TINY, &pack, "")?)?;
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert!(!work.exists());
+
+    // An empty directory is used too.
+    let pack = directory.join("empty.pack");
+    fs::create_dir_all(with_suffix(&pack, ".work"))?;
+    result(&generate(TINY, &pack, "")?)?;
+    assert_eq!(fs::read(&pack)?, whole_pack);
+
+    // The directory of another job, or one with other files, is not.
+    let pack = directory.join("other.pack");
+    let work = with_suffix(&pack, ".work");
+    let other = job_with_a_miss(&directory)?;
+    result(&generate(&other, &pack, "--max-flops 1")?)?;
+    fs::remove_file(work.join("state.json"))?;
+    fs::remove_file(work.join("4c7dKh.part"))?;
+    let run = generate(TINY, &pack, "")?;
+    refused(
+        &run,
+        1,
+        "the path exists and is not a work directory of this version",
+    );
+    let pack = directory.join("notes.pack");
+    let work = with_suffix(&pack, ".work");
+    fs::create_dir_all(&work)?;
+    fs::write(work.join("notes.txt"), "not a job")?;
+    let run = generate(TINY, &pack, "")?;
+    refused(
+        &run,
+        1,
+        "the path exists and is not a work directory of this version",
+    );
+    assert_eq!(files(&work)?, ["notes.txt"]);
+    Ok(())
+}
+
+#[test]
+fn a_message_quotes_a_bounded_part_of_a_state_file() -> TestResult {
+    let directory = directory("long-state")?;
+    let pack = directory.join("long.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+    // A state file whose schema is a long text, and one with a long
+    // version. Both are within the size of a state file.
+    let long = "x".repeat(3_000);
+    let state = fs::read_to_string(work.join("state.json"))?;
+    let version = format!("\"solver_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    for (changed, start) in [
+        (
+            state.replace("\"schema\": 1", &format!("\"schema\": \"{long}\"")),
+            "state.json cannot be read: invalid type: string \"xxx",
+        ),
+        (
+            state.replace(&version, &format!("\"solver_version\": \"{long}\"")),
+            "the directory was written by version xxx",
+        ),
+    ] {
+        assert_ne!(changed, state);
+        fs::write(work.join("state.json"), changed)?;
+        let run = resume(&work, "")?;
+        refused(&run, 1, start);
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert!(run.stderr.len() < 600, "{}", run.stderr.len());
+    }
     Ok(())
 }

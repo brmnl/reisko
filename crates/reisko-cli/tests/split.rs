@@ -617,3 +617,64 @@ fn merge_checks_the_name_of_the_job_file() -> TestResult {
     assert!(!out.exists());
     Ok(())
 }
+
+#[test]
+fn merge_quotes_a_bounded_part_of_a_manifest_and_a_report() -> TestResult {
+    let directory = directory("merge-quotes")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+
+    // A part whose manifest states a solver version of 3,000 characters.
+    let bytes = fs::read(&packs[1])?;
+    let pack = Pack::parse(&bytes)?;
+    let info = common::restated(pack.manifest().info(), &"9".repeat(3_000), DATE);
+    let mut writer = PackWriter::new();
+    for (key, block) in pack.blocks() {
+        writer.add(key, block.to_vec())?;
+    }
+    let part = copy_part(&packs[1], "version.pack")?;
+    fs::write(&part, writer.finish(&info)?)?;
+    let run = merge(&[&packs[0], &part], &out, "")?;
+    refused(&run, "the pack states the solver version ");
+    assert!(run.stderr.len() < 1_000, "{}", run.stderr.len());
+    assert!(!out.exists());
+
+    // A part whose report is not a report: a text of 300,000 characters.
+    let part = copy_part(&packs[1], "long.pack")?;
+    let long = format!("{{\"schema\": \"{}\"}}", "x".repeat(300_000));
+    fs::write(with_suffix(&part, ".report.json"), long)?;
+    let run = merge(&[&packs[0], &part], &out, "")?;
+    refused(
+        &run,
+        "long.pack.report.json is not a report: invalid type: string \"xxx",
+    );
+    assert!(run.stderr.len() < 2_000, "{}", run.stderr.len());
+    assert!(!out.exists());
+    Ok(())
+}
+
+#[test]
+fn merge_does_not_replace_a_report_without_a_flag() -> TestResult {
+    let directory = directory("merge-neighbors")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+    fs::write(&report, b"an earlier report")?;
+    let run = merge(&[&packs[0], &packs[1]], &out, "")?;
+    refused(
+        &run,
+        "merged.pack.report.json exists already; give --overwrite to replace it",
+    );
+    assert_eq!(fs::read(&report)?, b"an earlier report");
+    assert!(!out.exists());
+
+    // The path of the pack is a directory.
+    let taken = directory.join("taken.pack");
+    fs::create_dir_all(&taken)?;
+    let run = merge(&[&packs[0], &packs[1]], &taken, "--overwrite")?;
+    refused(&run, "taken.pack: the path of the pack is a directory");
+
+    result(&merge(&[&packs[0], &packs[1]], &out, "--overwrite")?)?;
+    assert_ne!(fs::read(&report)?, b"an earlier report");
+    Ok(())
+}

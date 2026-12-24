@@ -22,6 +22,9 @@ their defaults with `--help`, and a short form with `-h`.
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
 - If the reader closes standard output early, the command ends quietly.
+- A message about a file that is refused quotes at most 200 characters of
+  the file: of a state file, of a report, and of the solver version and the
+  date of a manifest.
 
 | Exit status | Meaning |
 |---|---|
@@ -337,7 +340,7 @@ reisko estimate jobs/button.json --no-calibration
 | `--sample <COUNT>` | 2 | Flops of each flop type that are measured. |
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
 | `--threads <COUNT>` | all cores | Number of threads of the timed iterations. It replaces `solve.threads` of the job, as it does for `generate`, so the estimate is for the same number of threads. |
-| `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. |
+| `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. The time is computed exactly for counts up to 2^53, and a larger count is rounded to the nearest number that a 64-bit floating-point number can hold. |
 | `--pretty` | off | Indent the JSON. |
 
 The job is read and checked as described above. Then:
@@ -397,13 +400,31 @@ reisko resume packs/button.pack.work --max-flops 100
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. It replaces `solve.threads` of the job. |
 | `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. |
 | `--strict` | off | Fail and write no pack if a flop misses the target. |
-| `--overwrite` | off | Replace the pack if it exists. |
+| `--overwrite` | off | Replace the pack and its report if they exist. |
 | `--keep-work` | off | Keep the work directory after the pack is written. |
 | `--pretty` | off | Indent the JSON. |
 
 The job is read and checked in full before anything runs, including the
-memory of its largest flop. A pack that exists is not replaced without
-`--overwrite`. Then:
+memory of its largest flop. The path of the pack is checked before anything
+runs too:
+
+- A pack or a report `<PACK>.report.json` that exists is not replaced
+  without `--overwrite`.
+- The path is not a directory, its directory exists, and a file can be
+  created in it. For this a file is created next to the pack and removed
+  again.
+- When the pack is written at the end, a pack or a report that appeared in
+  the meantime is not replaced without `--overwrite`. The run then fails,
+  and the work directory keeps the solved flops for `reisko resume`. This
+  last check and the renaming of the file are two steps, so a file that
+  appears between them is replaced.
+
+A file is written under a temporary name and renamed when it is complete.
+The temporary name is the name of the file with the number of the process
+and `.tmp`, such as `button.pack.4711.tmp`. A file of that name that exists
+is not replaced, and the temporary file is removed if writing fails.
+
+Then:
 
 - **One flop at a time.** The flops are solved in the order of the job, each
   with all threads, so the memory of a run is that of one flop.
@@ -465,13 +486,26 @@ The work directory holds what a run needs to go on:
 - `<flop>.part`: one file for every finished flop, such as `2cKdAh.part`. A
   part is a pack with the blocks of one flop. Its manifest holds the
   iterations and the exploitability that the solve reached.
+- `lock`: an empty file. A run holds a lock on it for as long as it uses
+  the directory.
 
 Every file is written under a temporary name and renamed when it is
 complete. A work directory can be copied to another machine.
 
+One run uses a work directory at a time. A second `generate` or `resume`
+on the same directory ends at once with the exit status 1 and a message
+that says that the work directory is in use. The operating system drops
+the lock when a process ends, so a run that was killed leaves no lock
+behind. The file `lock` stays, and by itself it locks nothing.
+
 `generate` does not touch a directory that exists. If it is the work
 directory of the same job, the message says to go on with `reisko resume`.
-If it holds another job, the message names that job.
+If it holds another job, the message names that job. The one exception is
+the directory of a run that stopped before it wrote `state.json`: a
+directory that is empty, or that holds `job.json` of the same job and no
+part. Such a run solved no flop, and `generate` uses the directory as if it
+were new. `resume` cannot go on without `state.json` and says to start the
+job again with `generate`.
 
 ### The report
 
@@ -513,7 +547,7 @@ reisko resume packs/button.pack.work
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<WORK>` | required | The work directory of the job. |
+| `<WORK>` | required | The work directory of the job. A separator at the end of the path is ignored. |
 | `--out <PACK>` | `<WORK>` without `.work` | The path of the pack to write. Needed if the name of the work directory does not end with `.work`. |
 | `--threads`, `--max-flops`, `--strict`, `--overwrite`, `--keep-work`, `--pretty` | | As for `generate`. |
 
@@ -573,7 +607,7 @@ A part is generated, resumed, estimated and verified like every job.
 | `<PACK>...` | required | The packs of the parts, in any order. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--date <DATE>` | the date of the parts | The date of the generation that the manifest records. |
-| `--overwrite` | off | Replace the pack if it exists. |
+| `--overwrite` | off | Replace the pack and its report if they exist. |
 | `--pretty` | off | Indent the JSON. |
 
 `merge` checks every pack in full, as `verify` checks its structure, and
@@ -598,7 +632,8 @@ The pack is then written from the blocks of the parts, with the job that
 was given as its settings. It is the same, byte for byte, as the pack of one
 run of `generate` on the job file with the same date. The manifest records
 the name of the job file that was given to `merge`. Nothing is written if a
-check fails.
+check fails. The path of the pack is checked as `generate` checks it, and
+the pack and its report are written in the same way.
 
 If every pack has its report next to it, the reports are put together to
 the report of the pack, which is then also the same as that of one run.

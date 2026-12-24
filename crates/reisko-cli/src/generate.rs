@@ -9,6 +9,7 @@
 //! This module reads the clock to say how long a flop took and how long the
 //! rest may take. The pack does not depend on it.
 
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -24,7 +25,10 @@ use crate::cli::{GenerateArgs, ResumeArgs, RunArgs};
 use crate::date;
 use crate::error::CliError;
 use crate::input;
-use crate::work::{Outcome, Part, SOLVER_VERSION, WorkDir, flop_name, shown, write_file};
+use crate::work::{
+    Outcome, Part, SOLVER_VERSION, WorkDir, flop_name, shown, temporary_path, write_file,
+    write_new_file,
+};
 
 /// The end of the name of a work directory, after the name of its pack.
 const WORK_SUFFIX: &str = ".work";
@@ -123,11 +127,15 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
     let out = match &args.out {
         Some(out) => out.clone(),
         // The work directory of `x.pack` is `x.pack.work` unless another
-        // one was given.
-        None => shown(&args.work)
-            .strip_suffix(WORK_SUFFIX)
-            .filter(|pack| !pack.is_empty() && !pack.ends_with('/'))
-            .map(PathBuf::from)
+        // one was given. The name is the last part of the path, also if a
+        // separator follows it, as the completion of a shell writes it.
+        None => args
+            .work
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(WORK_SUFFIX))
+            .filter(|pack| !pack.is_empty())
+            .map(|pack| args.work.with_file_name(pack))
             .ok_or_else(|| CliError::Work {
                 path: shown(&args.work),
                 reason: format!(
@@ -140,20 +148,43 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
     run(&work, &out, &args.run)
 }
 
-/// Refuses to replace a pack that exists, unless that was asked for, and
-/// to start a run whose pack could not be written at the end.
+/// Refuses to replace a pack or its report that exists, unless that was
+/// asked for, and to start a run whose pack could not be written at the
+/// end: the path of the pack is not a directory, and a file can be created
+/// next to it.
 pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> {
-    if out.exists() && !overwrite {
-        return Err(CliError::Exists(shown(out)));
+    let refused = |reason: &str| CliError::Work {
+        path: shown(out),
+        reason: String::from(reason),
+    };
+    if out.is_dir() {
+        return Err(refused("the path of the pack is a directory"));
+    }
+    let report = report_path(out);
+    if !overwrite && let Some(existing) = [out, &report].into_iter().find(|path| path.exists()) {
+        return Err(CliError::Exists(shown(existing)));
     }
     let parent = out.parent().filter(|parent| !parent.as_os_str().is_empty());
     if parent.is_some_and(|parent| !parent.is_dir()) {
-        return Err(CliError::Work {
-            path: shown(out),
-            reason: String::from("the directory of the pack does not exist"),
-        });
+        return Err(refused("the directory of the pack does not exist"));
     }
-    Ok(())
+    // A file is created next to the pack and removed again. Without this
+    // a directory that cannot be written would be found after the solve.
+    let mut name = out.as_os_str().to_owned();
+    name.push(".check");
+    let probe = temporary_path(Path::new(&name));
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|file| {
+            drop(file);
+            fs::remove_file(&probe)
+        })
+        .map_err(|source| CliError::Write {
+            path: shown(out),
+            source,
+        })
 }
 
 /// Solves the flops that have no part, and writes the pack when every flop
@@ -209,9 +240,17 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
     let mut kept = Some(shown(work.path()));
     if complete {
         let pack = work.assemble()?;
-        write_file(out, &pack)?;
         let report = report_path(out);
-        write_file(&report, report_text(work, &solved)?.as_bytes())?;
+        let report_text = report_text(work, &solved)?;
+        // Without --overwrite a pack or a report that appeared since the
+        // start of the run is not replaced.
+        let write = if args.overwrite {
+            write_file
+        } else {
+            write_new_file
+        };
+        write(out, &pack)?;
+        write(&report, report_text.as_bytes())?;
         log.line(&format!(
             "wrote {} with {} bytes and {}",
             shown(out),
