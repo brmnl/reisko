@@ -26,8 +26,7 @@ use crate::date;
 use crate::error::CliError;
 use crate::input;
 use crate::work::{
-    Outcome, Part, SOLVER_VERSION, WorkDir, flop_name, shown, temporary_path, write_file,
-    write_new_file,
+    Outcome, Part, SOLVER_VERSION, WorkDir, flop_name, shown, temporary_path, write_output,
 };
 
 /// The end of the name of a work directory, after the name of its pack.
@@ -149,18 +148,24 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
 }
 
 /// Refuses to replace a pack or its report that exists, unless that was
-/// asked for, and to start a run whose pack could not be written at the
-/// end: the path of the pack is not a directory, and a file can be created
-/// next to it.
+/// asked for, and to start a run whose pack or report could not be written
+/// at the end: neither path is a directory, and a file with the longest
+/// name that the run can write next to the pack can be created.
 pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> {
     let refused = |reason: &str| CliError::Work {
         path: shown(out),
         reason: String::from(reason),
     };
+    let report = report_path(out);
     if out.is_dir() {
         return Err(refused("the path of the pack is a directory"));
     }
-    let report = report_path(out);
+    if report.is_dir() {
+        return Err(CliError::Work {
+            path: shown(&report),
+            reason: String::from("the path of the report of the pack is a directory"),
+        });
+    }
     if !overwrite && let Some(existing) = [out, &report].into_iter().find(|path| path.exists()) {
         return Err(CliError::Exists(shown(existing)));
     }
@@ -168,23 +173,66 @@ pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> 
     if parent.is_some_and(|parent| !parent.is_dir()) {
         return Err(refused("the directory of the pack does not exist"));
     }
-    // A file is created next to the pack and removed again. Without this
-    // a directory that cannot be written would be found after the solve.
-    let mut name = out.as_os_str().to_owned();
-    name.push(".check");
-    let probe = temporary_path(Path::new(&name));
-    File::options()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
+    // A file is created next to the pack and removed again. Without this a
+    // directory that cannot be written, or a name that is too long, would
+    // be found after the solve. The name is the longest one that a run
+    // writes there: the temporary name of the report. It is a name of this
+    // process, so a file of that name is a leftover and is replaced.
+    let probe = temporary_path(&report);
+    File::create(&probe)
         .and_then(|file| {
             drop(file);
             fs::remove_file(&probe)
         })
-        .map_err(|source| CliError::Write {
-            path: shown(out),
-            source,
+        .map_err(|source| {
+            // Nothing is left behind if the file was created.
+            let _ = fs::remove_file(&probe);
+            CliError::Write {
+                path: shown(out),
+                source,
+            }
         })
+}
+
+/// Writes a pack and its report, if there is one, to their paths.
+///
+/// Without `overwrite`, a pack or a report that appeared since the start of
+/// the run is not replaced, and nothing is written. With it, a report that
+/// exists is removed before the pack is written: it belongs to the pack
+/// that is replaced, and it would be stale next to the new one.
+pub(crate) fn write_outputs(
+    work: Option<&Path>,
+    out: &Path,
+    pack: &[u8],
+    report: Option<&str>,
+    overwrite: bool,
+) -> Result<(), CliError> {
+    let report_file = report_path(out);
+    if overwrite {
+        match fs::remove_file(&report_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Write {
+                    path: shown(&report_file),
+                    source,
+                });
+            }
+        }
+    } else if let Some(existing) = [out, &report_file].into_iter().find(|path| path.exists()) {
+        return Err(CliError::Exists(shown(existing)));
+    }
+    write_output(work, out, pack, overwrite)?;
+    if let Some(report) = report {
+        write_output(work, &report_file, report.as_bytes(), overwrite)?;
+    }
+    // The temporary names of this process next to the pack are not used
+    // when the files come from the work directory. A file of such a name is
+    // what an earlier process with the same number left behind.
+    for leftover in [temporary_path(out), temporary_path(&report_file)] {
+        let _ = fs::remove_file(leftover);
+    }
+    Ok(())
 }
 
 /// Solves the flops that have no part, and writes the pack when every flop
@@ -242,15 +290,13 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
         let pack = work.assemble()?;
         let report = report_path(out);
         let report_text = report_text(work, &solved)?;
-        // Without --overwrite a pack or a report that appeared since the
-        // start of the run is not replaced.
-        let write = if args.overwrite {
-            write_file
-        } else {
-            write_new_file
-        };
-        write(out, &pack)?;
-        write(&report, report_text.as_bytes())?;
+        write_outputs(
+            Some(work.path()),
+            out,
+            &pack,
+            Some(&report_text),
+            args.overwrite,
+        )?;
         log.line(&format!(
             "wrote {} with {} bytes and {}",
             shown(out),

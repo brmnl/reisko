@@ -807,18 +807,16 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
     let work = with_suffix(&pack, ".work");
     result(&generate(TINY, &pack, "--max-flops 1")?)?;
 
-    // A state file whose job file is not a plain name is refused. Its text
-    // would go into the manifest of the pack.
+    // A state file whose job file is not the name of a file is refused.
+    // Its text would go into the manifest of the pack.
     let state_file = work.join("state.json");
     let state: Value = serde_json::from_str(&fs::read_to_string(&state_file)?)?;
     assert_eq!(state["job_file"], json!("tiny.json"));
     for name in [
         String::new(),
         String::from("../tiny.json"),
-        String::from(".tiny.json"),
-        String::from("a job.json"),
         String::from("tiny\n.json"),
-        "x".repeat(65),
+        "x".repeat(256),
     ] {
         let mut changed = state.clone();
         changed["job_file"] = json!(name);
@@ -832,22 +830,34 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
         assert!(!pack.exists());
     }
-    // A name of 64 characters is the longest.
+    // A name of 255 characters is the longest. It goes into the manifest.
+    let longest = format!("{}.json", "x".repeat(250));
     let mut changed = state.clone();
-    changed["job_file"] = json!(format!("{}.json", "x".repeat(59)));
+    changed["job_file"] = json!(longest);
     fs::write(&state_file, serde_json::to_string(&changed)?)?;
-    result(&resume(&work, "--max-flops 1")?)?;
+    result(&resume(&work, "")?)?;
+    assert_eq!(PackReader::open(&pack)?.manifest().info().job(), longest);
 
-    // `generate` refuses a job file with such a name before it starts.
-    let spaced = directory.join("a job.json");
-    fs::copy(TINY, &spaced)?;
-    let other = directory.join("spaced.pack");
-    let run = generate(&spaced.to_string_lossy(), &other, "")?;
+    // `generate` takes a job file with a space or a leading period in its
+    // name, and refuses one with a control character before it starts.
+    for name in ["a job.json", ".hidden.json"] {
+        let job = directory.join(name);
+        fs::copy(TINY, &job)?;
+        let other = directory.join(format!("{name}.pack"));
+        result(&generate(&job.to_string_lossy(), &other, "")?)?;
+        assert_eq!(PackReader::open(&other)?.manifest().info().job(), name);
+    }
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let other = directory.join("tabbed.pack");
+    let run = generate(&tabbed.to_string_lossy(), &other, "")?;
     refused(
         &run,
         1,
-        "the name of the job file must have 1 to 64 letters, digits, hyphens",
+        "a\\tjob.json: the name of the job file must have 1 to 255 characters, none of them a \
+         control character or a path separator; rename the job file",
     );
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
     assert!(!other.exists());
     assert!(!with_suffix(&other, ".work").exists());
     Ok(())
@@ -932,33 +942,12 @@ fn a_pack_that_appears_during_a_run_is_not_replaced() -> TestResult {
 
     // The tiny job with six flops, so that the run goes on for a while
     // after its first flop.
-    let flops = "\"flops\": [\"Ks 7d 4c\", \"2c 3d 4h\", \"2c 3d 5h\", \"2c 3d 6h\", \"2c 4d 6h\", \
-                 \"2c 5d 7h\"]";
-    let text = TINY_TEXT.replace(
-        "\"flops\": [\"Ks 7d 4c\", \"8h 8d 3c\", \"Ts 9s 2s\"]",
-        flops,
-    );
-    assert_ne!(text, TINY_TEXT);
-    assert_eq!(Job::parse(&text)?.flops().len(), 6);
-    let job = directory.join("six.json");
-    fs::write(&job, text)?;
-    let job = job.to_string_lossy().into_owned();
+    let job = six_flops(&directory)?;
 
     // The run starts without a pack in its way. When its first flop is
     // solved, five flops are left, and a pack appears under its name.
-    let child = std::process::Command::new(common::REISKO)
-        .args(["generate", &job, "--out"])
-        .arg(&pack)
-        .args(["--date", DATE, "--threads", "1"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let first_part = work.join("4c7dKh.part");
-    let waiting = std::time::Instant::now();
-    while !first_part.exists() {
-        assert!(waiting.elapsed().as_secs() < 60, "no flop was solved");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    let child = start_generate(&job, &pack)?;
+    wait_for(&work.join("4c7dKh.part"));
     fs::write(&pack, b"appeared")?;
     let output = child.wait_with_output()?;
 
@@ -1146,6 +1135,266 @@ fn a_message_quotes_a_bounded_part_of_a_state_file() -> TestResult {
         refused(&run, 1, start);
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
         assert!(run.stderr.len() < 600, "{}", run.stderr.len());
+    }
+    Ok(())
+}
+
+/// Writes the tiny job with six flops into a directory and returns its
+/// path. A run of it with one thread goes on for a while after its first
+/// flop.
+fn six_flops(directory: &Path) -> TestResult<String> {
+    let flops = "\"flops\": [\"Ks 7d 4c\", \"2c 3d 4h\", \"2c 3d 5h\", \"2c 3d 6h\", \"2c 4d 6h\", \
+                 \"2c 5d 7h\"]";
+    let text = TINY_TEXT.replace(
+        "\"flops\": [\"Ks 7d 4c\", \"8h 8d 3c\", \"Ts 9s 2s\"]",
+        flops,
+    );
+    assert_eq!(Job::parse(&text)?.flops().len(), 6);
+    let job = directory.join("six.json");
+    fs::write(&job, text)?;
+    Ok(job.to_string_lossy().into_owned())
+}
+
+/// Starts `reisko generate` with one thread and returns the process.
+fn start_generate(job: &str, pack: &Path) -> TestResult<std::process::Child> {
+    Ok(std::process::Command::new(common::REISKO)
+        .args(["generate", job, "--out"])
+        .arg(pack)
+        .args(["--date", DATE, "--threads", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?)
+}
+
+/// Waits until a file exists.
+fn wait_for(path: &Path) {
+    let waiting = std::time::Instant::now();
+    while !path.exists() {
+        let name = path.display();
+        assert!(waiting.elapsed().as_secs() < 60, "{name} did not appear");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_run_replaces_what_an_earlier_process_of_its_number_left_behind() -> TestResult {
+    let directory = directory("own-leftovers")?;
+    let pack = directory.join("left.pack");
+    let work = with_suffix(&pack, ".work");
+    let job = six_flops(&directory)?;
+    let flops: Vec<String> = Job::parse(&fs::read_to_string(&job)?)?
+        .flops()
+        .iter()
+        .map(|[first, second, third]| format!("{first}{second}{third}"))
+        .collect();
+
+    // A killed run leaves temporary files with its process number. A later
+    // run can get the same number, as it does in a container. Here the
+    // files appear under the number of the run while it solves its first
+    // flops: the temporary files of the parts that are still to write, of
+    // the pack and of its report.
+    let child = start_generate(&job, &pack)?;
+    let pid = child.id();
+    wait_for(&work.join(format!("{}.part", flops[0])));
+    let mut planted = vec![
+        work.join(format!("output.{pid}.tmp")),
+        with_suffix(&pack, &format!(".{pid}.tmp")),
+        with_suffix(&pack, &format!(".report.json.{pid}.tmp")),
+    ];
+    planted.extend(
+        flops[3..]
+            .iter()
+            .map(|flop| work.join(format!("{flop}.part.{pid}.tmp"))),
+    );
+    for file in &planted {
+        fs::write(file, b"left behind")?;
+    }
+    let output = child.wait_with_output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+
+    // The run wrote its pack and left nothing behind.
+    Pack::parse(&fs::read(&pack)?)?;
+    assert_eq!(
+        files(&directory)?,
+        ["left.pack", "left.pack.report.json", "six.json"]
+    );
+    Ok(())
+}
+
+#[test]
+fn temporary_files_of_other_processes_are_not_touched() -> TestResult {
+    let directory = directory("other-leftovers")?;
+    let pack = directory.join("tiny.pack");
+    // Files with the number of another process, which may be alive.
+    let others = [
+        "tiny.pack.99999991.tmp",
+        "tiny.pack.report.json.99999991.tmp",
+    ];
+    for name in others {
+        fs::write(directory.join(name), b"of another process")?;
+    }
+    result(&generate(TINY, &pack, "")?)?;
+    for name in others {
+        assert_eq!(fs::read(directory.join(name))?, b"of another process");
+    }
+    // The run itself left nothing next to the pack.
+    assert_eq!(files(&directory)?.len(), 4, "{:?}", files(&directory)?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_pack_is_written_inside_the_work_directory_first() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = directory("staging")?;
+    let pack = directory.join("staged.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--keep-work")?)?;
+    fs::remove_file(&pack)?;
+    fs::remove_file(with_suffix(&pack, ".report.json"))?;
+
+    // No file can be created in the work directory, and the directory of
+    // the pack can be written. The temporary file of the pack belongs into
+    // the work directory, so the run fails and writes no pack.
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o555))?;
+    let run = resume(&work, "")?;
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o755))?;
+    // A user who may write everywhere does not see this error.
+    if run.status != Some(0) {
+        refused(&run, 1, "staged.pack: ");
+        assert!(!pack.exists());
+        assert_eq!(files(&directory)?, ["staged.pack.work"]);
+        result(&resume(&work, "")?)?;
+    }
+    assert!(pack.exists());
+    Ok(())
+}
+
+#[test]
+fn a_directory_with_other_files_is_no_work_directory() -> TestResult {
+    let directory = directory("foreign-files")?;
+    let (whole_pack, _) = uninterrupted(&directory)?;
+
+    // A directory with a file that ends like a temporary file, with the
+    // name of a part of another flop, or with a temporary name of another
+    // file is not adopted, and nothing in it is touched.
+    for name in ["notes.tmp", "AsKsQs.part", "notes.1234.tmp"] {
+        let pack = directory.join(format!("{name}.pack"));
+        let work = with_suffix(&pack, ".work");
+        fs::create_dir_all(&work)?;
+        fs::write(work.join(name), b"kept")?;
+        let run = generate(TINY, &pack, "")?;
+        refused(
+            &run,
+            1,
+            "the path exists and is not a work directory of this version",
+        );
+        assert_eq!(files(&work)?, [name]);
+        assert_eq!(fs::read(work.join(name))?, b"kept");
+        assert!(!pack.exists());
+    }
+
+    // Files that appear in a work directory while a job is in it stay when
+    // the job is finished, and so does the directory. The files of the job
+    // are removed, with the temporary files of earlier runs.
+    let pack = directory.join("mixed.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+    let kept = ["AsKsQs.part", "notes.1234.tmp", "notes.tmp", "notes.txt"];
+    for name in kept {
+        fs::write(work.join(name), b"kept")?;
+    }
+    for name in ["3c8d8h.part.1234.tmp", "state.json.tmp", "output.1234.tmp"] {
+        fs::write(work.join(name), b"left by an earlier run")?;
+    }
+    result(&resume(&work, "")?)?;
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert_eq!(files(&work)?, kept);
+    for name in kept {
+        assert_eq!(fs::read(work.join(name))?, b"kept");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_path_of_the_report_is_checked_before_the_solve() -> TestResult {
+    let directory = directory("report-path")?;
+
+    // A directory where the report goes, also with --overwrite.
+    let pack = directory.join("tiny.pack");
+    let report = with_suffix(&pack, ".report.json");
+    fs::create_dir_all(&report)?;
+    for arguments in ["", "--overwrite"] {
+        let run = generate(TINY, &pack, arguments)?;
+        refused(
+            &run,
+            1,
+            "tiny.pack.report.json: the path of the report of the pack is a directory",
+        );
+        // Nothing was solved and nothing was written.
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert_eq!(files(&directory)?, ["tiny.pack.report.json"]);
+    }
+    fs::remove_dir(&report)?;
+
+    // A name of the pack with which the name of a file next to it is
+    // longer than a file name can be: 236 bytes, and 12 more for the
+    // report, and the temporary name of that.
+    let long = directory.join(format!("{}.pack", "p".repeat(231)));
+    let run = generate(TINY, &long, "")?;
+    refused(&run, 1, &"p".repeat(231));
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    assert_eq!(files(&directory)?.len(), 0, "{:?}", files(&directory)?);
+    Ok(())
+}
+
+#[test]
+fn of_two_runs_that_start_together_one_gets_the_work_directory() -> TestResult {
+    let directory = directory("race")?;
+    let job = six_flops(&directory)?;
+    let whole = directory.join("whole.pack");
+    result(&generate(&job, &whole, "")?)?;
+    let whole_pack = fs::read(&whole)?;
+
+    for round in 0..4 {
+        let pack = directory.join(format!("race-{round}.pack"));
+        let work = with_suffix(&pack, ".work");
+        // Two real processes with the same job, pack and work directory.
+        let first = start_generate(&job, &pack)?;
+        let second = start_generate(&job, &pack)?;
+        let outputs = [first.wait_with_output()?, second.wait_with_output()?];
+
+        let won: Vec<&std::process::Output> = outputs
+            .iter()
+            .filter(|output| output.status.code() == Some(0))
+            .collect();
+        let lost: Vec<&std::process::Output> = outputs
+            .iter()
+            .filter(|output| output.status.code() == Some(1))
+            .collect();
+        assert_eq!(
+            (won.len(), lost.len()),
+            (1, 1),
+            "round {round}: {outputs:?}"
+        );
+        // The one that lost says why in one line and writes no result.
+        assert_eq!(lost[0].stdout, b"", "round {round}");
+        assert_eq!(
+            String::from_utf8(lost[0].stderr.clone())?,
+            format!(
+                "error: {}: the work directory is in use by another run\n",
+                work.to_string_lossy()
+            ),
+            "round {round}"
+        );
+        // The one that won wrote the pack of one run, and removed the work
+        // directory.
+        let output: Value = serde_json::from_slice(&won[0].stdout)?;
+        assert_eq!(output["complete"], json!(true));
+        assert_eq!(output["flops"]["solved_in_this_run"], json!(6));
+        assert_eq!(fs::read(&pack)?, whole_pack, "round {round}");
+        assert!(!work.exists(), "round {round}");
     }
     Ok(())
 }

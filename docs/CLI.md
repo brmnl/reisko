@@ -510,7 +510,7 @@ reisko resume packs/button.pack.work --max-flops 100
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file. Its name has 1 to 64 letters, digits, hyphens, underscores and periods and does not start with a period, because the manifest of the pack records it. |
+| `<JOB>` | required | The job file. Its name has 1 to 255 characters, none of them a control character or a path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
@@ -527,19 +527,45 @@ runs too:
 
 - A pack or a report `<PACK>.report.json` that exists is not replaced
   without `--overwrite`.
-- The path is not a directory, its directory exists, and a file can be
-  created in it. For this a file is created next to the pack and removed
-  again.
+- Neither the path of the pack nor that of the report is a directory, and
+  the directory of the pack exists.
+- A file can be created next to the pack. For this the file with the
+  longest name that a run can write there is created and removed again:
+  `<PACK>.report.json.<number>.tmp`, with the number of the process. This
+  name is up to 27 bytes longer than the name of the pack. If it does not
+  fit into a file name of the file system, which has 255 bytes on most of
+  them, the pack is refused here, before anything is solved.
 - When the pack is written at the end, a pack or a report that appeared in
-  the meantime is not replaced without `--overwrite`. The run then fails,
-  and the work directory keeps the solved flops for `reisko resume`. This
-  last check and the renaming of the file are two steps, so a file that
-  appears between them is replaced.
+  the meantime is not replaced without `--overwrite`, and nothing is
+  written. The run then fails, and the work directory keeps the solved
+  flops for `reisko resume`. This last check and the renaming of the file
+  are two steps, so a file that appears between them is replaced.
+- With `--overwrite`, a report that exists is removed before the new pack
+  is written. A report of the pack that is replaced never stays next to
+  the new one.
 
 A file is written under a temporary name and renamed when it is complete.
-The temporary name is the name of the file with the number of the process
-and `.tmp`, such as `button.pack.4711.tmp`. A file of that name that exists
-is not replaced, and the temporary file is removed if writing fails.
+A temporary name ends with the number of the process and `.tmp`, and the
+temporary file is removed if writing fails.
+
+- The pack and its report are written inside the work directory first, as
+  `output.<number>.tmp`, and renamed to their paths. What a run that is
+  killed leaves behind is then in the work directory, and it is removed
+  with it when the job is finished.
+- A file can be renamed only within one file system. If the work directory
+  is on another file system than the pack, the temporary file is written
+  next to the pack, as `<PACK>.<number>.tmp` and
+  `<PACK>.report.json.<number>.tmp`. `merge` has no work directory and
+  writes its temporary files in this way too.
+- A temporary file with the number of the running process is a leftover of
+  an earlier process with that number, and the run replaces it. A file
+  with another number may belong to a run that is alive, and it is never
+  touched.
+
+A run that is killed can leave a temporary file behind: in the work
+directory, or next to the pack in the two cases above and during the check
+of the path. Such a file is never read. It is safe to delete when no run
+uses the pack or the work directory.
 
 Then:
 
@@ -615,14 +641,24 @@ that says that the work directory is in use. The operating system drops
 the lock when a process ends, so a run that was killed leaves no lock
 behind. The file `lock` stays, and by itself it locks nothing.
 
+Some file systems have no locks. On such a file system a run writes one
+warning to standard error and goes on without a lock. Then it is for the
+user to see that only one run uses the work directory.
+
 `generate` does not touch a directory that exists. If it is the work
 directory of the same job, the message says to go on with `reisko resume`.
 If it holds another job, the message names that job. The one exception is
 the directory of a run that stopped before it wrote `state.json`: a
-directory that is empty, or that holds `job.json` of the same job and no
-part. Such a run solved no flop, and `generate` uses the directory as if it
-were new. `resume` cannot go on without `state.json` and says to start the
-job again with `generate`.
+directory that is empty, or that holds `job.json` of the same job, the file
+`lock` or both, and nothing else. Such a run solved no flop, and `generate`
+uses the directory as if it were new. A directory with any other file is
+refused, and nothing in it is touched. `resume` cannot go on without
+`state.json` and says to start the job again with `generate`.
+
+When a job is finished, the run removes from the work directory the files
+that runs of the job write there: the three files above, the parts of the
+flops of the job, and their temporary files. It then removes the directory
+if it is empty. A file that no run wrote stays, and so does the directory.
 
 ### The report
 
@@ -677,7 +713,7 @@ an encoding that this version does not read. A flop that was being solved
 when a run stopped starts again.
 
 The name of the job file in `state.json` goes into the manifest of the
-pack. A state file whose name is not a plain file name, by the rule for
+pack. A state file whose name is not the name of a file, by the rule for
 the job file of `generate`, is refused.
 
 A job is finished by the same version of the tool that started it. A work
@@ -711,7 +747,10 @@ reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pac
 
 A part is a job file: the job with every default filled in and some of its
 flops, and nothing else changed. Its file has the name of the job file with
-the number of the part, such as `button.part-1-of-4.json`. The flops are
+the number of the part, such as `button.part-1-of-4.json`. The name of the
+job file and the names of its parts follow the rule for the job file of
+`generate`. `split` checks them before it writes anything, so a part that
+it writes is never refused for its name. The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.
@@ -750,7 +789,9 @@ was given as its settings. It is the same, byte for byte, as the pack of one
 run of `generate` on the job file with the same date. The manifest records
 the name of the job file that was given to `merge`. Nothing is written if a
 check fails. The path of the pack is checked as `generate` checks it, and
-the pack and its report are written in the same way.
+the pack and its report are written in the same way. With `--overwrite`, a
+report that exists is removed also if the parts have no reports and no new
+report is written.
 
 If every pack has its report next to it, the reports are put together to
 the report of the pack, which is then also the same as that of one run.

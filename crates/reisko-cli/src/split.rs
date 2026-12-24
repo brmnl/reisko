@@ -20,13 +20,13 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::{MergeArgs, SplitArgs};
 use crate::error::CliError;
-use crate::generate::{FlopReport, Report, check_output, report_path};
+use crate::generate::{FlopReport, Report, check_output, report_path, write_outputs};
 use crate::input;
 use crate::packs::{
     UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
     report_problems, unreadable,
 };
-use crate::work::{check_job_file, flop_name, shown, write_file, write_new_file};
+use crate::work::{check_job_file, flop_name, shown, write_file};
 
 /// The result of `split` as it is written.
 #[derive(Debug, Serialize)]
@@ -94,6 +94,16 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
             },
         });
     }
+    // The job file and its parts are given to `generate` and `merge`, which
+    // record their names in a manifest. A name that they would refuse is
+    // refused here, before anything is written.
+    // A name with a control character is shown with the character escaped.
+    let unnamed = |path: &Path, reason: String| CliError::Work {
+        path: shown(path).escape_debug().to_string(),
+        reason,
+    };
+    check_job_file(&input::file_name(&args.job))
+        .map_err(|reason| unnamed(&args.job, format!("{reason}; rename the job file")))?;
     let stem = args.job.file_stem().map_or_else(
         || job.name().to_owned(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -102,7 +112,14 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
     let mut files = Vec::with_capacity(count);
     for part in 0..count {
         let name = format!("{stem}.part-{:0width$}-of-{count}.json", part + 1);
-        let path = args.out_dir.join(name);
+        let path = args.out_dir.join(&name);
+        check_job_file(&name).map_err(|reason| {
+            let reason = format!(
+                "{reason}; the job file of a part has the name of the job file with the number \
+                 of the part, so give the job file a shorter name"
+            );
+            unnamed(&path, reason)
+        })?;
         if path.exists() && !args.overwrite {
             return Err(CliError::Exists(shown(&path)));
         }
@@ -321,7 +338,7 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     let job = input::job(&args.job)?;
     // The manifest of the pack records the name of the job file.
     check_job_file(&input::file_name(&args.job)).map_err(|reason| CliError::Work {
-        path: shown(&args.job),
+        path: shown(&args.job).escape_debug().to_string(),
         reason: format!("{reason}; rename the job file"),
     })?;
     check_output(&args.out, args.overwrite)?;
@@ -370,23 +387,17 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     Pack::parse(&bytes).map_err(|error| store(&error))?;
     // The reports are checked before anything is written.
     let report = merged_report(&parts, &job, &date, &version)?;
-    // Without --overwrite a pack or a report that appeared since the start
-    // is not replaced.
-    let write = if args.overwrite {
-        write_file
-    } else {
-        write_new_file
-    };
-    write(&args.out, &bytes)?;
-
-    let report_file = match &report {
-        Some(report) => {
-            let path = report_path(&args.out);
-            write(&path, report.text()?.as_bytes())?;
-            Some(shown(&path))
-        }
-        None => None,
-    };
+    // A report of the pack that is replaced does not stay next to the new
+    // pack, also if the parts have no reports.
+    let report_text = report.as_ref().map(Report::text).transpose()?;
+    write_outputs(
+        None,
+        &args.out,
+        &bytes,
+        report_text.as_deref(),
+        args.overwrite,
+    )?;
+    let report_file = report.as_ref().map(|_| shown(&report_path(&args.out)));
 
     let target = job.solve_options().target();
     let shares: Vec<([Card; 3], f64)> = job
