@@ -66,6 +66,14 @@ impl Precision {
     /// with 8 bits and 0.00001 with 16 bits. See [`encode_frequencies`] for
     /// the rounding rule behind the bound.
     ///
+    /// The bound is for frequencies that sum to one, in exact arithmetic.
+    /// Two things add a little to it. The computation rounds: three equal
+    /// frequencies at 8 bits come out a few parts in a thousand trillion
+    /// above the bound. And frequencies whose sum is off by up to the
+    /// accepted millionth are divided by their sum first, so against such
+    /// an input the error can be larger by up to a millionth of the
+    /// frequency. Compare with a tolerance for both.
+    ///
     /// [`encode_frequencies`]: crate::encode_frequencies
     #[must_use]
     pub fn frequency_error(self, actions: usize) -> f64 {
@@ -333,7 +341,11 @@ pub fn decode_frequencies(
 /// offset plus its stored number times the scale.
 ///
 /// The error of every value is at most half a scale, which is
-/// [`Precision::value_error`] times the range of the block. The smallest
+/// [`Precision::value_error`] times the range of the block, plus the
+/// rounding of an `f64` at the size of the values. That rounding matters
+/// only for a block of large values that are very close together: with
+/// values near 5 million and a range of 0.0001, one scale at 16 bits is as
+/// small as the distance between two neighboring `f64`. The smallest
 /// value is stored exactly. If all values are equal, the scale is 0 and
 /// every value is stored exactly. Stored values keep their order: a larger
 /// value never decodes below a smaller one.

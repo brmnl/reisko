@@ -7,7 +7,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use reisko_store::{BlockKind, FrequencyBlock, Header, Pack, PackWriter, ValueBlock, parse_index};
+use reisko_store::{
+    BlockKind, FrequencyBlock, Header, IndexCheck, Pack, PackWriter, ValueBlock, parse_index,
+};
 
 fuzz_target!(|data: &[u8]| {
     // The parts that a reader of a file checks on their own.
@@ -16,7 +18,17 @@ fuzz_target!(|data: &[u8]| {
             .ok()
             .and_then(|length| data.get(96..96usize.checked_add(length)?));
         if let Some(index) = index {
-            let _ = parse_index(&header, index);
+            // The check in parts accepts an index exactly when the check of
+            // the whole does, and gives the same entries.
+            let whole = parse_index(&header, index);
+            let part = 32 * (1 + usize::from(data.first().copied().unwrap_or(0) % 7));
+            let mut check = IndexCheck::new(&header);
+            let pushed = index.chunks(part).try_for_each(|part| check.push(part));
+            let in_parts = pushed.and_then(|()| check.finish());
+            assert_eq!(whole.is_ok(), in_parts.is_ok());
+            if let (Ok(whole), Ok(in_parts)) = (whole, in_parts) {
+                assert_eq!(whole, in_parts);
+            }
         }
     }
 

@@ -63,9 +63,9 @@ impl PackWriter {
     ///
     /// Returns [`PackError::DuplicateKey`] if a block with the key was
     /// added before, and [`PackError::TooLarge`] if the block has more than
-    /// 4,294,967,295 bytes.
+    /// [`MAX_BLOCK_LEN`](crate::MAX_BLOCK_LEN) bytes.
     pub fn add(&mut self, key: Key, block: Vec<u8>) -> Result<(), PackError> {
-        if u32::try_from(block.len()).is_err() {
+        if u32::try_from(block.len()).map_or(true, |length| length > crate::MAX_BLOCK_LEN) {
             return Err(PackError::TooLarge);
         }
         match self.blocks.entry(key) {

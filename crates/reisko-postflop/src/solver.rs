@@ -745,7 +745,11 @@ impl Solver {
     /// Iterations leave a locked decision as it is and adapt everything
     /// else, so a solve finds how both players should play around a
     /// strategy that one of them is known to follow. [`Solver::strategy_at`]
-    /// returns the locked strategy. The best response of the player who is
+    /// returns the locked strategy, within the steps of the storage: a
+    /// 32-bit float with [`Storage::Full`](crate::Storage::Full), and steps
+    /// of 1/65,535 with [`Storage::Compact`](crate::Storage::Compact).
+    /// [`Solver::simplify`] leaves a locked decision as it is. The best
+    /// response of the player who is
     /// locked does not change locked decisions, so
     /// [`Solver::exploitability`] measures the rest of the game. The gain of
     /// the other player is that player's full best response gain.
@@ -888,7 +892,13 @@ impl Solver {
     #[must_use]
     pub fn is_locked(&self, node: NodeId, dealt: &[Card]) -> bool {
         self.decision_at(node, dealt)
-            .is_some_and(|(.., context)| self.locked.contains(&(node, context)))
+            .is_some_and(|(.., context)| self.is_locked_at(node, context))
+    }
+
+    /// Returns `true` if a decision is locked on the board with the given
+    /// number.
+    pub(crate) fn is_locked_at(&self, node: NodeId, context: usize) -> bool {
+        self.locked.contains(&(node, context))
     }
 
     /// Returns the acting player, the number of actions, the block and the
@@ -953,6 +963,16 @@ impl Solver {
     ///
     /// The values are relative to the start of the subgame and include the
     /// starting pot, so without rake they sum to the starting pot.
+    ///
+    /// In a safe re-solve, see [`Subgame::with_fixed_values`], the values
+    /// are those of the larger game with the choice to end the hand. The
+    /// player with the fixed values gets the fixed value for the hands that
+    /// end the hand, and the other player gets nothing against them. So the
+    /// values do not sum to the pot, and they are not what the players win
+    /// in the subgame. The same holds for [`Solver::hand_values`] and for
+    /// the values of a [`SolveReport`](crate::SolveReport). The gains and
+    /// the exploitability are those of the larger game too, and that is
+    /// what the re-solve minimizes.
     #[must_use]
     pub fn values(&self) -> [f64; 2] {
         self.outcomes().0
