@@ -27,9 +27,14 @@ const HANDS: f64 = 1_326.0;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RaiseList(pub(crate) Vec<f64>);
 
+/// The largest size of a raise and the largest growth per caller, as
+/// multiples of the bet that is raised. The bound keeps a size, and the
+/// text that prints it, short.
+const MAX_SIZE: f64 = 1_000.0;
+
 /// Parses a list of raise sizes separated by commas, such as `2.5,3`. A
-/// size is a multiple of the bet that is raised, above 1. The word `none`
-/// stands for the empty list.
+/// size is a multiple of the bet that is raised, above 1 and at most
+/// 1,000. The word `none` stands for the empty list.
 pub(crate) fn raise_sizes(text: &str) -> Result<RaiseList, String> {
     let text = text.trim();
     if text.eq_ignore_ascii_case("none") {
@@ -37,13 +42,23 @@ pub(crate) fn raise_sizes(text: &str) -> Result<RaiseList, String> {
     }
     text.split(',')
         .map(|piece| match crate::parse::finite(piece) {
-            Ok(size) if size > 1.0 => Ok(size),
+            Ok(size) if size > 1.0 && size <= MAX_SIZE => Ok(size),
             _ => Err(String::from(
-                "expected sizes above 1 as multiples of the bet, separated by commas, or `none`",
+                "expected sizes above 1 and of at most 1000, as multiples of the bet, separated \
+                 by commas, or `none`",
             )),
         })
         .collect::<Result<Vec<f64>, String>>()
         .map(RaiseList)
+}
+
+/// Parses what a raise grows by for every caller: a multiple of the bet
+/// that is raised, from 0 to 1,000.
+pub(crate) fn per_caller(text: &str) -> Result<f64, String> {
+    match crate::parse::finite(text) {
+        Ok(number) if (0.0..=MAX_SIZE).contains(&number) => Ok(number),
+        _ => Err(String::from("expected a number from 0 to 1000")),
+    }
 }
 
 /// Parses a share: a number from 0 to 1.
@@ -846,6 +861,17 @@ mod tests {
     fn raise_sizes_are_above_one() {
         assert_eq!(raise_sizes("2.5, 3"), Ok(RaiseList(vec![2.5, 3.0])));
         assert_eq!(raise_sizes(" None "), Ok(RaiseList(Vec::new())));
+        // A size has an upper bound, and so has the growth per caller.
+        assert_eq!(raise_sizes("1000"), Ok(RaiseList(vec![1_000.0])));
+        for text in ["1000.5", "2,1001", "1e300", "1e9"] {
+            assert!(raise_sizes(text).is_err(), "{text}");
+        }
+        for (text, number) in [("0", 0.0), ("1", 1.0), ("0.5", 0.5), ("1000", 1_000.0)] {
+            assert_eq!(per_caller(text), Ok(number), "{text}");
+        }
+        for text in ["-1", "1000.5", "1e300", "inf", "nan", "x", ""] {
+            assert!(per_caller(text).is_err(), "{text}");
+        }
         for text in ["", "1", "0.5", "2,x", "2,,3", "inf", "-2"] {
             assert!(raise_sizes(text).is_err(), "{text}");
         }

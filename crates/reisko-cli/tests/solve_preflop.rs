@@ -591,8 +591,25 @@ fn invalid_command_lines_are_rejected() -> TestResult {
         ("--stack 2000 --players 10", "'--players <COUNT>'"),
         (
             "--stack 2000 --open-sizes 1",
-            "expected sizes above 1 as multiples of the bet, separated by commas, or `none`",
+            "expected sizes above 1 and of at most 1000, as multiples of the bet, separated by \
+             commas, or `none`",
         ),
+        // A size has an upper bound.
+        ("--stack 2000 --open-sizes 1e300", "'--open-sizes <LIST>'"),
+        ("--stack 2000 --open-sizes 2.5,1001", "of at most 1000"),
+        (
+            "--stack 2000 --three-bet-sizes 1e9",
+            "'--three-bet-sizes <LIST>'",
+        ),
+        (
+            "--stack 2000 --four-bet-sizes 1000.5",
+            "'--four-bet-sizes <LIST>'",
+        ),
+        (
+            "--stack 2000 --per-caller 1e300",
+            "expected a number from 0 to 1000",
+        ),
+        ("--stack 2000 --per-caller 1001", "'--per-caller <NUMBER>'"),
         (
             "--stack 2000 --three-bet-sizes 2,x",
             "'--three-bet-sizes <LIST>'",
@@ -603,7 +620,7 @@ fn invalid_command_lines_are_rejected() -> TestResult {
         ),
         (
             "--stack 2000 --per-caller -1",
-            "expected a number of at least 0",
+            "expected a number from 0 to 1000",
         ),
         ("--stack 2000 --max-nodes 0", "'--max-nodes <COUNT>'"),
         (

@@ -201,10 +201,10 @@ reisko solve preflop --stacks 1500,2500,4000 --deals 20000 --seed 1 --threads 4
 | `--ante <CHIPS>` | 0 | The ante that every seat posts. |
 | `--straddle <CHIPS>` | none | A straddle that the first seat posts. It is larger than the big blind and needs three or more players. The first seat then acts last. |
 | `--limp` | off | Allow a call of the big blind before anyone has raised. |
-| `--open-sizes <LIST>` | 2.5 | The sizes of an open raise, as multiples of the bet that is raised. Numbers above 1 separated by commas, or `none`. An open of 2.5 over a big blind of 100 is a raise to 250. |
+| `--open-sizes <LIST>` | 2.5 | The sizes of an open raise, as multiples of the bet that is raised. Numbers above 1 and of at most 1,000 separated by commas, or `none`. An open of 2.5 over a big blind of 100 is a raise to 250. |
 | `--three-bet-sizes <LIST>` | 3 | The sizes of a 3-bet, in the same form. |
 | `--four-bet-sizes <LIST>` | 2.3 | The sizes of a 4-bet. After a 4-bet the only raise is an all-in. |
-| `--per-caller <NUMBER>` | 1 | What a raise grows by for every player who already called, as a multiple of the bet that is raised. |
+| `--per-caller <NUMBER>` | 1 | What a raise grows by for every player who already called, as a multiple of the bet that is raised, from 0 to 1,000. |
 | `--no-all-in` | off | Do not offer an all-in next to the sized raises at every decision. A sized raise that the stack does not cover is an all-in in any case. |
 | `--max-nodes <COUNT>` | 2000000 | The largest number of nodes of the tree. A larger tree is refused. |
 | `--payouts <LIST>` | none | Prizes of a tournament, starting with first place. With payouts a stack is worth its prize equity under the Independent Chip Model, and the values of the result are in the unit of the payouts. |
@@ -272,10 +272,12 @@ node 0, line -: seat 0 acts, pot 150
   it, and in range notation the hand classes that take it more than half
   of the time. A class that mixes three actions evenly is in no range. The
   JSON has the frequency of every action for every class.
-- A tree can have many decisions. The text shows the first decision of
-  each seat: the decisions that only folds lead to. Its last line says how
-  many decisions are not shown. `--line` shows one other decision, and
-  `--json` writes all of them.
+- A tree can have many decisions. The text shows the decisions that only
+  folds lead to: the first decision of every seat but the last one to act.
+  If every other seat folds, the last seat wins the pot and has no
+  decision. The last line of the text says how many decisions are not
+  shown. `--line` shows one other decision, and `--json` writes all of
+  them.
 
 A line for `--line` is the actions from the start of the hand, separated by
 commas. The chips of a raise or an all-in are needed only if the decision

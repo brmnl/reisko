@@ -233,8 +233,9 @@ pub(crate) enum Spot {
     /// share of the pot that it wins at a showdown. The result says that
     /// these values are modeled and not solved.
     ///
-    /// The text shows the first decision of each seat. --line shows another
-    /// decision, and --json writes all of them.
+    /// The text shows the decisions that only folds lead to: the first
+    /// decision of every seat but the last one to act. --line shows one
+    /// other decision, and --json writes all of them.
     #[command(verbatim_doc_comment)]
     Preflop(Box<PreflopArgs>),
 }
@@ -997,8 +998,9 @@ pub(crate) struct PreflopArgs {
 
     /// Sizes of an open raise, as multiples of the bet
     ///
-    /// Numbers above 1 separated by commas, or none. A size is a multiple
-    /// of the bet that is raised. The sizes are those of every seat.
+    /// Numbers above 1 and of at most 1000 separated by commas, or none. A
+    /// size is a multiple of the bet that is raised. The sizes are those of
+    /// every seat.
     #[arg(
         long,
         value_name = "LIST",
@@ -1026,13 +1028,13 @@ pub(crate) struct PreflopArgs {
     )]
     pub(crate) four_bet_sizes: RaiseList,
 
-    /// What a raise grows by for every caller, in bets
+    /// What a raise grows by per caller, in bets, 0 to 1000
     #[arg(
         long,
         value_name = "NUMBER",
         default_value = "1",
         allow_negative_numbers = true,
-        value_parser = parse::target,
+        value_parser = preflop::per_caller,
     )]
     pub(crate) per_caller: f64,
 
