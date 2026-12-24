@@ -64,12 +64,12 @@ pub(crate) struct Step {
 
 /// A line of actions of a command-line argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LineArg(Vec<Step>);
+pub(crate) struct PreflopLine(Vec<Step>);
 
 /// Parses a line of actions before the flop, separated by commas: `fold`,
 /// `check`, `call`, `raise` or `all_in`, with the chips of a raise or an
 /// all-in after a colon if the decision has more than one such action.
-pub(crate) fn line(text: &str) -> Result<LineArg, String> {
+pub(crate) fn line(text: &str) -> Result<PreflopLine, String> {
     let mut steps = Vec::new();
     for (place, token) in text
         .split(',')
@@ -108,7 +108,7 @@ pub(crate) fn line(text: &str) -> Result<LineArg, String> {
             text: token.to_owned(),
         });
     }
-    Ok(LineArg(steps))
+    Ok(PreflopLine(steps))
 }
 
 /// An action as a result names it.
@@ -525,7 +525,7 @@ pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
     let tree = PreflopTree::build(&config)?;
     // The line is checked before the solve, which can take long.
     let selected = match &args.line {
-        Some(LineArg(steps)) => Some(follow(&tree, steps).map_err(CliError::PreflopLine)?),
+        Some(PreflopLine(steps)) => Some(follow(&tree, steps).map_err(CliError::PreflopLine)?),
         None => None,
     };
     // The settings of the model were checked when the command line was
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn a_line_is_read_and_followed() {
-        let LineArg(steps) = line(" Raise:250, ALL-IN ,allin:2000,,call").unwrap();
+        let PreflopLine(steps) = line(" Raise:250, ALL-IN ,allin:2000,,call").unwrap();
         let read: Vec<(&str, Option<u32>)> =
             steps.iter().map(|step| (step.name, step.amount)).collect();
         assert_eq!(
@@ -870,7 +870,7 @@ mod tests {
                 ("call", None)
             ]
         );
-        assert_eq!(line(""), Ok(LineArg(Vec::new())));
+        assert_eq!(line(""), Ok(PreflopLine(Vec::new())));
         for (text, reason) in [
             (
                 "bet",

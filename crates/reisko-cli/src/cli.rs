@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::date;
 use crate::parse::{self, Board, FlopArg, HandArg, IterationRange, RangeArg, SizeList};
-use crate::preflop::{self, LineArg, RaiseList};
+use crate::preflop::{self, PreflopLine, RaiseList};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
 ///
@@ -1189,7 +1189,7 @@ pub(crate) struct PreflopArgs {
         value_parser = preflop::line,
         verbatim_doc_comment
     )]
-    pub(crate) line: Option<LineArg>,
+    pub(crate) line: Option<PreflopLine>,
 
     /// The form of the output.
     #[command(flatten)]
