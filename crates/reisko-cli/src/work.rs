@@ -63,17 +63,19 @@ const IN_USE: &str = "the work directory is in use by another run";
 const MAX_STATE_BYTES: u64 = 4_096;
 
 /// The longest name of a job file that a work directory and a manifest
-/// record, in characters. It is the longest name of a file on common file
-/// systems.
-pub(crate) const MAX_JOB_FILE_CHARS: usize = 255;
+/// record, in bytes. File systems count the bytes of a name, and most of
+/// them take 255. A job file is written under a temporary name first, which
+/// is longer by a period, the number of the process and `.tmp`: up to 15
+/// bytes. The limit leaves room for that.
+pub(crate) const MAX_JOB_FILE_BYTES: usize = 230;
 
 /// Checks the name of a job file before it goes into a state file and into
 /// the manifest of a pack, which records it as a text of the origin of the
-/// data. The name is that of a file and not a path: 1 to 255 characters,
-/// none of them a control character or a path separator.
+/// data. The name is that of a file and not a path: 1 to 230 bytes, none of
+/// them of a control character or a path separator.
 pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
     let valid = !name.is_empty()
-        && name.chars().count() <= MAX_JOB_FILE_CHARS
+        && name.len() <= MAX_JOB_FILE_BYTES
         && !name
             .chars()
             .any(|letter| letter.is_control() || std::path::is_separator(letter));
@@ -81,8 +83,8 @@ pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "the name of the job file must have 1 to {MAX_JOB_FILE_CHARS} characters, none of \
-             them a control character or a path separator"
+            "the name of the job file must have 1 to {MAX_JOB_FILE_BYTES} bytes and no control \
+             character or path separator"
         ))
     }
 }
@@ -733,8 +735,9 @@ mod tests {
             "a job.json",
             "tin\u{e9}.json",
             &"x".repeat(65),
-            &"x".repeat(255),
-            &"\u{e9}".repeat(255),
+            &"x".repeat(230),
+            // The limit counts bytes: this letter has two.
+            &"\u{e9}".repeat(115),
         ] {
             assert_eq!(check_job_file(name), Ok(()), "{name}");
         }
@@ -744,10 +747,16 @@ mod tests {
             "tiny\n.json",
             "tiny\t.json",
             "tiny\u{7f}.json",
-            &"x".repeat(256),
+            &"x".repeat(231),
+            &"x".repeat(255),
+            &format!("x{}", "\u{e9}".repeat(115)),
         ] {
             assert!(check_job_file(name).is_err(), "{name:?}");
         }
+        // A name of the limit and its temporary name fit into a file name
+        // of 255 bytes, with the largest number of a process.
+        let temporary = format!("{}.{}.tmp", "x".repeat(MAX_JOB_FILE_BYTES), u32::MAX);
+        assert_eq!(temporary.len(), 245);
         // Every name that the earlier rule accepted is still accepted: 1 to
         // 64 letters, digits, hyphens, underscores and periods.
         let earlier = "ABCxyz019-_.";

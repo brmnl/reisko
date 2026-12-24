@@ -393,7 +393,7 @@ reisko resume packs/button.pack.work --max-flops 100
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file. Its name has 1 to 255 characters, none of them a control character or a path separator, because the manifest of the pack records it. |
+| `<JOB>` | required | The job file. Its name has 1 to 230 bytes and no control character or path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
@@ -632,8 +632,12 @@ A part is a job file: the job with every default filled in and some of its
 flops, and nothing else changed. Its file has the name of the job file with
 the number of the part, such as `button.part-1-of-4.json`. The name of the
 job file and the names of its parts follow the rule for the job file of
-`generate`. `split` checks them before it writes anything, so a part that
-it writes is never refused for its name. The flops are
+`generate`. `split` checks them before it writes anything or creates the
+directory of the parts, so a part that it writes is never refused for its
+name. The limit of 230 bytes leaves room for the temporary name under which
+a part is written, on a file system whose names have at most 255 bytes. The
+name of a part is longer than that of the job file by the number of the
+part, 17 bytes for up to 9 parts. The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.
