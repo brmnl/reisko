@@ -17,9 +17,9 @@ Crates so far:
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
 - `reisko-cfr`: counterfactual regret minimization and exact best response
   for two-player zero-sum games.
-- `reisko-cli`: the command `reisko`, which solves a single push/fold or
-  postflop spot, estimates the memory, the storage and the time of a
-  library job, generates the pack of a job in one run or in parts, and
+- `reisko-cli`: the command `reisko`, which solves a single push/fold,
+  preflop or postflop spot, estimates the memory, the storage and the time
+  of a library job, generates the pack of a job in one run or in parts, and
   checks, shows and compares packs, and the job files that describe such a
   job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
@@ -149,7 +149,7 @@ The check commands for contributors are listed in [AGENTS.md](AGENTS.md).
 ## Command-line tool
 
 The crate `reisko-cli` builds the command `reisko`. Its command `solve`
-solves a single spot and prints the result as JSON:
+solves a single spot:
 
 ```sh
 cargo build --release -p reisko-cli
@@ -160,11 +160,15 @@ target/release/reisko solve pushfold --stacks 10,10
 # A river subgame with a pot of 100 chips and 200 chips behind.
 target/release/reisko solve postflop --board Ks7d4c3h2s --oop "KK,AQ" \
     --ip "AK,QQ" --pot 100 --stack 200
+
+# The round before the flop: two players with 20 big blinds each.
+target/release/reisko solve preflop --stack 2000
 ```
 
 A result holds the settings, the strategy, the values and the
-exploitability that was reached. A postflop solve checks its memory against
-`--memory-limit` before it starts.
+exploitability that was reached. `solve pushfold` and `solve postflop` print
+JSON. `solve preflop` prints text, or JSON with `--json`. A postflop solve
+checks its memory against `--memory-limit` before it starts.
 
 The command `estimate` reads a job file, which describes one situation that
 is solved on a set of flops and stored as one pack. It checks the job and

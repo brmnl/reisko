@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::date;
 use crate::parse::{self, Board, FlopArg, HandArg, IterationRange, RangeArg, SizeList};
+use crate::preflop::{self, PreflopLine, RaiseList};
 
 /// The largest number of sampled deals that `solve pushfold` accepts.
 ///
@@ -18,10 +19,12 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
 /// Results are written to standard output as JSON. The commands that check
-/// and show packs write text unless --json is given. Messages and progress
-/// are written to standard error. The exit status is 0 on success, 1 if a
-/// spot or a job cannot be solved as given, a file cannot be read or
-/// written or a pack is not valid, and 2 if the command line is invalid.
+/// and show packs, and solve preflop, write text unless --json is given.
+/// Messages and progress are written to standard error.
+///
+/// The exit status is 0 on success, 1 if a spot or a job cannot be solved
+/// as given, a file cannot be read or written or a pack is not valid, and 2
+/// if the command line is invalid.
 #[derive(Debug, Parser)]
 #[command(
     name = "reisko",
@@ -184,7 +187,7 @@ pub(crate) enum Command {
     /// memory of the machine.
     #[command(verbatim_doc_comment)]
     Bench(BenchArgs),
-    /// Solve a single spot and print the result as JSON
+    /// Solve a single spot and print the result
     #[command(verbatim_doc_comment)]
     Solve {
         /// The kind of spot.
@@ -229,6 +232,32 @@ pub(crate) enum Spot {
         reason = "the text is printed as help, where backticks would show"
     )]
     Postflop(Box<PostflopArgs>),
+    /// Solve the round before the flop for 2 to 9 players
+    ///
+    /// The betting tree is built from the table and the raise sizes. Seats
+    /// are in the order in which they act. With three or more players the
+    /// first seat is the one after the big blind, and the last two seats are
+    /// the small blind and the big blind. With two players the first seat is
+    /// the small blind.
+    ///
+    /// A raise size is a multiple of the bet that is raised: an open of 2.5
+    /// over a big blind of 100 is a raise to 250. After a 4-bet the only
+    /// raise is an all-in.
+    ///
+    /// A tree of two players is solved on the 169 hand classes, and the
+    /// result states its exploitability. A tree of three or more players is
+    /// solved on a seeded sample of deals, and the result states what each
+    /// seat could gain by deviating.
+    ///
+    /// A line that reaches the flop is valued by a model: each hand gets the
+    /// share of the pot that it wins at a showdown. The result says that
+    /// these values are modeled and not solved.
+    ///
+    /// The text shows the decisions that only folds lead to: the first
+    /// decision of every seat but the last one to act. --line shows one
+    /// other decision, and --json writes all of them.
+    #[command(verbatim_doc_comment)]
+    Preflop(Box<PreflopArgs>),
 }
 
 /// Options for the form of the output.
@@ -299,7 +328,7 @@ pub(crate) struct MergeArgs {
     #[arg(long, value_name = "DATE", value_parser = date::parse)]
     pub(crate) date: Option<String>,
 
-    /// Replace the pack if it exists
+    /// Replace the pack and its report if they exist
     #[arg(long)]
     pub(crate) overwrite: bool,
 
@@ -633,7 +662,7 @@ pub(crate) struct RunArgs {
     #[arg(long, verbatim_doc_comment)]
     pub(crate) strict: bool,
 
-    /// Replace the pack if it exists
+    /// Replace the pack and its report if they exist
     #[arg(long)]
     pub(crate) overwrite: bool,
 
@@ -960,6 +989,285 @@ pub(crate) struct PostflopArgs {
     /// The form of the output.
     #[command(flatten)]
     pub(crate) output: OutputArgs,
+}
+
+/// The arguments of `solve preflop`.
+#[derive(Debug, Args)]
+pub(crate) struct PreflopArgs {
+    /// Number of players, 2 to 9 [default: 2, or the number of stacks]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u8).range(2..=9),
+    )]
+    pub(crate) players: Option<u8>,
+
+    /// Stack of every seat in chips, before blinds and antes are posted
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        allow_negative_numbers = true,
+        required_unless_present = "stacks",
+        conflicts_with = "stacks"
+    )]
+    pub(crate) stack: Option<u32>,
+
+    /// Stacks of the seats in chips, in the order in which they act
+    ///
+    /// Two to nine whole numbers separated by commas, in place of --stack.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        verbatim_doc_comment
+    )]
+    pub(crate) stacks: Option<Vec<u32>>,
+
+    /// Small blind in chips
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "50",
+        allow_negative_numbers = true
+    )]
+    pub(crate) small_blind: u32,
+
+    /// Big blind in chips
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "100",
+        allow_negative_numbers = true
+    )]
+    pub(crate) big_blind: u32,
+
+    /// Ante that every seat posts, in chips
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        default_value = "0",
+        allow_negative_numbers = true
+    )]
+    pub(crate) ante: u32,
+
+    /// Straddle that the first seat posts, in chips [default: none]
+    ///
+    /// It is larger than the big blind and needs three or more players.
+    /// The first seat then acts last before the flop.
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        allow_negative_numbers = true,
+        verbatim_doc_comment
+    )]
+    pub(crate) straddle: Option<u32>,
+
+    /// Allow a call of the big blind before anyone has raised
+    #[arg(long)]
+    pub(crate) limp: bool,
+
+    /// Sizes of an open raise, as multiples of the bet
+    ///
+    /// Numbers above 1 and of at most 1000 separated by commas, or none. A
+    /// size is a multiple of the bet that is raised. The sizes are those of
+    /// every seat.
+    #[arg(
+        long,
+        value_name = "LIST",
+        default_value = "2.5",
+        value_parser = preflop::raise_sizes,
+        verbatim_doc_comment
+    )]
+    pub(crate) open_sizes: RaiseList,
+
+    /// Sizes of a 3-bet, as multiples of the bet
+    #[arg(
+        long,
+        value_name = "LIST",
+        default_value = "3",
+        value_parser = preflop::raise_sizes
+    )]
+    pub(crate) three_bet_sizes: RaiseList,
+
+    /// Sizes of a 4-bet, as multiples of the bet
+    #[arg(
+        long,
+        value_name = "LIST",
+        default_value = "2.3",
+        value_parser = preflop::raise_sizes
+    )]
+    pub(crate) four_bet_sizes: RaiseList,
+
+    /// What a raise grows by per caller, in bets, 0 to 1000
+    #[arg(
+        long,
+        value_name = "NUMBER",
+        default_value = "1",
+        allow_negative_numbers = true,
+        value_parser = preflop::per_caller,
+    )]
+    pub(crate) per_caller: f64,
+
+    /// Do not offer an all-in next to the sized raises at every decision
+    #[arg(long)]
+    pub(crate) no_all_in: bool,
+
+    /// Largest number of nodes of the tree
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "2000000",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub(crate) max_nodes: u32,
+
+    /// Prizes of a tournament, starting with first place
+    ///
+    /// Numbers separated by commas, such as 50,30,20. With payouts the
+    /// values of the result are prize equities, in the unit of the
+    /// payouts.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        value_parser = parse::finite,
+        verbatim_doc_comment,
+    )]
+    pub(crate) payouts: Option<Vec<f64>>,
+
+    /// Stacks of the tournament players who are not in the hand, in chips
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        requires = "payouts",
+        allow_hyphen_values = true,
+        value_parser = parse::finite,
+    )]
+    pub(crate) other_stacks: Vec<f64>,
+
+    /// Share of equity given up out of position on a flop
+    ///
+    /// A setting of the model that values a flop of two players, from 0 to
+    /// 1.
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value = "0",
+        allow_negative_numbers = true,
+        value_parser = preflop::share,
+        verbatim_doc_comment
+    )]
+    pub(crate) position_edge: f64,
+
+    /// Share of a pot on the flop that the house takes
+    #[arg(
+        long,
+        value_name = "RATE",
+        default_value = "0",
+        allow_negative_numbers = true,
+        value_parser = preflop::share,
+    )]
+    pub(crate) rake: f64,
+
+    /// Largest rake in chips [default: no cap]
+    #[arg(
+        long,
+        value_name = "CHIPS",
+        requires = "rake",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) rake_cap: Option<f64>,
+
+    /// Target in big blinds
+    ///
+    /// For two players the exploitability, with a default of 0.001. For
+    /// three or more players the largest gain of a seat from deviating,
+    /// with a default of 0.01.
+    #[arg(
+        long,
+        value_name = "BLINDS",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+        verbatim_doc_comment,
+    )]
+    pub(crate) target: Option<f64>,
+
+    /// Largest number of iterations
+    ///
+    /// The default is 5000 for two players and 300 for three or more.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) max_iterations: Option<u64>,
+
+    /// Number of sampled deals, for three or more players [default: 50000]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub(crate) deals: Option<u32>,
+
+    /// Seed of the sample of deals, for three or more players [default: 0]
+    #[arg(long, value_name = "NUMBER", allow_negative_numbers = true)]
+    pub(crate) seed: Option<u64>,
+
+    /// Number of threads, for three or more players [default: 1]
+    ///
+    /// The result does not depend on it.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+        verbatim_doc_comment,
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Largest memory, for three or more players [default: 2GiB]
+    ///
+    /// A number of bytes with an optional unit: kB, MB and GB count in
+    /// powers of 1000, and KiB, MiB and GiB in powers of 1024.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = parse::memory,
+        verbatim_doc_comment,
+    )]
+    pub(crate) memory_limit: Option<u64>,
+
+    /// Show the decision after these actions, such as fold,raise:250
+    ///
+    /// The actions from the start of the hand, separated by commas: fold,
+    /// check, call, raise or all_in. The chips of a raise or an all-in
+    /// follow a colon. They are needed only if the decision has more than
+    /// one such action.
+    #[expect(
+        clippy::doc_markdown,
+        reason = "the text is printed as help, where backticks would show"
+    )]
+    #[arg(
+        long,
+        value_name = "ACTIONS",
+        value_parser = preflop::line,
+        verbatim_doc_comment
+    )]
+    pub(crate) line: Option<PreflopLine>,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
 }
 
 #[cfg(test)]

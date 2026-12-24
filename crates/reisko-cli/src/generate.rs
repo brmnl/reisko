@@ -9,6 +9,7 @@
 //! This module reads the clock to say how long a flop took and how long the
 //! rest may take. The pack does not depend on it.
 
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -24,7 +25,10 @@ use crate::cli::{GenerateArgs, ResumeArgs, RunArgs};
 use crate::date;
 use crate::error::CliError;
 use crate::input;
-use crate::work::{Outcome, Part, SOLVER_VERSION, WorkDir, flop_name, shown, write_file};
+use crate::work::{
+    Outcome, Part, SOLVER_VERSION, WorkDir, create_own, flop_name, shown, temporary_path,
+    write_output,
+};
 
 /// The end of the name of a work directory, after the name of its pack.
 const WORK_SUFFIX: &str = ".work";
@@ -106,12 +110,28 @@ pub(crate) fn generate(args: &GenerateArgs) -> Result<GenerateOutput, CliError> 
         path: shown(&args.job),
         source,
     })?;
-    check_output(&args.out, args.run.overwrite)?;
     let work = args.work.clone().unwrap_or_else(|| {
         let mut name = args.out.as_os_str().to_owned();
         name.push(WORK_SUFFIX);
         PathBuf::from(name)
     });
+    // A work directory at the path of the pack or of its report would be
+    // found when the pack is written, after the solve.
+    for (output, what) in [
+        (&args.out, "pack"),
+        (&report_path(&args.out), "report of the pack"),
+    ] {
+        if same_path(&work, output) {
+            return Err(CliError::Work {
+                path: shown(&work),
+                reason: format!(
+                    "the work directory has the path of the {what}; give another directory with \
+                     --work"
+                ),
+            });
+        }
+    }
+    check_output(&args.out, args.run.overwrite)?;
     let date = args.date.clone().unwrap_or_else(date::today);
     // The name of the job file is checked with its own message first.
     let job_file = input::file_name(&args.job);
@@ -130,11 +150,15 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
     let out = match &args.out {
         Some(out) => out.clone(),
         // The work directory of `x.pack` is `x.pack.work` unless another
-        // one was given.
-        None => shown(&args.work)
-            .strip_suffix(WORK_SUFFIX)
-            .filter(|pack| !pack.is_empty() && !pack.ends_with('/'))
-            .map(PathBuf::from)
+        // one was given. The name is the last part of the path, also if a
+        // separator follows it, as the completion of a shell writes it.
+        None => args
+            .work
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(WORK_SUFFIX))
+            .filter(|pack| !pack.is_empty())
+            .map(|pack| args.work.with_file_name(pack))
             .ok_or_else(|| CliError::Work {
                 path: shown(&args.work),
                 reason: format!(
@@ -147,18 +171,108 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
     run(&work, &out, &args.run)
 }
 
-/// Refuses to replace a pack that exists, unless that was asked for, and
-/// to start a run whose pack could not be written at the end.
+/// Refuses to replace a pack or its report that exists, unless that was
+/// asked for, and to start a run whose pack or report could not be written
+/// at the end: neither path is a directory, and a file with the longest
+/// name that the run can write next to the pack can be created.
 pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> {
-    if out.exists() && !overwrite {
-        return Err(CliError::Exists(shown(out)));
+    let refused = |reason: &str| CliError::Work {
+        path: shown(out),
+        reason: String::from(reason),
+    };
+    let report = report_path(out);
+    if out.is_dir() {
+        return Err(refused("the path of the pack is a directory"));
+    }
+    if report.is_dir() {
+        return Err(CliError::Work {
+            path: shown(&report),
+            reason: String::from("the path of the report of the pack is a directory"),
+        });
+    }
+    if !overwrite && let Some(existing) = [out, &report].into_iter().find(|path| path.exists()) {
+        return Err(CliError::Exists(shown(existing)));
     }
     let parent = out.parent().filter(|parent| !parent.as_os_str().is_empty());
     if parent.is_some_and(|parent| !parent.is_dir()) {
-        return Err(CliError::Work {
-            path: shown(out),
-            reason: String::from("the directory of the pack does not exist"),
-        });
+        return Err(refused("the directory of the pack does not exist"));
+    }
+    // A file is created next to the pack and removed again. Without this a
+    // directory that cannot be written, or a name that is too long, would
+    // be found after the solve. The name is the longest one that a run
+    // writes there: the temporary name of the report. It is a name of this
+    // process, so the file is created as every file of that kind: a
+    // leftover or a link of the name is removed, and nothing is followed.
+    let probe = temporary_path(&report);
+    let created = create_own(&probe).map(drop);
+    let removed = fs::remove_file(&probe);
+    created.and(removed).map_err(|source| CliError::Write {
+        path: shown(&probe),
+        source,
+    })
+}
+
+/// Returns `true` if two paths name the same place. The paths are compared
+/// as they are written, from the current directory, and as the file system
+/// resolves them if both exist.
+fn same_path(first: &Path, second: &Path) -> bool {
+    let written = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    if written(first) == written(second) {
+        return true;
+    }
+    match (fs::canonicalize(first), fs::canonicalize(second)) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => false,
+    }
+}
+
+/// Writes a pack and its report, if there is one, to their paths.
+///
+/// Without `overwrite`, a pack or a report that appeared since the start of
+/// the run is not replaced, and nothing is written. With it, the pack is
+/// written first. The report of the pack that was there is replaced or
+/// removed only when the new pack is in place, so a pack that could not be
+/// replaced keeps its report. A report of the replaced pack never stays
+/// next to the new one: it is removed also if the new report cannot be
+/// written.
+pub(crate) fn write_outputs(
+    work: Option<&Path>,
+    out: &Path,
+    pack: &[u8],
+    report: Option<&str>,
+    overwrite: bool,
+) -> Result<(), CliError> {
+    let report_file = report_path(out);
+    if !overwrite && let Some(existing) = [out, &report_file].into_iter().find(|path| path.exists())
+    {
+        return Err(CliError::Exists(shown(existing)));
+    }
+    write_output(work, out, pack, overwrite)?;
+    let written = match report {
+        Some(report) => write_output(work, &report_file, report.as_bytes(), overwrite),
+        None => Ok(()),
+    };
+    if overwrite && (report.is_none() || written.is_err()) {
+        match fs::remove_file(&report_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                // The error of the report that could not be written comes
+                // first.
+                written?;
+                return Err(CliError::Write {
+                    path: shown(&report_file),
+                    source,
+                });
+            }
+        }
+    }
+    written?;
+    // The temporary names of this process next to the pack are not used
+    // when the files come from the work directory. A file of such a name is
+    // what an earlier process with the same number left behind.
+    for leftover in [temporary_path(out), temporary_path(&report_file)] {
+        let _ = fs::remove_file(leftover);
     }
     Ok(())
 }
@@ -215,19 +329,9 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
     let mut written = None;
     let mut kept = Some(shown(work.path()));
     if complete {
-        let pack = work.assemble()?;
-        write_file(out, &pack)?;
-        let report = report_path(out);
-        write_file(&report, report_text(work, &solved)?.as_bytes())?;
-        log.line(&format!(
-            "wrote {} with {} bytes and {}",
-            shown(out),
-            pack.len(),
-            shown(&report)
-        ));
-        written = Some((u64::try_from(pack.len()).unwrap_or(u64::MAX), report));
-        if !args.keep_work {
-            work.remove()?;
+        let (bytes, removed) = finish(work, out, args, &solved, &mut log)?;
+        written = Some((bytes, report_path(out)));
+        if removed {
             kept = None;
         }
     } else {
@@ -264,6 +368,47 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
         },
         exploitability_share: shares,
     })
+}
+
+/// Writes the pack and the report of a job whose flops are all solved, and
+/// removes the work directory unless it is to be kept. Returns the number
+/// of bytes of the pack, and whether the work directory was removed.
+fn finish(
+    work: &WorkDir,
+    out: &Path,
+    args: &RunArgs,
+    solved: &[([Card; 3], Outcome)],
+    log: &mut Log,
+) -> Result<(u64, bool), CliError> {
+    let pack = work.assemble()?;
+    let report_text = report_text(work, solved)?;
+    write_outputs(
+        Some(work.path()),
+        out,
+        &pack,
+        Some(&report_text),
+        args.overwrite,
+    )?;
+    log.line(&format!(
+        "wrote {} with {} bytes and {}",
+        shown(out),
+        pack.len(),
+        shown(&report_path(out))
+    ));
+    let bytes = u64::try_from(pack.len()).unwrap_or(u64::MAX);
+    if args.keep_work {
+        return Ok((bytes, false));
+    }
+    // The pack is in place, so the run has done its work. A work directory
+    // that cannot be removed is said and named.
+    let removed = work.remove();
+    if let Err(reason) = &removed {
+        log.line(&format!(
+            "warning: {}: the work directory is left behind: {reason}",
+            shown(work.path())
+        ));
+    }
+    Ok((bytes, removed.is_ok()))
 }
 
 /// Returns what the work directory holds for every flop of the job, in the
