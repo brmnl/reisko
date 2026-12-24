@@ -799,3 +799,50 @@ fn merge_with_overwrite_leaves_no_report_of_the_replaced_pack() -> TestResult {
     assert_eq!(run.status, Some(0), "{run:?}");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn merge_keeps_the_report_of_a_pack_that_it_cannot_replace() -> TestResult {
+    let directory = directory("merge-overwrite-order")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    let (old_pack, old_report) = (fs::read(&out)?, fs::read(&report)?);
+
+    // A directory is in the way of the temporary file of the pack. The
+    // shell makes it under its number and then becomes the command.
+    let texts: Vec<String> = [&packs[0], &packs[1], &out]
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let output = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "mkdir \"$OUT.$$.tmp\" && exec \"$REISKO\" \"$@\"",
+            "sh",
+            "merge",
+            TINY,
+            &texts[0],
+            &texts[1],
+            "--out",
+            &texts[2],
+            "--overwrite",
+            "--date",
+            "2027-01-01",
+        ])
+        .env("REISKO", common::REISKO)
+        .env("OUT", &out)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.stdout, b"");
+    // The error names the path that could not be written.
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(stderr.contains("merged.pack."), "{stderr}");
+    assert!(stderr.contains(".tmp: "), "{stderr}");
+    // The pack that is there keeps its report.
+    assert_eq!(fs::read(&out)?, old_pack);
+    assert_eq!(fs::read(&report)?, old_report);
+    Ok(())
+}

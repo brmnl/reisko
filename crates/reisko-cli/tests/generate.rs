@@ -50,6 +50,45 @@ fn refused(run: &Run, status: i32, message: &str) {
     assert!(run.stderr.contains(message), "{run:?}");
 }
 
+/// The text of the file `lock` of a work directory.
+const MARK: &str = "reisko work directory\n";
+
+/// Waits for a process that must end soon, and returns its exit status and
+/// what it wrote to standard error. A process that does not end is killed.
+fn ended(mut child: std::process::Child) -> TestResult<(Option<i32>, String)> {
+    let waiting = std::time::Instant::now();
+    while child.try_wait()?.is_none() {
+        if waiting.elapsed().as_secs() >= 60 {
+            child.kill()?;
+            child.wait()?;
+            return Err("the command did not end".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let output = child.wait_with_output()?;
+    Ok((output.status.code(), String::from_utf8(output.stderr)?))
+}
+
+/// Starts a shell that runs a script and then becomes `reisko` with the
+/// given arguments, so that the script knows the number of the process.
+/// The script reads the paths from its environment.
+#[cfg(unix)]
+fn after_script(
+    script: &str,
+    paths: &[(&str, &Path)],
+    arguments: &[&str],
+) -> TestResult<std::process::Output> {
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", &format!("{script} && exec \"$REISKO\" \"$@\""), "sh"])
+        .args(arguments)
+        .env("REISKO", common::REISKO);
+    for (name, path) in paths {
+        command.env(name, path);
+    }
+    Ok(command.output()?)
+}
+
 /// Returns the names of the files of a directory, sorted.
 fn files(directory: &Path) -> TestResult<Vec<String>> {
     let mut names = Vec::new();
@@ -502,7 +541,12 @@ fn a_work_directory_of_another_job_is_refused() -> TestResult {
     let plain = directory.join("plain.work");
     fs::create_dir_all(&plain)?;
     fs::write(plain.join("notes.txt"), "not a job")?;
-    refused(&resume(&plain, "")?, 1, "state.json");
+    refused(
+        &resume(&plain, "")?,
+        1,
+        "the directory is not a work directory of this version: it has no file `lock` with the \
+         mark of one",
+    );
     let run = generate(TINY, &directory.join("plain"), "")?;
     refused(
         &run,
@@ -891,7 +935,9 @@ fn an_output_that_cannot_be_written_is_found_before_the_solve() -> TestResult {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
         // A user who may write everywhere does not see this error.
         if run.status != Some(0) {
-            refused(&run, 1, "tiny.pack: ");
+            // The error names the file that could not be created.
+            refused(&run, 1, "tiny.pack.report.json.");
+            refused(&run, 1, ".tmp: ");
             assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
             assert!(!work.exists());
         }
@@ -1060,9 +1106,25 @@ fn a_run_that_stopped_before_its_state_was_written_starts_again() -> TestResult 
     let pack = directory.join("stopped.pack");
     let work = with_suffix(&pack, ".work");
     result(&generate(TINY, &pack, "--max-flops 1")?)?;
+    // The lock file has the mark of a work directory.
+    assert_eq!(fs::read_to_string(work.join("lock"))?, MARK);
     fs::remove_file(work.join("state.json"))?;
+    // With a part and without the state, the directory is a dead end that
+    // nothing replaces: the part is not thrown away.
+    let run = resume(&work, "")?;
+    refused(
+        &run,
+        1,
+        "the directory has no state.json; it cannot be finished",
+    );
+    let run = generate(TINY, &pack, "")?;
+    refused(
+        &run,
+        1,
+        "the path exists and is not a work directory of this version",
+    );
+    assert_eq!(files(&work)?, ["4c7dKh.part", "job.json", "lock"]);
     fs::remove_file(work.join("4c7dKh.part"))?;
-    assert_eq!(files(&work)?, ["job.json", "lock"]);
 
     // `resume` cannot go on without the state, and says what to do.
     let run = resume(&work, "")?;
@@ -1081,19 +1143,36 @@ fn a_run_that_stopped_before_its_state_was_written_starts_again() -> TestResult 
     result(&generate(TINY, &pack, "")?)?;
     assert_eq!(fs::read(&pack)?, whole_pack);
 
-    // The directory of another job, or one with other files, is not.
-    let pack = directory.join("other.pack");
-    let work = with_suffix(&pack, ".work");
+    // What a run leaves that is killed while it writes the job or the
+    // state, or while it removes the directory: the lock file with the
+    // mark, and temporary files with the number of that run. `resume` says
+    // to start again, and `generate` then does, also for another job.
     let other = job_with_a_miss(&directory)?;
-    result(&generate(&other, &pack, "--max-flops 1")?)?;
-    fs::remove_file(work.join("state.json"))?;
-    fs::remove_file(work.join("4c7dKh.part"))?;
-    let run = generate(TINY, &pack, "")?;
-    refused(
-        &run,
-        1,
-        "the path exists and is not a work directory of this version",
-    );
+    let leftovers: [&[&str]; 4] = [
+        &[],
+        &["job.json.4711.tmp"],
+        &["job.json", "state.json.4711.tmp"],
+        &["job.json", "job.json.tmp", "state.json.tmp"],
+    ];
+    for (round, names) in leftovers.iter().enumerate() {
+        let pack = directory.join(format!("killed-{round}.pack"));
+        let work = with_suffix(&pack, ".work");
+        fs::create_dir_all(&work)?;
+        fs::write(work.join("lock"), MARK)?;
+        for name in *names {
+            fs::copy(&other, work.join(name))?;
+        }
+        let before = files(&work)?;
+        let run = resume(&work, "")?;
+        refused(&run, 1, "the directory has no state.json");
+        refused(&run, 1, "start the job again with `reisko generate`");
+        assert_eq!(files(&work)?, before);
+        result(&generate(TINY, &pack, "")?)?;
+        assert_eq!(fs::read(&pack)?, whole_pack, "{names:?}");
+        assert!(!work.exists(), "{names:?}");
+    }
+
+    // A directory with other files is not used.
     let pack = directory.join("notes.pack");
     let work = with_suffix(&pack, ".work");
     fs::create_dir_all(&work)?;
@@ -1262,7 +1341,10 @@ fn the_pack_is_written_inside_the_work_directory_first() -> TestResult {
     fs::set_permissions(&work, fs::Permissions::from_mode(0o755))?;
     // A user who may write everywhere does not see this error.
     if run.status != Some(0) {
-        refused(&run, 1, "staged.pack: ");
+        // The error names the file that could not be written, which is
+        // in the work directory, and not the pack.
+        refused(&run, 1, "staged.pack.work/output.");
+        refused(&run, 1, ".tmp: ");
         assert!(!pack.exists());
         assert_eq!(files(&directory)?, ["staged.pack.work"]);
         result(&resume(&work, "")?)?;
@@ -1308,12 +1390,20 @@ fn a_directory_with_other_files_is_no_work_directory() -> TestResult {
     for name in ["3c8d8h.part.1234.tmp", "state.json.tmp", "output.1234.tmp"] {
         fs::write(work.join(name), b"left by an earlier run")?;
     }
-    result(&resume(&work, "")?)?;
+    let run = resume(&work, "")?;
+    let output = result(&run)?;
     assert_eq!(fs::read(&pack)?, whole_pack);
     assert_eq!(files(&work)?, kept);
     for name in kept {
         assert_eq!(fs::read(work.join(name))?, b"kept");
     }
+    // The run says that the directory is left, and why.
+    assert_eq!(output["work"], json!(work.to_string_lossy()));
+    let warning = format!(
+        "warning: {}: the work directory is left behind: AsKsQs.part is not a file of the run",
+        work.to_string_lossy()
+    );
+    assert_eq!(run.stderr.lines().last(), Some(warning.as_str()));
     Ok(())
 }
 
@@ -1395,6 +1485,271 @@ fn of_two_runs_that_start_together_one_gets_the_work_directory() -> TestResult {
         assert_eq!(output["flops"]["solved_in_this_run"], json!(6));
         assert_eq!(fs::read(&pack)?, whole_pack, "round {round}");
         assert!(!work.exists(), "round {round}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_directory_without_the_mark_is_not_touched() -> TestResult {
+    let directory = directory("unmarked")?;
+    let foreign = "the path exists and is not a work directory of this version";
+    let no_mark = "is not a work directory of this version: it has no file `lock` with the mark";
+
+    // The job file of the user in a directory, which is given as the work
+    // directory. It is not a leftover of a run: no file `lock` says so.
+    let own = directory.join("own");
+    fs::create_dir_all(&own)?;
+    let job = own.join("job.json");
+    fs::copy(TINY, &job)?;
+    let pack = directory.join("own.pack");
+    let run = generate_in(&job.to_string_lossy(), &pack, Some(&own), "")?;
+    refused(&run, 1, foreign);
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    assert_eq!(files(&own)?, ["job.json"]);
+    assert_eq!(fs::read(&job)?, fs::read(TINY)?);
+    assert!(!pack.exists());
+
+    // Directories that are not of a run: with a state file of something
+    // else, with a lock file of another content, and with the mark next
+    // to a file that no run writes. No file is created or changed in them.
+    let cases: [(&str, &[(&str, &str)]); 5] = [
+        ("state", &[("state.json", "{}")]),
+        ("empty-lock", &[("job.json", "{}"), ("lock", "")]),
+        ("other-lock", &[("lock", "reisko work directory\nmore\n")]),
+        ("short-lock", &[("lock", "reisko work directory")]),
+        ("notes", &[("lock", MARK), ("notes.txt", "kept")]),
+    ];
+    for (name, entries) in cases {
+        let pack = directory.join(format!("{name}.pack"));
+        let work = with_suffix(&pack, ".work");
+        fs::create_dir_all(&work)?;
+        for (file, text) in entries {
+            fs::write(work.join(file), text)?;
+        }
+        let before = files(&work)?;
+        let run = generate(TINY, &pack, "")?;
+        refused(&run, 1, foreign);
+        let run = resume(&work, "")?;
+        assert_eq!(run.status, Some(1), "{name}: {run:?}");
+        if name != "notes" {
+            refused(&run, 1, no_mark);
+        }
+        assert_eq!(files(&work)?, before, "{name}");
+        for (file, text) in entries {
+            assert_eq!(fs::read_to_string(work.join(file))?, *text, "{name}");
+        }
+        assert!(!pack.exists());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_is_not_a_regular_file_is_not_opened() -> TestResult {
+    let directory = directory("lock-kinds")?;
+    let elsewhere = directory.join("elsewhere");
+    fs::create_dir_all(&elsewhere)?;
+    let foreign = "the path exists and is not a work directory of this version";
+
+    // A link of the name `lock` to a file that does not exist: the file is
+    // not created. A link to a file with the mark is not followed either.
+    let marked = elsewhere.join("marked");
+    fs::write(&marked, MARK)?;
+    for (name, target) in [
+        ("dangling", elsewhere.join("missing")),
+        ("linked", marked.clone()),
+    ] {
+        let pack = directory.join(format!("{name}.pack"));
+        let work = with_suffix(&pack, ".work");
+        fs::create_dir_all(&work)?;
+        std::os::unix::fs::symlink(&target, work.join("lock"))?;
+        let run = generate(TINY, &pack, "")?;
+        refused(&run, 1, foreign);
+        assert_eq!(run.status, resume(&work, "")?.status);
+        assert_eq!(files(&work)?, ["lock"]);
+        assert!(fs::symlink_metadata(work.join("lock"))?.is_symlink());
+        assert_eq!(files(&elsewhere)?, ["marked"]);
+        assert_eq!(fs::read_to_string(&marked)?, MARK);
+    }
+
+    // A pipe of the name `lock`: a command that opened it would wait for a
+    // writer and never end.
+    let pack = directory.join("pipe.pack");
+    let work = with_suffix(&pack, ".work");
+    fs::create_dir_all(&work)?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(work.join("lock"))
+        .status()?;
+    assert!(made.success());
+    let job = directory.join("tiny.json");
+    fs::copy(TINY, &job)?;
+    let (status, stderr) = ended(start_generate(&job.to_string_lossy(), &pack)?)?;
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(stderr.contains(foreign), "{stderr}");
+    let resumed = std::process::Command::new(common::REISKO)
+        .arg("resume")
+        .arg(&work)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let (status, stderr) = ended(resumed)?;
+    assert_eq!(status, Some(1), "{stderr}");
+    assert_eq!(files(&work)?, ["lock"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_of_the_output_follows_no_link() -> TestResult {
+    let directory = directory("probe-link")?;
+    let out = directory.join("out");
+    fs::create_dir_all(&out)?;
+    let victim = directory.join("victim.txt");
+    fs::write(&victim, "kept")?;
+    let pack = out.join("tiny.pack");
+
+    // Links wait at the temporary names of the run next to the pack: at
+    // the name of the file that checks the output, which is that of the
+    // report, and at that of the pack.
+    let script = "ln -s \"$VICTIM\" \"$PACK.report.json.$$.tmp\" && \
+                  ln -s \"$VICTIM\" \"$PACK.$$.tmp\"";
+    let pack_text = pack.to_string_lossy();
+    let output = after_script(
+        script,
+        &[("VICTIM", &victim), ("PACK", &pack)],
+        &["generate", TINY, "--out", &pack_text, "--date", DATE],
+    )?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    // Nothing was written through a link, and the links are gone.
+    assert_eq!(fs::read_to_string(&victim)?, "kept");
+    assert_eq!(files(&out)?, ["tiny.pack", "tiny.pack.report.json"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pack_that_cannot_be_replaced_keeps_its_report() -> TestResult {
+    let directory = directory("overwrite-order")?;
+    let pack = directory.join("tiny.pack");
+    let report = with_suffix(&pack, ".report.json");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--keep-work")?)?;
+    let (old_pack, old_report) = (fs::read(&pack)?, fs::read(&report)?);
+
+    // A directory is in the way of the temporary file of the pack, so the
+    // new pack cannot be written. The report of the pack that is there is
+    // not removed before the new pack is in place.
+    let work_text = work.to_string_lossy();
+    let output = after_script(
+        "mkdir \"$WORK/output.$$.tmp\"",
+        &[("WORK", &work)],
+        &["resume", &work_text, "--overwrite", "--threads", "2"],
+    )?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.stdout, b"");
+    // The error names the path that could not be written.
+    let error = stderr.lines().last().ok_or("an error")?;
+    assert!(error.starts_with("error: "), "{stderr}");
+    assert!(error.contains("tiny.pack.work/output."), "{stderr}");
+    assert!(error.contains(".tmp: "), "{stderr}");
+    assert_eq!(fs::read(&pack)?, old_pack);
+    assert_eq!(fs::read(&report)?, old_report);
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_that_cannot_be_removed_is_a_warning() -> TestResult {
+    let directory = directory("left-behind")?;
+    let (whole_pack, whole_report) = uninterrupted(&directory)?;
+    let pack = directory.join("left.pack");
+    let report = with_suffix(&pack, ".report.json");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+
+    // A directory with the name of a temporary file of an earlier run.
+    // The run cannot remove it as a file.
+    let in_the_way = work.join("output.99999991.tmp");
+    fs::create_dir_all(&in_the_way)?;
+    let run = resume(&work, "")?;
+    // The pack is in place, so the run succeeded.
+    let output = result(&run)?;
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert_eq!(fs::read(&report)?, whole_report);
+    assert_eq!(output["complete"], json!(true));
+    // The result names the work directory that is left, and a warning
+    // names the entry in the way.
+    assert_eq!(output["work"], json!(work.to_string_lossy()));
+    let warning = format!(
+        "warning: {}: the work directory is left behind: output.99999991.tmp cannot be removed: ",
+        work.to_string_lossy()
+    );
+    let last = run.stderr.lines().last().ok_or("a warning")?;
+    assert!(last.starts_with(&warning), "{run:?}");
+    assert!(!run.stderr.contains("error: "), "{run:?}");
+    // The removal stopped at the entry. The state, the job and the lock
+    // file go last, so the directory is still a work directory.
+    assert_eq!(
+        files(&work)?,
+        ["job.json", "lock", "output.99999991.tmp", "state.json"]
+    );
+    fs::remove_dir(&in_the_way)?;
+    let output = result(&resume(&work, "--overwrite")?)?;
+    assert_eq!(output["work"], Value::Null);
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert!(!work.exists());
+    Ok(())
+}
+
+#[test]
+fn a_lock_that_is_held_for_a_moment_does_not_stop_a_run() -> TestResult {
+    let directory = directory("short-lock")?;
+    let pack = directory.join("short.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--keep-work")?)?;
+
+    // A run that looks at a work directory, as a refused `generate` does,
+    // holds its lock for a moment. Here this test holds it while a
+    // `resume` starts, and drops it a moment later.
+    for _ in 0..3 {
+        let lock = fs::File::options().write(true).open(work.join("lock"))?;
+        lock.try_lock()?;
+        let child = std::process::Command::new(common::REISKO)
+            .arg("resume")
+            .arg(&work)
+            .args(["--overwrite", "--keep-work", "--threads", "1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        drop(lock);
+        let (status, stderr) = ended(child)?;
+        assert_eq!(status, Some(0), "{stderr}");
+        assert!(!stderr.contains("in use"), "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_at_the_path_of_the_pack_is_refused_at_the_start() -> TestResult {
+    let directory = directory("work-is-pack")?;
+    let pack = directory.join("tiny.pack");
+    let report = with_suffix(&pack, ".report.json");
+    let dotted = directory.join(".").join("tiny.pack");
+    for (work, what) in [
+        (&pack, "pack"),
+        (&dotted, "pack"),
+        (&report, "report of the pack"),
+    ] {
+        let run = generate_in(TINY, &pack, Some(work), "")?;
+        let reason = format!(
+            "the work directory has the path of the {what}; give another directory with --work"
+        );
+        refused(&run, 1, &reason);
+        // Nothing was solved and nothing was created.
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert_eq!(files(&directory)?.len(), 0, "{:?}", files(&directory)?);
     }
     Ok(())
 }
