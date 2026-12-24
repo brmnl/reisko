@@ -1,11 +1,18 @@
 //! The manifest of a pack.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{FORMAT_VERSION, PackError};
+
+/// The largest number of characters of a text of the manifest: the solver
+/// version, the license and the two texts of the origin. It is the limit
+/// of a text in a job file.
+const MAX_TEXT_CHARS: usize = 1_000;
 
 /// The longest reason that a [`PackError::InvalidManifest`] keeps.
 const MAX_REASON_CHARS: usize = 120;
@@ -20,6 +27,10 @@ const HASH_CHARS: usize = 64;
 ///
 /// The generation date and the solver version are passed in. This crate
 /// does not read the clock or the environment.
+///
+/// The solver version, the license and the two texts of the origin have at
+/// most 1,000 characters each and no control characters. A statement that
+/// breaks this is refused when a manifest is made or read.
 ///
 /// # Examples
 ///
@@ -162,7 +173,9 @@ impl PackInfo {
             return Err(invalid("the solver version is empty"));
         }
         if !is_date(&self.generated) {
-            return Err(invalid("the generation date is not written as YYYY-MM-DD"));
+            return Err(invalid(
+                "the generation date is not a date written as YYYY-MM-DD",
+            ));
         }
         if !self.settings.is_object() {
             return Err(invalid("the settings are not an object"));
@@ -181,6 +194,22 @@ impl PackInfo {
         }
         if self.generated_by.is_empty() {
             return Err(invalid("the origin does not say who generated the data"));
+        }
+        // Tools print these texts. They are bounded here, so that a pack
+        // cannot make a tool print without end or send control characters
+        // to a terminal.
+        for (text, name) in [
+            (&self.solver_version, "the solver version"),
+            (&self.license, "the license"),
+            (&self.generated_by, "the origin"),
+            (&self.job, "the job of the origin"),
+        ] {
+            if text.chars().count() > MAX_TEXT_CHARS {
+                return Err(invalid(&format!("{name} has more than 1,000 characters")));
+            }
+            if text.chars().any(char::is_control) {
+                return Err(invalid(&format!("{name} has a control character")));
+            }
         }
         Ok(())
     }
@@ -301,6 +330,7 @@ struct Wire {
     format_version: u32,
     solver_version: String,
     generated: String,
+    #[serde(deserialize_with = "unique_keys")]
     settings: Value,
     exploitability: Vec<WireExploitability>,
     license: String,
@@ -397,8 +427,9 @@ fn reason(error: &serde_json::Error) -> PackError {
     PackError::InvalidManifest(error.to_string().chars().take(MAX_REASON_CHARS).collect())
 }
 
-/// Returns `true` if the text is a date written as `YYYY-MM-DD` with a
-/// month from 01 to 12 and a day from 01 to 31.
+/// Returns `true` if the text is a date of the calendar written as
+/// `YYYY-MM-DD`: a month from 01 to 12 and a day that the month has in
+/// that year.
 fn is_date(text: &str) -> bool {
     let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = text.as_bytes() else {
         return false;
@@ -407,9 +438,98 @@ fn is_date(text: &str) -> bool {
     if !digits.iter().all(u8::is_ascii_digit) {
         return false;
     }
+    let year = [y1, y2, y3, y4]
+        .iter()
+        .fold(0, |year, digit| year * 10 + u32::from(digit - b'0'));
     let month = (m1 - b'0') * 10 + (m2 - b'0');
     let day = (d1 - b'0') * 10 + (d2 - b'0');
-    (1..=12).contains(&month) && (1..=31).contains(&day)
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+/// Reads a JSON value and refuses an object that has a key twice, at any
+/// depth.
+///
+/// The JSON parser alone keeps the last of two equal keys. Another reader
+/// may keep the first, and the two would then see different settings in
+/// the same pack.
+fn unique_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+    deserializer.deserialize_any(UniqueKeys)
+}
+
+/// The visitor and the seed of [`unique_keys`].
+struct UniqueKeys;
+
+impl<'de> DeserializeSeed<'de> for UniqueKeys {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(UniqueKeys)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueKeys {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = access.next_element_seed(UniqueKeys)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = access.next_key::<String>()? {
+            if fields.contains_key(&key) {
+                // The key is not echoed: it can have any length.
+                return Err(de::Error::custom("the settings have a key twice"));
+            }
+            let value = access.next_value_seed(UniqueKeys)?;
+            fields.insert(key, value);
+        }
+        Ok(Value::Object(fields))
+    }
 }
 
 /// Returns `true` if the text is 64 lowercase hexadecimal digits.
@@ -544,6 +664,12 @@ mod tests {
             "26-12-23",
             "2026/12/23",
             "2026-12-2x",
+            // Days that the month does not have.
+            "2026-02-31",
+            "2026-02-29",
+            "2026-04-31",
+            "2100-02-29",
+            "2026-06-00",
         ] {
             let reason = check(
                 PackInfo::new("0.1.0", date)
@@ -552,8 +678,42 @@ mod tests {
             );
             assert!(reason.contains("date"), "{date}");
         }
+        // The last days of months, with a leap day.
+        for date in [
+            "2026-02-28",
+            "2028-02-29",
+            "2000-02-29",
+            "2026-04-30",
+            "2026-12-31",
+        ] {
+            let info = PackInfo::new("0.1.0", date)
+                .with_license("MIT")
+                .with_origin("A", "");
+            assert!(
+                Manifest::new(info, INDEX_HASH, BLOCKS_HASH).is_ok(),
+                "{date}"
+            );
+        }
         // The job may be empty.
         assert!(Manifest::new(info().with_origin("A", ""), INDEX_HASH, BLOCKS_HASH).is_ok());
+        // Texts are bounded and have no control characters.
+        let long = "x".repeat(1_001);
+        let fits = "x".repeat(1_000);
+        assert!(
+            check(
+                PackInfo::new(&long, "2026-12-23")
+                    .with_license("MIT")
+                    .with_origin("A", "")
+            )
+            .contains("solver version")
+        );
+        assert!(check(info().with_license(&long)).contains("license"));
+        assert!(check(info().with_origin(&long, "")).contains("origin"));
+        assert!(check(info().with_origin("A", &long)).contains("job"));
+        assert!(check(info().with_license("MIT\u{1b}[2J")).contains("control"));
+        assert!(check(info().with_origin("A\nB", "")).contains("control"));
+        let info = info().with_license(&fits).with_origin(&fits, &fits);
+        assert!(Manifest::new(info, INDEX_HASH, BLOCKS_HASH).is_ok());
     }
 
     #[test]
@@ -591,6 +751,25 @@ mod tests {
         assert!(reason_of(Manifest::from_json(twice.as_bytes())).contains("two"));
         let date = json.replace("2026-12-23", "2026-12-40");
         assert!(reason_of(Manifest::from_json(date.as_bytes())).contains("date"));
+
+        // A key twice in the settings, at any depth. The parser alone
+        // would keep the last one.
+        let settings = r#""settings":{"rake":0.05,"stack":100}"#;
+        assert!(json.contains(settings));
+        for twice in [
+            r#""settings":{"rake":0.05,"stack":100,"rake":0.5}"#,
+            r#""settings":{"rake":0.05,"stack":{"a":[1,{"b":1,"c":2,"b":1}]}}"#,
+        ] {
+            let json = json.replace(settings, twice);
+            assert!(reason_of(Manifest::from_json(json.as_bytes())).contains("twice"));
+        }
+        // Settings of every JSON type are read as before.
+        let mixed = r#""settings":{"a":[1,-2,0.5,1e300,"x",true,null,{"b":{}}],"rake":0.05}"#;
+        let read = Manifest::from_json(json.replace(settings, mixed).as_bytes()).unwrap();
+        assert_eq!(
+            read.info().settings(),
+            &json!({"a": [1, -2, 0.5, 1e300, "x", true, null, {"b": {}}], "rake": 0.05})
+        );
 
         // Another format version.
         let later = json.replace(r#""format_version":1"#, r#""format_version":2"#);

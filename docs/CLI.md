@@ -20,6 +20,8 @@ their defaults with `--help`, and a short form with `-h`.
 - `verify`, `inspect`, `coverage` and `diff` write text for people, and so
   do the study commands `evaluate`, `range`, `report` and `sample`. With
   `--json` or `--pretty` they write JSON like the other commands.
+- `verify`, `inspect`, `coverage`, `diff` and `bench` write text for people.
+  With `--json` or `--pretty` they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
@@ -38,7 +40,9 @@ it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
 `generate` and `resume` read the clock for the date of the generation,
 unless `--date` is given, and for the times of the progress lines. The pack
-and the report that they write do not depend on the clock.
+and the report that they write do not depend on the clock. `bench` reads
+the clock to time its cases. The clock is read in this crate only: the
+solver crates use none.
 
 `generate` and `resume` also write progress lines to standard error while
 they run.
@@ -248,6 +252,11 @@ every level.
 | `data.license` | required | The license of the data of the pack. |
 | `data.generated_by` | required | Who generates the data. |
 
+Sizes, the all-in threshold and the rake rate with up to six decimals are
+multiplied with chips as decimal numbers: 0.7 of a pot of 45 is 31.5 and
+gives a bet of 32. A number with more decimals, such as a third written as
+0.3333333333333333, is multiplied as a binary number.
+
 A size list that a job leaves out has the default sizes, also when the job
 gives the list of the other player or of another street. The defaults of the
 tree are those of `reisko-tree`, and the default target and iteration limit
@@ -292,7 +301,8 @@ These are rejected:
   two hands can be dealt together on a flop;
 - a flop that is not three different cards, an empty list of flops and a
   flop that is listed twice;
-- a pot of 0, sizes that are not above 0 and at most 100 pots, an invalid
+- a pot of 0, sizes that are not above 0 and at most 100 pots, a list of
+  more than 16 sizes, an invalid
   rake, threshold or smallest bet, a cap without a rate, and a betting tree
   of more than 10,000,000 nodes;
 - a target below 0, a limit of 0 and a precision other than 8 or 16 bits;
@@ -392,7 +402,7 @@ reisko resume packs/button.pack.work --max-flops 100
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file. |
+| `<JOB>` | required | The job file. Its name has 1 to 230 bytes and no control character or path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
@@ -521,9 +531,15 @@ reisko resume packs/button.pack.work
 
 The job, the date and the name of the job file are read from the work
 directory, so the job file is not needed again. Every part is checked in
-full. A part that is damaged, that belongs to another flop or to another
-job is reported and solved again. A flop that was being solved when a run
-stopped starts again.
+full. A part is reported and solved again if it is damaged, if it belongs
+to another flop or to another job, if it states another version of the
+solver or another date than the work directory, or if it holds a block in
+an encoding that this version does not read. A flop that was being solved
+when a run stopped starts again.
+
+The name of the job file in `state.json` goes into the manifest of the
+pack. A state file whose name is not the name of a file, by the rule for
+the job file of `generate`, is refused.
 
 A job is finished by the same version of the tool that started it. A work
 directory of another version is refused, because another version of the
@@ -556,7 +572,14 @@ reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pac
 
 A part is a job file: the job with every default filled in and some of its
 flops, and nothing else changed. Its file has the name of the job file with
-the number of the part, such as `button.part-1-of-4.json`. The flops are
+the number of the part, such as `button.part-1-of-4.json`. The name of the
+job file and the names of its parts follow the rule for the job file of
+`generate`. `split` checks them before it writes anything or creates the
+directory of the parts, so a part that it writes is never refused for its
+name. The limit of 230 bytes leaves room for the temporary name under which
+a part is written, on a file system whose names have at most 255 bytes. The
+name of a part is longer than that of the job file by the number of the
+part, 17 bytes for up to 9 parts. The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.
@@ -565,7 +588,7 @@ A part is generated, resumed, estimated and verified like every job.
 
 | Argument of `merge` | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file that was split. |
+| `<JOB>` | required | The job file that was split. Its name follows the rule for the job file of `generate`. |
 | `<PACK>...` | required | The packs of the parts, in any order. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--date <DATE>` | the date of the parts | The date of the generation that the manifest records. |
@@ -579,7 +602,9 @@ then:
   was given, apart from its flops, and its flops are flops of the job. A
   pack of another job is refused with the field that differs.
 - **Complete parts.** Every pack holds all flops of its own job, with all
-  blocks.
+  blocks. No block is in an encoding that this version does not read.
+- **Its own flops only.** The manifest of a pack states the exploitability
+  of the flops that the pack holds, and of no other flop.
 - **No overlap.** A flop is in one pack only. A part that is given twice is
   refused with the flop and the two packs.
 - **Nothing missing.** Every flop of the job is in a pack. A missing part
@@ -598,6 +623,12 @@ If every pack has its report next to it, the reports are put together to
 the report of the pack, which is then also the same as that of one run.
 Otherwise no report is written, and the result says so.
 
+A report is checked against its pack before anything is written, as
+`verify` checks it: the job, the date, the version of the solver, the
+flops, and the exploitability of every flop. A report that does not agree
+with its pack is refused. The number of iterations is only in the report,
+so `merge` cannot check it. `verify` checks it when it solves a flop again.
+
 ## `reisko verify`
 
 Checks a pack and solves a sample of its flops again.
@@ -615,7 +646,13 @@ reisko verify packs/button.pack --sample 10 --seed 7 --json
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop. |
 | `--allow-missed` | off | Accept flops that are above the target of the job. |
+| `--max-iterations <COUNT>` | 1000 | The largest iteration limit of a job whose flops are solved again. |
+| `--memory-limit <SIZE>` | 1GiB | The largest memory of the solve of a flop, as a number of bytes with an optional unit as for `solve postflop`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The sample is picked with the seed, so the default checks the same two
+flops of a pack on every run. `--all` or another `--seed` checks the
+others.
 
 The checks, in this order:
 
@@ -628,11 +665,13 @@ The checks, in this order:
    of the job is in the pack. Every flop has a block of frequencies and a
    block of values for every decision of the flop street of the betting
    tree of the job, with the number of actions of the decision, 1,176
-   hands and the precision of the job. Every block decodes. The manifest
+   hands and the precision of the job. Every block decodes, and none is
+   stored in an encoding that this version does not read. The manifest
    states an exploitability for every flop.
 4. **Report.** If `<PACK>.report.json` exists, it is of the same job, it
-   lists the flops of the pack, and it states the exploitability of the
-   manifest for each of them. A pack without a report passes.
+   states the date and the solver version of the manifest, it lists the
+   flops of the pack, and it states the exploitability of the manifest for
+   each of them. A pack without a report passes.
 5. **Target.** No flop is above the target exploitability of the job.
    `generate` stores such a flop and names it. `--allow-missed` accepts
    it.
@@ -665,6 +704,23 @@ the postflop solver does not offer yet.
 A pack of another version of the tool cannot be solved again, because
 another version of the solver may give other numbers. The accuracy check
 then fails with a message that says so. `--sample 0` checks the rest.
+
+### Limits of the new solve
+
+The job that is solved again comes from the manifest of the pack, and a
+pack can come from anywhere. So the manifest does not decide how long
+`verify` runs or how much memory it takes:
+
+- If the job allows more iterations for a flop than `--max-iterations`,
+  that is a problem, and no flop is solved again. The default is the
+  default of a job file, 1,000.
+- If the solve of a sampled flop needs more memory than `--memory-limit`,
+  that is a problem, and no flop is solved again. The memory is computed
+  before anything is solved, as `generate` computes it. The default is the
+  default of a job file, 1 GiB.
+
+The message of the problem names the option. A pack of a job with higher
+limits is checked with these options set as high as the job needs.
 
 ### Result and exit status
 
@@ -732,6 +788,11 @@ exit status 1.
 
 The flop and the hand are given with their real suits. The pack holds the
 flop in its canonical form, and the suits of the hand are renamed with it.
+
+If the decision cannot be shown, the message says which of three things is
+the case: the pack does not hold the flop, the pack holds the flop but not
+this node of it, or the pack holds the block in an encoding that this
+version does not read.
 
 ```text
 pack: packs/tiny.pack
@@ -854,6 +915,19 @@ reisko evaluate packs/button.pack --flop Ks7d4c --hand AhAd --line check,bet:40 
 # A decision of the turn, against a solve that is made now.
 reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
     --turn 2h --turn-line check
+## `reisko bench`
+
+Measures speed and memory on this machine.
+
+```sh
+# Less than a minute.
+reisko bench --quick
+
+# The river and the turn, solved to the target on one thread.
+reisko bench --case river --case turn --threads 1
+
+# All cases, with room for the flop.
+reisko bench --memory-limit 4GiB --json
 ```
 
 | Argument | Default | Meaning |
@@ -1135,6 +1209,77 @@ a line that ends the betting of the flop, leads to no decision. The command
 then fails with the exit status 1 and the reason, as it would find no spot.
 A smallest gap above the largest gap is an error of the command line, with
 the exit status 2.
+| `--quick` | off | Time a few iterations of the turn and the flop instead of solving them. |
+| `--case <CASE>` | all | A case to run: `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
+| `--threads <COUNT>` | all cores | Number of threads that work on a subgame. |
+| `--memory-limit <SIZE>` | 1GiB | Largest memory of the solve of a subgame, as for `solve postflop`. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The cases are the reference subgames of [the benchmarks](BENCHMARKS.md) and
+lookups in a pack:
+
+| Case | What runs |
+|---|---|
+| `river` | The big blind against the button on `Ks 7d 4c 3h 2s` with the default tree: a pot of 550 chips and 9,750 behind. |
+| `turn` | The same ranges on `Ks 7d 4c 3h` with the default tree. |
+| `flop` | The same ranges on `Ks 7d 4c` with two bet sizes and the all-in, without raises. |
+| `lookup` | A pack with made-up numbers for 60 flops is written to a new directory in the temporary directory of the system, opened, and read with 20,000 lookups of frequencies and of values, or 2,000 in a quick run. The pack and the directory are removed. |
+
+A subgame is solved to the target of 0.3 percent of the pot, and the result
+gives the iterations, the time and the time per iteration with its checks
+of the exploitability. With `--quick` only the river is solved. For the
+turn and the flop two iterations and one check are timed instead, and the
+result gives the time of one iteration and of one check.
+
+The memory of a solve is computed before it starts. A subgame that needs
+more than `--memory-limit` is not run, and the result says what it needs.
+The flop needs about 3 GB, so it does not run with the default limit. The
+turn takes minutes and the flop longer when they are solved to the target.
+See [the benchmarks](BENCHMARKS.md) for the times on one machine.
+
+The pack of the lookups goes into a directory that the run creates:
+`reisko-bench-<number>-<counter>`, with the number of the process. A name
+that exists is not used, the run takes the next counter. No file is opened
+at a name that existed before the run.
+
+The directory is created before the first case when the lookups are among
+the cases. A temporary directory that cannot be used is then an error at
+once, before any subgame is solved. The run removes the directory and the
+pack when it ends, also if a case fails. A run that is killed cannot do
+that: it can leave the directory behind, with the file `lookup.pack` in it
+or empty. Such a directory is not used again, and it is safe to delete.
+
+The result states the machine: the name of the processor and the memory, as
+`/proc/cpuinfo` and `/proc/meminfo` give them, and the number of logical
+processors that the process can use. A core with two threads counts as two
+logical processors. On a system without these files the processor and the
+memory are unknown. The
+peak memory of the process after each subgame comes from
+`/proc/self/status`. It never falls, so after the first subgame it is the
+largest of the cases so far.
+
+The times are those of the machine at that moment. A machine that does
+other work at the same time gives longer times. Use a build with
+`--release` for numbers that can be compared. The text shows every time
+with three significant digits, and the JSON has the full numbers.
+
+```text
+machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
+reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
+river: board Ks7d4c3h2s, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
+  solved to 0.294 percent of the pot in 310 iterations and 1.02 s, 0.00330 s per iteration with its checks
+  peak memory of the process so far: 8.5 MiB
+turn: board Ks7d4c3h, 429 and 518 hands, 1716 nodes, 255.3 MiB of stored values
+  1.02 s per iteration and 1.10 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 265.7 MiB
+flop: board Ks7d4c, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
+  not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 1540 microseconds
+  208 microseconds per lookup of frequencies and 209 of values, from 2000 lookups each
+```
+
+This run was a development build on a machine that did other work. It is
+here for the form of the output, not for its numbers.
 
 ## Result format
 
@@ -1700,6 +1845,7 @@ A decision:
 | `missed` | The flops above the target, in the order of the job. |
 
 ### Evaluate
+### Bench
 
 ```json
 {
@@ -1953,3 +2099,59 @@ The kind is `decision_report`. The kind `report` is that of the
 | `spots[].node`, `.player` | The node of the decision in the betting tree, and who acts. |
 | `spots[].gap` | The gap between the values of the two best actions for the hand, as a share of the pot at the decision. `null` for a decision with one action. |
 | `spots[].arguments` | The spot as arguments of `evaluate`. |
+  "kind": "bench",
+  "version": "0.1.0",
+  "quick": true,
+  "threads": 2,
+  "memory_limit": 1073741824,
+  "machine": { "processor": "Intel(R) N95", "logical_processors": 4, "memory_bytes": 15960150016 },
+  "subgames": [
+    {
+      "case": "river",
+      "board": "Ks7d4c3h2s",
+      "tree": "default: two bet sizes, two raise sizes, all-in, three raises",
+      "nodes": 207,
+      "hands": { "out_of_position": 422, "in_position": 511 },
+      "memory_bytes": 768792,
+      "skipped": null,
+      "seconds_per_iteration": null,
+      "seconds_per_check": null,
+      "solve": {
+        "target": 0.003,
+        "iterations": 310,
+        "converged": true,
+        "exploitability_share": 0.00294,
+        "seconds": 1.02,
+        "seconds_per_iteration": 0.0033
+      },
+      "peak_memory_bytes": 9121792
+    }
+  ],
+  "lookup": {
+    "pack_bytes": 3412368,
+    "flops": 60,
+    "blocks": 480,
+    "lookups": 2000,
+    "open_microseconds": 1537.0,
+    "frequencies_microseconds": 207.5,
+    "values_microseconds": 209.2
+  }
+}
+```
+
+The numbers of the example are shortened.
+
+| Field | Meaning |
+|---|---|
+| `version` | The version of the tool. |
+| `quick`, `threads`, `memory_limit` | The arguments of the run. |
+| `machine.processor`, `machine.memory_bytes` | The name of the processor and the memory of the machine. `null` where the system does not say. |
+| `machine.logical_processors` | The number of logical processors that the process can use. A core with two threads counts as two. |
+| `subgames[]` | The reference subgames that were asked for, in the order river, turn, flop. |
+| `subgames[].board`, `tree`, `nodes`, `hands` | The subgame: its board, its betting tree in words, the nodes of the tree and the hands of each player on the board. |
+| `subgames[].memory_bytes` | The memory of the stored values of a solve. |
+| `subgames[].skipped` | Why the subgame was not run. `null` if it was. |
+| `subgames[].seconds_per_iteration`, `seconds_per_check` | The time of one iteration and of one check of the exploitability, from two timed iterations. `null` if the subgame was solved to the target or not run. |
+| `subgames[].solve` | The solve to the target: the target, the iterations, whether the target was reached, the exploitability, the time, and the time per iteration with the checks. `null` if the subgame was only timed or not run. |
+| `subgames[].peak_memory_bytes` | The largest memory that the process held up to the end of the case. `null` where the system does not say, and for a subgame that was not run. |
+| `lookup` | The lookups in a pack: the size of the pack, its flops and blocks, the number of lookups of each kind, the time to open the pack, and the mean time of a lookup of frequencies and of values, in microseconds. `null` if the case was not asked for. |

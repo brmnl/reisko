@@ -226,6 +226,26 @@ pub(crate) enum Command {
     /// than --count are written if the filters accept too few.
     #[command(verbatim_doc_comment)]
     Sample(Box<SampleArgs>),
+    /// Measure speed and memory on this machine
+    ///
+    /// The cases are the reference subgames of docs/BENCHMARKS.md, a river,
+    /// a turn and a flop of a single-raised pot between the button and the
+    /// big blind at 100 big blinds, and lookups in a pack. Without --case
+    /// all of them run.
+    ///
+    /// A subgame is solved to the target of 0.3 percent of the pot, and the
+    /// iterations and the time are reported. With --quick only the river is
+    /// solved. For the turn and the flop a few iterations and one check of
+    /// the exploitability are timed. A quick run takes less than a minute.
+    ///
+    /// A subgame that needs more memory than --memory-limit is not run, and
+    /// the result says what it needs. The flop needs about 3 GB, so it does
+    /// not run with the default limit.
+    ///
+    /// The result states the processor, the logical processors and the
+    /// memory of the machine.
+    #[command(verbatim_doc_comment)]
+    Bench(BenchArgs),
     /// Solve a single spot and print the result as JSON
     #[command(verbatim_doc_comment)]
     Solve {
@@ -350,6 +370,58 @@ pub(crate) struct MergeArgs {
     pub(crate) output: OutputArgs,
 }
 
+/// A case of `bench`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum BenchCase {
+    /// The river subgame.
+    River,
+    /// The turn subgame.
+    Turn,
+    /// The flop subgame.
+    Flop,
+    /// Lookups in a pack.
+    Lookup,
+}
+
+/// The arguments of `bench`.
+#[derive(Debug, Args)]
+pub(crate) struct BenchArgs {
+    /// Time a few iterations of the turn and the flop instead of solving them
+    #[arg(long)]
+    pub(crate) quick: bool,
+
+    /// Case to run [default: all]
+    ///
+    /// The flag can be given more than once.
+    #[arg(long = "case", value_name = "CASE", value_enum, verbatim_doc_comment)]
+    pub(crate) cases: Vec<BenchCase>,
+
+    /// Number of threads that work on a subgame [default: all cores]
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Largest memory of the solve of a subgame
+    ///
+    /// A number of bytes with an optional unit, as for solve postflop.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "1GiB",
+        value_parser = parse::memory,
+        verbatim_doc_comment,
+    )]
+    pub(crate) memory_limit: u64,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
+}
+
 /// The arguments of `verify`.
 #[derive(Debug, Args)]
 pub(crate) struct VerifyArgs {
@@ -396,6 +468,36 @@ pub(crate) struct VerifyArgs {
     /// Without this flag such a flop is a problem.
     #[arg(long, verbatim_doc_comment)]
     pub(crate) allow_missed: bool,
+
+    /// Largest iteration limit of a job to solve again
+    ///
+    /// The job comes from the manifest of the pack. If it allows more
+    /// iterations for a flop, that is a problem, and no flop is solved
+    /// again. The default is the default limit of a job file.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "1000",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment
+    )]
+    pub(crate) max_iterations: u64,
+
+    /// Largest memory of the solve of a flop
+    ///
+    /// A number of bytes with an optional unit: kB, MB and GB count in
+    /// powers of 1000, and KiB, MiB and GiB in powers of 1024. A flop that
+    /// needs more is a problem, and no flop is solved again. The default is
+    /// the default limit of a job file.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "1GiB",
+        value_parser = parse::memory,
+        verbatim_doc_comment
+    )]
+    pub(crate) memory_limit: u64,
 
     /// The form of the output.
     #[command(flatten)]

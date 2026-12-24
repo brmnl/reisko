@@ -12,6 +12,8 @@ Pre-release. Nothing is published on crates.io and the API is unstable.
 
 Crates so far:
 
+- `reisko`: the umbrella crate. It re-exports the library crates below as
+  modules and has the examples.
 - `reisko-cards`: cards, decks, shuffles and suit isomorphism.
 - `reisko-cfr`: counterfactual regret minimization and exact best response
   for two-player zero-sum games.
@@ -25,7 +27,8 @@ Crates so far:
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
   ranges, pot, stack, rake and betting tree, and the flops it is solved on.
-  The manifest of a pack holds its job.
+  The manifest of a pack holds its job. The crate also solves one flop of a
+  job and returns the blocks of a pack for it.
 - `reisko-player`: a player that chooses actions with the frequencies of a
   stored strategy, with a seed, a mapping of bet sizes outside the tree and
   style profiles. It plays the decisions before the flop from a solved
@@ -100,7 +103,7 @@ Every solution states its exploitability, computed by an exact best response.
 The project is for study and training. Real-time assistance during play
 breaches the rules of virtually all poker sites.
 
-## Quick start
+## Getting started
 
 Install Rust with [rustup](https://rustup.rs). The toolchain version is pinned
 in `rust-toolchain.toml` and is installed on first use.
@@ -109,6 +112,37 @@ in `rust-toolchain.toml` and is installed on first use.
 cargo build --workspace
 cargo test --workspace --all-features
 ```
+
+The crate `reisko` re-exports the library crates as modules, so an
+application needs one dependency. Until the crates are published, it is a
+dependency on this repository:
+
+```toml
+[dependencies]
+reisko = { git = "https://github.com/brmnl/reisko" }
+```
+
+The crate has four short programs to start from:
+
+```sh
+# The push/fold game of two players with 10 big blinds each.
+cargo run -p reisko --example push_fold
+
+# A river subgame, solved to a target, with its exploitability.
+cargo run -p reisko --example river
+
+# The round before the flop for two players, with the equity model.
+cargo run -p reisko --example preflop
+
+# A small job solved into a pack, and a hand looked up in the pack and
+# compared with the solver.
+cargo run -p reisko --example pack
+```
+
+Their sources are in [crates/reisko/examples](crates/reisko/examples). The
+documentation of the crate says what each part is for and which to start
+with. Build and open it with `cargo doc -p reisko --no-deps --open`. The
+[glossary](docs/GLOSSARY.md) explains the terms of the project.
 
 The check commands for contributors are listed in [AGENTS.md](AGENTS.md).
 
@@ -158,6 +192,10 @@ target/release/reisko split jobs/button-vs-big-blind.json --parts 4 --out-dir pa
 target/release/reisko merge jobs/button-vs-big-blind.json parts/*.pack --out button.pack
 ```
 
+`bench` measures the speed and the memory of the reference subgames and of
+lookups in a pack on this machine. `bench --quick` takes less than a
+minute.
+
 Four commands check and show packs. `verify` checks the structure, the
 hashes and the manifest of a pack and solves a sample of its flops again.
 `inspect` shows the manifest or a decision on a flop, `coverage` lists the
@@ -201,6 +239,7 @@ are not tested.
 - [Roadmap](docs/ROADMAP.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Command-line tool](docs/CLI.md)
+- [Glossary](docs/GLOSSARY.md)
 - [Decision records](docs/decisions/README.md)
 - [Releasing](docs/RELEASING.md)
 - [Changelog](CHANGELOG.md)

@@ -288,8 +288,10 @@ name = "reisko-job"
 version = "0.1.0"
 dependencies = [
  "reisko-cards",
+ "reisko-cfr",
  "reisko-postflop",
  "reisko-ranges",
+ "reisko-store",
  "reisko-tree",
  "serde",
  "serde_json",
