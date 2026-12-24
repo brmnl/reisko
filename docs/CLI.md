@@ -724,8 +724,11 @@ more than one action of that name. The view of a decision lists its actions
 with the node that each leads to, so a tree can be walked step by step. A
 pack holds the decisions of the flop street only. A bet or a raise of all
 chips is the all-in of the tree: `bet:400` is `all_in:400` if the decision
-has no bet of 400 chips. An empty action, as in `check,`, is an error of
-the command line.
+has no bet of 400 chips. A line is checked as for
+[`evaluate`](#reisko-evaluate): an empty action, a name that is not an
+action and a size of 0 chips are errors of the command line, with the exit
+status 2. An action that the decision does not have is an error with the
+exit status 1.
 
 The flop and the hand are given with their real suits. The pack holds the
 flop in its canonical form, and the suits of the hand are renamed with it.
@@ -881,12 +884,18 @@ of that name. `--select` takes one action in the same form.
   `all_in:200` if 200 chips are all that the player has. The rule is that a
   step with chips stands for the action of the same chips if the decision
   has no action of the name with these chips. `evaluate`, `range`,
-  `report`, `sample` and `inspect` read a line in this way, and their
-  results name the action as the tree does.
+  `report`, `sample` and `inspect` read a line in this way.
+- The field `line` of a result is the resolved line while the line is in
+  the tree: every action is named as the tree names it, with its chips.
+  From the first action that the tree does not have at its place, the
+  field holds the actions as they were written.
 - An action has at least 1 chip. An empty action, as in `check,` or
-  `check,,bet`, and a size of 0 chips are errors of the command line, with
-  the exit status 2. A text without any action is the line of the first
-  decision.
+  `check,,bet`, a name that is not an action, chips for an action that
+  takes none, chips that are not a number of at most 4,294,967,295 and a
+  size of 0 chips are errors of the command line, with the exit status 2.
+  The five commands check a line in the same way. A message for `--select`
+  speaks of the selected action. A text without any action is the line of
+  the first decision.
 
 On the pack of a tiny job, with a big blind of 10 chips:
 
@@ -1765,7 +1774,7 @@ A spot that is not covered:
 | Field | Meaning |
 |---|---|
 | `flop`, `hand` | The cards as they were given. |
-| `line` | The actions of the flop, as they were played. An action that was translated keeps its chips here. |
+| `line` | The actions of the flop. It is the resolved line while the line is in the tree: every action is named as the tree names it, with its chips. From the first action that the tree does not have at its place, it holds the actions as they were written. So an action that was translated keeps its chips here. |
 | `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. If the line of the turn does not lead to the river, the line of the river is as it was given, and an action without chips has `null` for them. |
 | `covered` | Whether the spot is covered. One of `not_covered` and `evaluation` is `null`. |
 | `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |

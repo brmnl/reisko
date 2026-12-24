@@ -854,6 +854,18 @@ fn lines_sizes_and_gaps_are_checked() -> TestResult {
         ("report", "--line ,check"),
         ("sample", "--line check,,bet"),
         ("inspect", "--flop Ks7d4c --line check,"),
+        // `inspect` checks a line as the other commands do.
+        ("inspect", "--flop Ks7d4c --line bet:0"),
+        ("inspect", "--flop Ks7d4c --line limp"),
+        ("inspect", "--flop Ks7d4c --line check:5"),
+        ("inspect", "--flop Ks7d4c --line bet:99999999999"),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --select limp"),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --select check:5"),
+        (
+            "evaluate",
+            "--flop Ks7d4c --hand AhAd --select bet:99999999999",
+        ),
+        ("range", "--flop Ks7d4c --line bet:99999999999"),
         // The smallest gap is above the largest.
         ("sample", "--min-gap 0.5 --max-gap 0.1"),
     ] {
@@ -1090,5 +1102,52 @@ fn a_turn_line_that_stops_before_the_river_is_named_whatever_follows() -> TestRe
         "--flop Ks7d4c --hand QhQd --line check,check --turn 2h --turn-line check --translate",
     )?;
     assert_eq!(found["covered"], true);
+    Ok(())
+}
+
+#[test]
+fn a_line_is_checked_in_the_same_way_by_every_command() -> TestResult {
+    // The same text is refused in the same way by all five commands, and
+    // a message of `--select` speaks of the selected action.
+    for (text, reason) in [
+        ("bet:0", "the chips of the action 1 are 0"),
+        (
+            "limp",
+            "the action 1 is not fold, check, call, bet, raise or all_in",
+        ),
+        ("check:5", "the action 1 takes no chips"),
+        (
+            "bet:99999999999",
+            "the chips of the action 1 are not a number",
+        ),
+        ("check,", "the action 2 of the line is empty"),
+    ] {
+        for (command, arguments) in [
+            ("evaluate", "--flop Ks7d4c --hand AhAd --line"),
+            ("range", "--flop Ks7d4c --line"),
+            ("report", "--line"),
+            ("sample", "--line"),
+            ("inspect", "--flop Ks7d4c --line"),
+        ] {
+            let shown = run(command, &format!("{arguments} {text}"))?;
+            assert_eq!(shown.status, Some(2), "{command} {text}: {shown:?}");
+            assert!(shown.stderr.contains(reason), "{command} {text}: {shown:?}");
+        }
+    }
+    for (text, reason) in [
+        ("bet:0", "the chips of the selected action are 0"),
+        ("limp", "the selected action is not fold, check"),
+        ("check:5", "the selected action takes no chips"),
+        ("bet,", "expected one action, such as call or bet:50"),
+        ("check,bet", "expected one action, such as call or bet:50"),
+    ] {
+        let shown = run(
+            "evaluate",
+            &format!("--flop Ks7d4c --hand AhAd --select {text}"),
+        )?;
+        assert_eq!(shown.status, Some(2), "{text}: {shown:?}");
+        assert!(shown.stderr.contains(reason), "{text}: {shown:?}");
+        assert!(!shown.stderr.contains("of the line"), "{text}: {shown:?}");
+    }
     Ok(())
 }

@@ -423,8 +423,8 @@ pub(crate) struct InspectArgs {
     pub(crate) node: Option<u32>,
 
     /// Actions that lead to the decision, such as check,bet:30
-    #[arg(long, value_name = "ACTIONS", value_parser = line::complete)]
-    pub(crate) line: Option<String>,
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    pub(crate) line: Option<LineArg>,
 
     /// Hand to show, two cards with their suits [default: every hand of the range]
     #[arg(long, value_name = "CARDS", value_parser = parse::hand)]

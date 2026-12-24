@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::InspectArgs;
 use crate::error::CliError;
-use crate::line::{fitting, steps};
+use crate::line::{Step, fitting};
 use crate::packs::{Decision, Move, Opened, flop_decisions, line, percent, player_name, rejected};
 use crate::work::{flop_name, shown};
 
@@ -165,10 +165,13 @@ fn manifest(pack: &Opened) -> ManifestView {
 /// written as `check`, `fold`, `call`, `bet`, `raise` or `all_in`, with
 /// its chips after a colon if the decision has more than one action of
 /// that name: `bet:30`.
-fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, String> {
+///
+/// The line is parsed as every command parses one, so the names and the
+/// chips of its steps are checked already.
+fn follow<'a>(decisions: &'a [Decision], steps: &[Step]) -> Result<&'a Decision, String> {
     let find = |node: usize| decisions.iter().find(|decision| decision.node == node);
     let mut current = find(0).ok_or_else(|| String::from("the tree has no decision"))?;
-    for (step, written) in steps(text)?.iter().enumerate() {
+    for (step, written) in steps.iter().enumerate() {
         let token = &written.text;
         let matching = fitting(written, &current.actions);
         let available = || {
@@ -209,7 +212,7 @@ fn decision(args: &InspectArgs, pack: &Opened, flop: [Card; 3]) -> Result<Decisi
     let decisions = flop_decisions(pack.job.tree());
     let found = match (&args.line, args.node) {
         (Some(_), Some(_)) => return Err(refused(String::from("give --node or --line, not both"))),
-        (Some(text), None) => follow(&decisions, text).map_err(refused)?,
+        (Some(line), None) => follow(&decisions, &line.0).map_err(refused)?,
         (None, node) => {
             let node = usize::try_from(node.unwrap_or(0)).unwrap_or(usize::MAX);
             decisions
@@ -452,6 +455,11 @@ mod tests {
             .map(|action| Move::from(*action).text())
             .collect();
         moves.join(",")
+    }
+
+    /// Parses a line as the command line does, and follows it.
+    fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, String> {
+        super::follow(decisions, &crate::line::line(text)?.0)
     }
 
     fn decisions() -> Vec<Decision> {

@@ -184,12 +184,24 @@ pub(crate) fn line(text: &str) -> Result<LineArg, String> {
     Ok(LineArg(steps))
 }
 
-/// Parses one action, such as `bet:50`.
+/// Parses one action, such as `bet:50`. It is the selected action of a
+/// command, and a message speaks of it under that name.
+///
+/// # Errors
+///
+/// Returns the reason as text for a text that is not one action, and for
+/// what [`line()`] refuses in an action.
 pub(crate) fn action(text: &str) -> Result<Step, String> {
-    let LineArg(steps) = line(text)?;
+    let one = || String::from("expected one action, such as call or bet:50");
+    if text.contains(',') {
+        return Err(one());
+    }
+    // The messages of a line count the actions. Here there is one.
+    let selected = |reason: String| reason.replacen("the action 1", "the selected action", 1);
+    let LineArg(steps) = line(text).map_err(selected)?;
     match <[Step; 1]>::try_from(steps) {
         Ok([step]) => Ok(step),
-        Err(_) => Err(String::from("expected one action, such as call or bet:50")),
+        Err(_) => Err(one()),
     }
 }
 
@@ -450,8 +462,29 @@ mod tests {
             assert!(error.starts_with(reason), "{text}: {error}");
         }
         assert!(action("bet:50").is_ok());
-        for text in ["", "check,bet", "limp"] {
-            assert!(action(text).is_err(), "{text}");
+        // A message of the selected action speaks of it, and not of a line.
+        for (text, reason) in [
+            ("", "expected one action, such as call or bet:50"),
+            (" ", "expected one action, such as call or bet:50"),
+            ("check,bet", "expected one action, such as call or bet:50"),
+            ("bet,", "expected one action, such as call or bet:50"),
+            (",", "expected one action, such as call or bet:50"),
+            (
+                "limp",
+                "the selected action is not fold, check, call, bet, raise or all_in",
+            ),
+            ("check:5", "the selected action takes no chips"),
+            ("bet:x", "the chips of the selected action are not a number"),
+            (
+                "bet:99999999999",
+                "the chips of the selected action are not a number",
+            ),
+            (
+                "bet:0",
+                "the chips of the selected action are 0; a bet or a raise has at least 1 chip",
+            ),
+        ] {
+            assert_eq!(action(text).unwrap_err(), reason, "{text}");
         }
     }
 
