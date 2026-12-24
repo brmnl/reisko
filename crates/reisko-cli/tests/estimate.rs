@@ -331,9 +331,10 @@ fn the_threads_of_the_calibration_can_be_set() -> TestResult {
     assert_eq!(result["time"]["threads"], json!(3));
     let method = text(&result, "/time/method")?;
     assert!(method.contains("with 3 threads on all 3 flops"), "{method}");
-    // The job says one thread. The flag replaces it, as it does for
-    // `generate`.
-    assert_eq!(result["job"]["solve"]["threads"], json!(1));
+    // The job of the result holds no number of threads: it is a matter of
+    // the machine, and only the flag says it.
+    assert_eq!(result["job"]["solve"]["threads"], Value::Null);
+    assert_eq!(result["job"]["solve"]["memory_limit"], json!(1_u64 << 30));
 
     // Without the flag all cores are used.
     let cores = std::thread::available_parallelism()?.get();

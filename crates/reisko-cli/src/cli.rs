@@ -656,8 +656,8 @@ pub(crate) struct EstimateArgs {
 
     /// Threads of the timed iterations [default: all cores]
     ///
-    /// It replaces the number of threads of the job, as it does for
-    /// generate.
+    /// The default is that of generate, so the estimate is for the number
+    /// of threads that a run uses. A job file holds no number of threads.
     #[arg(
         long,
         value_name = "COUNT",
@@ -693,8 +693,8 @@ pub(crate) struct EstimateArgs {
 pub(crate) struct RunArgs {
     /// Number of threads that work on a flop [default: all cores]
     ///
-    /// It replaces the number of threads of the job. The pack does not
-    /// depend on it.
+    /// A job file holds no number of threads. The pack does not depend on
+    /// it.
     #[arg(
         long,
         value_name = "COUNT",
