@@ -23,10 +23,10 @@ use crate::error::CliError;
 use crate::generate::{FlopReport, Report, check_output, report_path, write_outputs};
 use crate::input;
 use crate::packs::{
-    UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
+    UNREADABLE, by_flop, flop_cards, job_of, leaves, quoted, read_report, rejected,
     report_problems, unreadable,
 };
-use crate::work::{check_job_file, flop_name, present, shown, write_file};
+use crate::work::{blocks_per_flop, check_job_file, flop_name, present, shown, write_file};
 
 /// The result of `split` as it is written.
 #[derive(Debug, Serialize)]
@@ -220,7 +220,7 @@ fn read_part(path: &Path, job: &Job) -> Result<Part, CliError> {
 
     // The pack holds the flops of its job, with all blocks of each.
     let stored = by_flop(pack.entries());
-    let blocks = 2 * flop_decisions(job.tree()).len();
+    let blocks = blocks_per_flop(job);
     let mut flops = Vec::with_capacity(stored.len());
     for (ids, entries) in &stored {
         let flop = flop_cards(*ids).filter(|flop| part_job.flops().contains(flop));

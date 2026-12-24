@@ -373,6 +373,7 @@ solves in seconds. The commands of the readme use it.
 | `solve.memory_limit` | `1073741824` | Largest memory of the solve of one flop in bytes. The default is 1 GiB. |
 | `pack.frequency_bits` | `16` | Bits of a stored action frequency: 8 or 16. |
 | `pack.value_bits` | `16` | Bits of a stored action value: 8 or 16. |
+| `pack.turn_values` | `false` | Whether the pack also holds the values of the hands at the start of the turn, which a safe re-solve of the turn needs. They are stored with the bits of `pack.value_bits` and make the pack many times larger. See [the values at the start of the turn](#the-values-at-the-start-of-the-turn). |
 | `data.license` | required | The license of the data of the pack. |
 | `data.generated_by` | required | Who generates the data. |
 
@@ -457,6 +458,48 @@ built: one whose nodes alone exceed the limit, at an estimated 128 bytes
 each, and one whose solve would exceed it with a single hand for each player
 and the most suit symmetry.
 
+### The values at the start of the turn
+
+A pack holds the decisions of the flop. The turn and the river are solved
+when they are asked for: see
+[decisions of the turn and the river](#decisions-of-the-turn-and-the-river).
+Such a solve is a safe re-solve only if the pack also holds what every hand
+was worth at the start of the turn in the solution of the flop. A job asks
+for these values with `pack.turn_values`:
+
+```json
+"pack": { "frequency_bits": 8, "value_bits": 16, "turn_values": true }
+```
+
+The setting is off by default, because the values take much more room than
+the decisions. With it, the pack holds one more block for every line of the
+flop that leads to the turn. The block has, for each of the 1,176 hands of
+the flop, one value for each of the two players and each of the 49 turn
+cards: 98 values, with the bits of `pack.value_bits`. A value is the best
+response value of the hand at the start of the turn against the stored
+strategy of the other player, in chips, with the chips that the player put
+in on the flop counted back in. A hand outside the range of a player and a
+hand that holds the turn card have the value 0.
+
+Such a block has 230,520 bytes with 16 bits and 115,272 bytes with 8 bits,
+whatever the job is. The pack of a job with three flops, four decisions on
+the flop and three lines to the turn has 87,329 bytes without the values
+and 2,162,296 bytes with them. `reisko estimate` states the size of a pack
+with and without the values before anything is solved.
+
+The manifest holds the job, so a pack states whether it carries the values.
+`inspect` and `coverage` show it, and `verify` checks the values like every
+other number of the pack. Every answer of a solve of the turn says whether
+it is a safe re-solve with the values or a solve from the ranges alone.
+[Decisions of the turn and the river](#decisions-of-the-turn-and-the-river)
+says what a safe re-solve guarantees, with which slack, and what it does
+not do yet.
+
+A reader of a version that does not know this kind of block skips it, and
+its lookups of decisions give the same numbers. The commands of such a
+version refuse the pack, because its manifest holds a job with a field that
+they do not know, and their message names the field.
+
 ### The full job
 
 The job with every default filled in is itself a job file. It parses to the
@@ -506,7 +549,11 @@ The job is read and checked as described above. Then:
   each with an entry in the index, plus a header and the manifest. Their
   lengths follow from the pack format and are the same for every flop. The
   length of the manifest is computed from the job with placeholders for the
-  numbers that only a run knows, so it is close but not exact.
+  numbers that only a run knows, so it is close but not exact. A job that
+  asks for [the values at the start of the turn](#the-values-at-the-start-of-the-turn)
+  has one more block for every line of the flop that leads to the turn.
+  The result states the size of the pack with and without these values,
+  whatever the job asks for.
 - **Time.** On each measured flop the given number of iterations and one
   check of the exploitability are timed, with all cores or the number of
   `--threads`. The
@@ -657,6 +704,13 @@ Then:
   value 0. The decision is named by its node number in the betting tree.
   The manifest records the ranges, so a reader can tell which hands were
   solved.
+- **The values at the start of the turn.** If the job asks for them, one
+  more block for every line of the flop that leads to the turn: see
+  [the values at the start of the turn](#the-values-at-the-start-of-the-turn).
+  They are computed from the solve of the flop when it ends, with a best
+  response for every turn card and each player. `resume`, `split` and
+  `merge` follow the job in the same way: a part holds the values if the
+  job asks for them, and a part without them is not a part of such a job.
 - **A flop that misses the target.** A flop that hits the iteration limit
   before it reaches the target is stored with the exploitability that it
   reached, and the run goes on. Its progress line, the summary, the result
@@ -685,7 +739,7 @@ tiny: 3 flops, 0 found in the work directory, 3 to solve with 2 threads
 [2/3] 3c8d8h: 0.079 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.1 s left
 [3/3] 2c9cTc: 0.035 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.0 s left
 3 of 3 flops solved
-wrote packs/tiny.pack with 87309 bytes and packs/tiny.pack.report.json
+wrote packs/tiny.pack with 87329 bytes and packs/tiny.pack.report.json
 ```
 
 A line gives the exploitability that the flop reached, the worst
@@ -1322,9 +1376,15 @@ The checks, in this order:
    of the job is in the pack. Every flop has a block of frequencies and a
    block of values for every decision of the flop street of the betting
    tree of the job, with the number of actions of the decision, 1,176
-   hands and the precision of the job. Every block decodes, and none is
-   stored in an encoding that this version does not read. The manifest
-   states an exploitability for every flop.
+   hands and the precision of the job. If the job asks for
+   [the values at the start of the turn](#the-values-at-the-start-of-the-turn),
+   every flop also has a block of them for every line of the flop that
+   leads to the turn, with 98 values for each of the 1,176 hands and the
+   precision of the values of the job. Each of these values is one that a
+   hand can have: from 0 to the pot and both stacks of the job. A flop has
+   no other block. Every block decodes, and none is stored in an encoding
+   that this version does not read. The manifest states an exploitability
+   for every flop.
 4. **Report.** If `<PACK>.report.json` exists, it is of the same job, it
    states the date and the solver version of the manifest, it lists the
    flops of the pack, and it states the exploitability of the manifest for
@@ -1346,6 +1406,8 @@ numbers that `generate` stored. A flop is accurate if:
   depending on the number of actions;
 - every stored value is within half a step of the range of the values of
   its block of the value that the solve gives;
+- the same holds for every stored value at the start of the turn, if the
+  job asks for these values;
 - the solve reaches exactly the exploitability that the manifest states;
 - the solve takes the iterations that the report states, if there is a
   report.
@@ -1393,7 +1455,7 @@ As text:
 
 ```text
 pack: packs/tiny.pack
-structure: 87309 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
+structure: 87329 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
 job: tiny
 report: packs/tiny.pack.report.json
 target: 0.500 percent of the pot; worst flop 0.104 percent, mean 0.073 percent; 0 above the target
@@ -1493,13 +1555,16 @@ manifest states an exploitability above the target of the job.
 `verify` to check a pack.
 
 Packs are of the same situation if their jobs are the same apart from the
-name, the description, the flops, the license and origin and the memory
-limit. A pack of another situation is refused with the field that differs.
+name, the description, the flops, the license and origin, the memory limit
+and whether the pack holds the values at the start of the turn. A pack of
+another situation is refused with the field that differs. The result
+states how many of the solved flops are in a pack with these values.
 
 ```text
 pack: packs/tiny.pack
 all flops: 3 of 1755 solved, 1752 missing
 flops of the job: 3 of 3 solved, 0 missing
+values for a safe re-solve of the turn: 0 of 3 solved flops
   rainbow: 1 of 286 solved, 285 missing
   two_tone: 0 of 858 solved, 858 missing
   monotone: 1 of 286 solved, 285 missing
@@ -1535,7 +1600,12 @@ Three things are compared:
   of actions and hands, the decoded frequencies or values are compared.
   The result counts the numbers that differ and lists the largest
   differences with their flop, node, hand and action. Blocks that only one
-  pack holds, or that have another shape, are counted.
+  pack holds, or that have another shape, are counted. The values at the
+  start of the turn are compared with the values: the node is the one at
+  which the turn card is dealt, and the action is the place of the value
+  among the 98 of its hand. A pack with these values and one without them
+  differ in the setting `pack.turn_values` and in the blocks that only one
+  of them holds.
 
 Two packs with another precision differ in most numbers by the error of
 the quantization. The exit status is 0 also if the packs differ. The field
@@ -1589,6 +1659,7 @@ reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
 | `--target <SHARE>` | 0.003 | The target exploitability of the solve of the turn, as a share of the pot. |
 | `--max-iterations <COUNT>` | 1000 | The largest number of iterations of that solve. |
 | `--memory-limit <SIZE>` | 1GiB | The largest memory of that solve. |
+| `--from-ranges` | off | Solve the turn from the ranges alone, also if the pack holds the values for a safe re-solve. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
 A line is written as for [`inspect`](#reisko-inspect): the actions from the
@@ -1662,6 +1733,7 @@ answers with a nearby spot instead.
 | `selected` | The selected action is not an action of the decision. |
 | `unsupported` | The pack holds the decision in an encoding that this version does not read. |
 | `unreached` | With `--turn`: no hand of a player takes the line of the flop. |
+| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy takes the line of the flop with one player and never with the other. The player who takes the line could be re-solved alone, with the stored values of the other. Such a re-solve is not built yet. With `--from-ranges` the reason is `unreached`. |
 | `ended` | With `--turn`: the line ends the hand, or goes on where the tree has no decision. |
 | `river` | With `--turn`: the decision is on the river, and `--river` was not given. |
 
@@ -1691,21 +1763,98 @@ brings both players to the turn, each with how often it takes the line of
 the flop, and solves the turn and the river with the betting tree of the
 job. The line of the flop must lead to the turn.
 
-This is a solve from ranges. It is not a safe re-solve, because a pack does
-not hold the values that a safe one needs. Its strategy is a best reply to
-the ranges as they are, and it can differ from what the full solution
-would play on the turn. The result names its reference a live solve and
-states the exploitability that the solve reached within its own game, its
-iterations and whether it reached its target. Values are then counted from
-the start of the turn, with the pot at that point.
+There are two kinds of this solve. The result names the one that was made
+as the kind of its reference, and the text says it in words.
+
+- **A safe re-solve.** If the pack holds
+  [the values at the start of the turn](#the-values-at-the-start-of-the-turn),
+  the turn is re-solved with them. The strategy of a player is solved in a
+  game in which the other player holds every hand of the range of the job
+  and may take the stored value of the hand instead of playing on. The
+  method is the re-solving of Burch, Johanson and Bowling (2014). It gives
+  the strategy of one player at a time, so the command makes two solves.
+- **A solve from ranges.** Without the values, or with `--from-ranges`,
+  the turn is solved from the ranges alone. This is not a safe re-solve.
+  Its strategy is a best reply to the ranges as they are, and it can
+  differ from what the full solution would play on the turn. Nothing
+  bounds how much it can be exploited by a player who plays the flop in
+  another way than the stored strategy. The reference states the
+  exploitability that the solve reached within its own game, its
+  iterations and whether it reached its target.
+
+Values are counted from the start of the turn, with the pot at that point.
 
 The solve stops at its target or at the iteration limit, and it is refused
-if it needs more than the memory limit. The command sets no time limit.
+if it needs more than the memory limit. A safe re-solve holds three games
+at a time, and the limit is for their sum. The command sets no time limit.
 
 With `--river`, the line of the turn must lead to the river. A line of the
 turn that stops at a decision does not. The result then has the reason
 `line` with the street `turn`, whatever `--river-line` and `--select` say,
 and it writes the line of the river as it was given.
+
+#### What a safe re-solve guarantees
+
+Played after the stored strategy of the flop, the re-solved strategy of a
+player cannot be exploited more than the stored solution, up to a slack. On
+a turn that is reached, the other player can win more than against the
+stored solution by at most:
+
+- twice the accuracy of the re-solve. A solve that reached its target is
+  accurate to the target times the pot at the start of the turn. With the
+  default `--target` of 0.003 the slack is 0.6 percent of the pot of the
+  turn, on every turn;
+- the error of the stored numbers: half a step of the precision of a value
+  over the range of the values of its block, and the error of the stored
+  frequencies.
+
+So a safe re-solve with the default target can be more exploitable than
+the stored solution, and more than a solve from ranges with the same
+target. [Decision record 0020](decisions/0020-values-for-safe-re-solving-are-a-setting-of-the-job.md)
+has measured numbers for both. A smaller `--target` makes the slack
+smaller and the solve longer.
+
+#### The numbers of a safe re-solve
+
+The two strategies are put into the game from the ranges at the start of
+the turn. The frequencies and the values of the result are those of the two
+strategies played against each other there. The value of an action is the
+value against the re-solved strategy of the other player. A safe strategy
+need not be a best response to that strategy, so actions that a hand mixes
+can differ in value, and the loss of a selected action is measured in the
+same way. The text says so in the line `values: ...`.
+
+The reference states two numbers, each under its own name:
+
+- `re_solve_accuracy_share`, in the text "accuracy of the re-solve in its
+  own game": the larger exploitability of the two solves, each in its game
+  with the choice to take the stored value. The target is compared with
+  this number, `converged` and the iterations belong to it, and the slack
+  above follows from it.
+- `exploitability_share`, in the text "exploitability of the two
+  strategies against each other from the ranges": half of what both
+  players gain together, each with a best response on the turn and the
+  river, in the game that the frequencies and the values are of. A safe
+  re-solve does not minimize this number. It can be far above the target:
+  for a solution of the flop that stopped far from its target, 0.6
+  percent of the pot where the accuracy was 0.002 percent.
+
+For a solve from ranges the two are the same game, and
+`re_solve_accuracy_share` is `null`.
+
+#### What a safe re-solve does not do
+
+- If the stored strategy takes the line of the flop with one player and
+  never with the other, the spot is not covered, with the reason
+  `unreached_by_one_player`. The player who takes the line could be
+  re-solved alone, with that player's range and the stored values of the
+  other. This version does not do that.
+- A pack whose job states the values and that lacks the block of a line is
+  damaged. The command fails with a message that says so, and does not
+  fall back to a solve from ranges. `--from-ranges` still solves.
+- A stored value that no hand can have is an error of the same kind: one
+  that is not finite, below 0, or above the pot and both stacks of the
+  job. `verify` makes the same check on every block of these values.
 
 ## `reisko range`
 
@@ -2285,8 +2434,13 @@ A result with every decision of a large tree is large: 169 frequencies and
     "value_bits": 16,
     "blocks_per_flop": 12,
     "bytes_per_flop": 66432,
-    "manifest_bytes": 1344,
-    "pack_bytes": 200736
+    "manifest_bytes": 1364,
+    "pack_bytes": 200756,
+    "turn_values": false,
+    "turn_value_blocks_per_flop": 3,
+    "turn_value_bytes_per_flop": 691656,
+    "pack_bytes_without_turn_values": 200756,
+    "pack_bytes_with_turn_values": 2275724
   },
   "time": {
     "calibrated": true,
@@ -2320,10 +2474,13 @@ The example is shortened where it shows `"..."`.
 | `memory.largest_measured_bytes`, `largest_measured_flop` | The largest memory among the measured flops and its flop. |
 | `memory.upper_bound_bytes` | The largest upper bound over all flops of the job. No flop needs more. |
 | `storage.frequency_bits`, `storage.value_bits` | The precision of the pack. |
-| `storage.blocks_per_flop` | The number of blocks of one flop: two for every decision of the flop street. |
+| `storage.blocks_per_flop` | The number of blocks of one flop: two for every decision of the flop street, and one for every line to the turn if the job asks for the values at the start of the turn. |
 | `storage.bytes_per_flop` | The bytes of these blocks and of their entries in the index. |
 | `storage.manifest_bytes` | The length of the manifest, close but not exact. |
 | `storage.pack_bytes` | The size of the pack: the header of 96 bytes, the bytes of all flops and the manifest. |
+| `storage.turn_values` | Whether the job asks for the values at the start of the turn. |
+| `storage.turn_value_blocks_per_flop`, `turn_value_bytes_per_flop` | The blocks of these values for one flop, one for every line of the flop that leads to the turn, and their bytes with their entries in the index. They are stated also for a job that does not ask for the values. |
+| `storage.pack_bytes_without_turn_values`, `pack_bytes_with_turn_values` | The size of the pack without and with these values. `pack_bytes` is the one of the two that the job asks for. |
 | `time.calibrated` | `false` with `--no-calibration`. |
 | `time.calibration_iterations` | The iterations that were timed on each measured flop. 0 without calibration. |
 | `time.threads` | The number of threads that the calibration used. |
@@ -2345,7 +2502,7 @@ machine that does other work at the same time gives longer times.
   "work": null,
   "pack": "packs/tiny.pack",
   "report": "packs/tiny.pack.report.json",
-  "pack_bytes": 87309,
+  "pack_bytes": 87329,
   "threads": 2,
   "flops": {
     "count": 3,
@@ -2391,7 +2548,7 @@ The paths are written as they were given.
   "problem_count": 0,
   "problems": [],
   "structure": {
-    "bytes": 87309,
+    "bytes": 87329,
     "format_version": 1,
     "solver_version": "0.1.0",
     "generated": "2026-12-23",
@@ -2442,7 +2599,7 @@ The numbers of the example are shortened.
 | `accuracy.sampled`, `accuracy.of` | The number of flops that were solved again, and the number of flops they were picked from: those whose blocks passed the checks. |
 | `accuracy.flops[].iterations`, `exploitability_share` | What the new solve took and reached. |
 | `accuracy.flops[].largest_frequency_difference`, `frequency_bound` | The largest difference between a stored frequency and the solved one, and the error that the quantization allows. |
-| `accuracy.flops[].largest_value_difference`, `value_bound` | The same for the values, in chips. The bound is the largest of the blocks of the flop. |
+| `accuracy.flops[].largest_value_difference`, `value_bound` | The same for the values, in chips, with the values at the start of the turn if the job asks for them. The bound is the largest of the blocks of the flop. |
 | `accuracy.flops[].accurate` | `true` if the flop passed. |
 
 ### Inspect
@@ -2462,6 +2619,7 @@ The manifest of a pack:
   "content": { "index_sha256": "8427...", "blocks_sha256": "185c..." },
   "flops": 3,
   "blocks": 24,
+  "turn_values": false,
   "exploitability_share": {
     "target": 0.005,
     "worst": 0.0010440236189766387,
@@ -2472,8 +2630,11 @@ The manifest of a pack:
 }
 ```
 
-`job` is the full job of the manifest. `exploitability_share` is `null` for
-a pack without flops.
+`job` is the full job of the manifest. `turn_values` says whether the pack
+holds the values at the start of the turn, as its job states it. The text
+has the line `values for a safe re-solve of the turn: stored` or
+`not stored` for it. `exploitability_share` is `null` for a pack without
+flops.
 
 A decision:
 
@@ -2526,6 +2687,7 @@ A decision:
   "missing": ["2c2d2h", "..."],
   "missing_of_job": [],
   "more_than_once": [],
+  "with_turn_values": 0,
   "target": 0.005,
   "missed_target": []
 }
@@ -2538,6 +2700,7 @@ A decision:
 | `types[]` | The same for the flops of each flop type. |
 | `missing`, `missing_of_job` | The flops that no pack holds, of all flops and of the flops of the jobs. |
 | `more_than_once` | The flops that more than one pack holds. |
+| `with_turn_values` | The number of solved flops that a pack holds with the values at the start of the turn. |
 | `target` | The target exploitability of the job. |
 | `missed_target[]` | The flops whose manifest states an exploitability above the target, with that exploitability. |
 
@@ -2604,7 +2767,7 @@ A decision:
   "job": "tiny",
   "pack": "packs/tiny.pack",
   "report": "packs/tiny.pack.report.json",
-  "pack_bytes": 87309,
+  "pack_bytes": 87329,
   "parts": 2,
   "flops": 3,
   "solver_version": "0.1.0",
@@ -2752,6 +2915,7 @@ The lines are in the order of the nodes of the preflop tree.
       "solver_version": "0.1.0",
       "generated": "2026-12-23",
       "exploitability_share": 0.0010440236189766387,
+      "re_solve_accuracy_share": null,
       "iterations": null,
       "converged": null
     }
@@ -2790,7 +2954,7 @@ A spot that is not covered:
 | `line` | The actions of the flop. It is the resolved line while the line is in the tree: every action is named as the tree names it, with its chips. From the first action that the tree does not have at its place, it holds the actions as they were written. So an action that was translated keeps its chips here. |
 | `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. If the line of the turn does not lead to the river, the line of the river is as it was given, and an action without chips has `null` for them. |
 | `covered` | Whether the spot is covered. One of `not_covered` and `evaluation` is `null`. |
-| `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
+| `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `unreached_by_one_player`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
 | `not_covered.street`, `.place` | For the reason `line`: the street of the line, and the place of the action in it, counted from 0. The place is the number of actions of the line if the line stops too early. `null` for other reasons. |
 | `not_covered.text` | The reason as a sentence. |
 | `evaluation.node`, `.player`, `.pot` | The node of the decision in the betting tree, who acts, and the chips in the pot. For a later street the node is that of the tree of the solve of the turn. |
@@ -2800,10 +2964,11 @@ A spot that is not covered:
 | `evaluation.selected` | The index of the selected action and its loss in chips, in big blinds and as a share of the pot at the decision. `null` without `--select`. `loss_big_blinds` is `null` without `--big-blind`. |
 | `evaluation.translations[]` | The sizes that were replaced: the place of the action in its line, or `null` for the selected action, the action as played and the action of the tree that was used. With lines on several streets the place counts through the lines of the turn and the river. |
 | `evaluation.approximate` | `true` if a size was translated. |
-| `evaluation.reference.kind` | `stored` for the solution of the pack, `live_solve` for a solve of the turn from ranges. |
+| `evaluation.reference.kind` | `stored` for the solution of the pack, `safe_resolve` for a safe re-solve of the turn with the values of the pack, `live_solve` for a solve of the turn from ranges. A later version can add kinds. |
 | `evaluation.reference.job`, `.solver_version`, `.generated` | The name of the job, the version of the solver that made the reference, and the date of the pack. |
-| `evaluation.reference.exploitability_share` | The exploitability that the solve reached, as a share of the pot at its start. `null` if the manifest does not state it. |
-| `evaluation.reference.iterations`, `.converged` | The iterations of a live solve and whether it reached its target. `null` for a stored solution. |
+| `evaluation.reference.exploitability_share` | The exploitability of the reference in the game that the frequencies and the values are of, as a share of the pot at the start of that game: the game of the flop for a stored solution, and the game from the ranges at the start of the turn for a solve of the turn of either kind. `null` if the manifest does not state it. A safe re-solve does not minimize this number: see [the numbers of a safe re-solve](#the-numbers-of-a-safe-re-solve). |
+| `evaluation.reference.re_solve_accuracy_share` | For a safe re-solve: the larger exploitability of its two solves, each in its own game with the choice to take the stored value, as a share of the pot at the start of the turn. The target is compared with it. `null` for every other kind. |
+| `evaluation.reference.iterations`, `.converged` | The iterations of a solve of the turn and whether it reached its target. For a safe re-solve they are those of the less accurate of its two solves. `null` for a stored solution. |
 
 ### Range
 

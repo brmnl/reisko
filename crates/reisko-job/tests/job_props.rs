@@ -107,6 +107,7 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
         0.0_f64..=0.1,
         1_u64..=5_000,
         (1_u64 << 30)..=(1_u64 << 40),
+        any::<bool>(),
     );
     let choices = (
         prop::sample::select(RANGES.to_vec()),
@@ -117,7 +118,7 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
     );
     (texts, numbers, choices, tree(), flops()).prop_map(|(texts, numbers, choices, tree, flops)| {
         let (name, description, license, generated_by) = texts;
-        let (pot, stack, rake, target, max_iterations, memory_limit) = numbers;
+        let (pot, stack, rake, target, max_iterations, memory_limit, turn_values) = numbers;
         let (first, second, frequency_bits, value_bits, storage) = choices;
         let rake = match rake {
             Some((share, cap)) => json!({ "rate": share, "cap": cap }),
@@ -139,7 +140,11 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
                 "storage": storage,
                 "memory_limit": memory_limit
             },
-            "pack": { "frequency_bits": frequency_bits, "value_bits": value_bits },
+            "pack": {
+                "frequency_bits": frequency_bits,
+                "value_bits": value_bits,
+                "turn_values": turn_values
+            },
             "data": { "license": license, "generated_by": generated_by }
         });
         (job, flops)

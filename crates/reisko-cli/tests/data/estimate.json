@@ -72,7 +72,8 @@
     },
     "pack": {
       "frequency_bits": 16,
-      "value_bits": 16
+      "value_bits": 16,
+      "turn_values": false
     },
     "data": {
       "license": "CC-BY-4.0",
@@ -169,8 +170,13 @@
     "value_bits": 16,
     "blocks_per_flop": 12,
     "bytes_per_flop": 66432,
-    "manifest_bytes": 1361,
-    "pack_bytes": 200753
+    "manifest_bytes": 1381,
+    "pack_bytes": 200773,
+    "turn_values": false,
+    "turn_value_blocks_per_flop": 3,
+    "turn_value_bytes_per_flop": 691656,
+    "pack_bytes_without_turn_values": 200773,
+    "pack_bytes_with_turn_values": 2275741
   },
   "time": {
     "calibrated": true,

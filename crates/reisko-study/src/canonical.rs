@@ -46,7 +46,12 @@ pub(crate) fn renamed_hand(permutation: SuitPermutation, hand: [Card; 2]) -> [Ca
 ///    Each hand has its higher card first, and the hands are sorted in
 ///    ascending order. Two ranges are compared hand by hand, each hand by
 ///    its cards and then by its weight in the order of `f64::total_cmp`.
-/// 4. The locks in the order in which they were given. A lock is compared
+/// 4. For a safe re-solve, the lists that it has besides the ranges, in
+///    the order in which they were given: the hands that each player can
+///    hold with their weights in the range of the job, and the same hands
+///    with their values at the start of the turn. Each list is compared
+///    like a range.
+/// 5. The locks in the order in which they were given. A lock is compared
 ///    by its river card and then by its listed hands with their
 ///    frequencies, sorted like a range.
 ///
@@ -84,6 +89,9 @@ pub(crate) struct CanonicalSpot {
     /// The renamed ranges, first that of the player out of position. The
     /// hands are in ascending order, each with its higher card first.
     pub(crate) ranges: [Weighted; 2],
+    /// The other lists of hands with a number each, renamed and sorted
+    /// like the ranges: the hands and the values of a safe re-solve.
+    pub(crate) extras: Vec<Weighted>,
     /// The renamed locks, in the order in which they were given.
     pub(crate) locks: Vec<Lock>,
 }
@@ -96,6 +104,21 @@ impl CanonicalSpot {
         flop: [Card; 3],
         turn: Card,
         ranges: &[Weighted; 2],
+        locks: &[Lock],
+    ) -> CanonicalSpot {
+        CanonicalSpot::of_with(flop, turn, ranges, &[], locks)
+    }
+
+    /// Returns the canonical form of a spot that has more lists of hands
+    /// with a number each than its ranges: the hands that a player can
+    /// hold with their weights, and the values of these hands. They are
+    /// renamed with the ranges, and they decide between renamings that
+    /// keep the board and the ranges.
+    pub(crate) fn of_with(
+        flop: [Card; 3],
+        turn: Card,
+        ranges: &[Weighted; 2],
+        extras: &[Weighted],
         locks: &[Lock],
     ) -> CanonicalSpot {
         let board = |permutation: SuitPermutation| {
@@ -116,6 +139,10 @@ impl CanonicalSpot {
                 renamed_range(permutation, &ranges[0]),
                 renamed_range(permutation, &ranges[1]),
             ],
+            extras: extras
+                .iter()
+                .map(|extra| renamed_range(permutation, extra))
+                .collect(),
             locks: locks.iter().map(|lock| lock.renamed(permutation)).collect(),
         };
         // The renamings that give the smallest board. The ranges and the
@@ -140,6 +167,14 @@ impl CanonicalSpot {
     fn compare(&self, other: &CanonicalSpot) -> Ordering {
         compare_listed(&self.ranges[0], &other.ranges[0], f64::total_cmp)
             .then_with(|| compare_listed(&self.ranges[1], &other.ranges[1], f64::total_cmp))
+            .then_with(|| {
+                self.extras
+                    .iter()
+                    .zip(&other.extras)
+                    .map(|(own, their)| compare_listed(own, their, f64::total_cmp))
+                    .find(|order| order.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
             .then_with(|| {
                 self.locks
                     .iter()
@@ -281,6 +316,57 @@ mod tests {
         let (canonical, permutation) = reisko_cards::canonical_flop(flop("Ks 7d 4c"));
         assert_eq!(spot.board[..3], canonical);
         assert_eq!(spot.renaming, permutation);
+    }
+
+    #[test]
+    fn the_values_of_a_safe_re_solve_are_renamed_and_decide_after_the_ranges() {
+        // Hearts and diamonds are not on the board, and the ranges treat
+        // them alike. Without more lists both renamings give the form.
+        let board = (flop("Ks 7s 4c"), card("2c"));
+        let ranges = [
+            range(&[("Ah Qh", 0.5), ("Ad Qd", 0.5)]),
+            range(&[("Th Td", 1.0)]),
+        ];
+        let plain = CanonicalSpot::of(board.0, board.1, &ranges, &[]);
+        assert_eq!(plain.renamings.len(), 2);
+        assert_eq!(plain.extras.len(), 0);
+
+        // A list of values tells the two suits apart. The canonical form
+        // gives the smaller value to the lower suit, and the list is
+        // renamed and sorted like a range.
+        let values = range(&[("Ah Qh", 3.0), ("Ad Qd", 2.0), ("Jc Js", 7.0)]);
+        let spot = CanonicalSpot::of_with(
+            board.0,
+            board.1,
+            &ranges,
+            std::slice::from_ref(&values),
+            &[],
+        );
+        assert_eq!(spot.renamings.len(), 1);
+        assert_eq!(spot.board, plain.board);
+        assert_eq!(spot.ranges, plain.ranges);
+        assert_eq!(
+            spot.extras,
+            vec![range(&[("Jd Jc", 7.0), ("Ah Qh", 2.0), ("As Qs", 3.0)])]
+        );
+        // The values of the twin spot, with hearts and diamonds
+        // exchanged, give the same form by the other renaming.
+        let exchanged = range(&[("Ah Qh", 2.0), ("Ad Qd", 3.0), ("Jc Js", 7.0)]);
+        let twin = CanonicalSpot::of_with(
+            board.0,
+            board.1,
+            &ranges,
+            std::slice::from_ref(&exchanged),
+            &[],
+        );
+        assert_eq!(twin.extras, spot.extras);
+        assert_eq!(input(&twin), input(&spot));
+        assert_ne!(twin.renaming, spot.renaming);
+        // Lists that treat the suits alike leave both renamings.
+        let alike = range(&[("Ah Qh", 2.0), ("Ad Qd", 2.0)]);
+        let both =
+            CanonicalSpot::of_with(board.0, board.1, &ranges, std::slice::from_ref(&alike), &[]);
+        assert_eq!(both.renamings, plain.renamings);
     }
 
     #[test]

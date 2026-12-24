@@ -27,6 +27,7 @@ architecture decision records (ADRs) in the
 | [0017](0017-packs-are-read-with-positioned-reads.md) | Packs are read with positioned reads, not through memory-mapped files | accepted |
 | [0018](0018-live-solves-run-in-a-canonical-suit-order.md) | Live solves run in a canonical order of the suits | accepted |
 | [0019](0019-format-numbers-count-from-the-first-release.md) | The numbers of the formats count from the first release | accepted |
+| [0020](0020-values-for-safe-re-solving-are-a-setting-of-the-job.md) | The values for safe re-solving are a setting of the job, off by default | accepted |
 | [0021](0021-speed-targets-refer-to-a-reference-game.md) | The speed targets refer to a reference game | accepted |
 | [0022](0022-iteration-of-preflop-and-postflop.md) | Preflop and postflop are iterated by a command with packs between the rounds | proposed |
 

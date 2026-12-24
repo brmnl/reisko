@@ -83,6 +83,9 @@ fn a_minimal_job_gets_the_documented_defaults() -> TestResult {
     assert_eq!(job.storage(), Storage::Full);
     assert_eq!(job.memory_limit(), 1 << 30);
     assert_eq!((job.frequency_bits(), job.value_bits()), (16, 16));
+    // The values for a safe re-solve of the turn are not stored unless
+    // the job asks for them.
+    assert!(!job.turn_values());
     assert_eq!(job.license(), "CC-BY-4.0");
     assert_eq!(job.generated_by(), "Example Lab");
     assert_eq!(job.range(Position::OutOfPosition).len(), 30 + 8 + 12);
@@ -570,6 +573,7 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         // had this field.
         ("/solve/threads", "unknown field `threads`"),
         ("/pack/compression", "unknown field `compression`"),
+        ("/pack/turn_value_bits", "unknown field `turn_value_bits`"),
         ("/data/author", "unknown field `author`"),
     ];
     for (pointer, expected) in unknown {
@@ -593,6 +597,8 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         ("/solve/storage", json!(16)),
         ("/solve/memory_limit", json!("1GiB")),
         ("/pack/value_bits", json!(16.0)),
+        ("/pack/turn_values", json!("yes")),
+        ("/pack/turn_values", json!(1)),
     ];
     for (pointer, value) in wrong_types {
         let text = small_with(pointer, value.clone())?;
@@ -645,4 +651,40 @@ fn errors_have_messages() {
         JobError::TooLong.to_string(),
         "the job file is longer than 1048576 bytes"
     );
+}
+
+#[test]
+fn a_job_can_ask_for_the_values_at_the_start_of_the_turn() -> TestResult {
+    let job = Job::parse(&small_with("/pack/turn_values", json!(true))?)?;
+    assert!(job.turn_values());
+    // The setting is a field of the full job, so the manifest of a pack
+    // states it.
+    assert_eq!(job.to_value()["pack"]["turn_values"], json!(true));
+    assert_eq!(Job::parse(&job.to_json())?, job);
+    let plain = Job::parse(SMALL)?;
+    assert!(!plain.turn_values());
+    assert_eq!(plain.to_value()["pack"]["turn_values"], json!(false));
+    assert_ne!(plain, job);
+
+    // The nodes at which the turn card is dealt are the ends of the lines
+    // of the flop that lead to the turn. They do not depend on the setting.
+    let nodes = job.turn_nodes();
+    assert_eq!(nodes, plain.turn_nodes());
+    assert!(nodes.len() >= 2, "{nodes:?}");
+    let tree = job.tree();
+    let dealt = tree
+        .nodes()
+        .iter()
+        .filter(|node| matches!(node.kind(), reisko_tree::NodeKind::Chance { .. }))
+        .count();
+    // The other chance nodes deal the river card.
+    assert!(nodes.len() < dealt, "{} of {dealt}", nodes.len());
+    for node in nodes {
+        let reisko_tree::NodeKind::Chance { child } = tree.nodes()[node].kind() else {
+            return Err("a chance node".into());
+        };
+        assert_eq!(tree.nodes()[node].street(), Street::Flop);
+        assert_eq!(tree.nodes()[*child].street(), Street::Turn);
+    }
+    Ok(())
 }

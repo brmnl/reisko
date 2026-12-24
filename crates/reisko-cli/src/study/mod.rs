@@ -102,6 +102,15 @@ impl From<NotCovered> for Reason {
                 None,
                 String::from("no hand of a player comes to the end of the line of the flop"),
             ),
+            NotCovered::UnreachedByOnePlayer => (
+                "unreached_by_one_player",
+                None,
+                String::from(
+                    "the stored strategy takes the line of the flop with one player and never \
+                     with the other; the pack holds the values at the start of the turn, but a \
+                     safe re-solve for one player alone is not built yet",
+                ),
+            ),
             NotCovered::Ended => (
                 "ended",
                 None,
@@ -286,6 +295,7 @@ mod tests {
             NotCovered::Selected,
             NotCovered::Unsupported,
             NotCovered::Unreached,
+            NotCovered::UnreachedByOnePlayer,
             NotCovered::Ended,
             NotCovered::River,
         ]
@@ -301,6 +311,7 @@ mod tests {
                 "selected",
                 "unsupported",
                 "unreached",
+                "unreached_by_one_player",
                 "ended",
                 "river"
             ]

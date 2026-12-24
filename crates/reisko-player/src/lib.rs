@@ -31,7 +31,8 @@
 //!   [`Player::act_preflop`].
 //! - The flop: the decisions that a pack holds, with [`Player::act`].
 //! - The turn and the river: a live solve of the study crate, with
-//!   [`Player::act_later`].
+//!   [`Player::act_later`]. [`Choice::reference_kind`] states whether the
+//!   solve was a safe re-solve or a solve from the ranges.
 //!
 //! Elsewhere the result is [`Played::NotCovered`], with the reason of the
 //! study functions.

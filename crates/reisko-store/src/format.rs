@@ -155,7 +155,8 @@ impl std::fmt::Display for PackPart {
 /// | 0 | Not a kind. Never stored. |
 /// | 1 | Action frequencies per hand: [`BlockKind::FREQUENCIES`] |
 /// | 2 | Action values per hand: [`BlockKind::VALUES`] |
-/// | 3 to 32,767 | Reserved for kinds that this project defines later |
+/// | 3 | Values per hand at the start of the turn: [`BlockKind::TURN_VALUES`] |
+/// | 4 to 32,767 | Reserved for kinds that this project defines later |
 /// | 32,768 to 65,535 | Free for private and experimental use |
 ///
 /// A reader that does not know a kind skips its blocks.
@@ -185,6 +186,25 @@ impl BlockKind {
     /// [`ValueBlock`](crate::ValueBlock).
     pub const VALUES: BlockKind = BlockKind(2);
 
+    /// The values of the hands of both players at the start of the turn,
+    /// for every turn card. A safe re-solve of the turn needs them.
+    ///
+    /// The node of the key is the node at which the turn card is dealt: the
+    /// end of a line of the flop. The block is a
+    /// [`ValueBlock`](crate::ValueBlock) with
+    /// [`TURN_VALUE_COLUMNS`](crate::TURN_VALUE_COLUMNS) values per hand. The
+    /// first 49 are those of the player out of position, one for each turn
+    /// card in the order of [`turn_index`](crate::turn_index). The next 49
+    /// are those of the player in position. The value of a hand that holds
+    /// the turn card is 0.
+    ///
+    /// A value is the best response value of the hand at the start of the
+    /// turn against the stored strategy of the other player, in chips, with
+    /// the chips that the player put in before the turn counted back in.
+    /// This is the value that the re-solving of Burch, Johanson and Bowling
+    /// (2014) gives a hand for ending the game.
+    pub const TURN_VALUES: BlockKind = BlockKind(3);
+
     /// Returns the kind with the given number, or `None` for 0.
     #[must_use]
     pub const fn new(number: u16) -> Option<BlockKind> {
@@ -204,7 +224,7 @@ impl BlockKind {
     /// Returns `true` if this crate can read blocks of the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1 | 2)
+        matches!(self.0, 1..=3)
     }
 }
 
@@ -1039,7 +1059,9 @@ mod tests {
         assert_eq!(BlockKind::new(1), Some(BlockKind::FREQUENCIES));
         assert_eq!(BlockKind::new(2), Some(BlockKind::VALUES));
         assert!(BlockKind::FREQUENCIES.is_known() && BlockKind::VALUES.is_known());
-        for number in [3, 700, 0x8000, u16::MAX] {
+        assert_eq!(BlockKind::new(3), Some(BlockKind::TURN_VALUES));
+        assert!(BlockKind::TURN_VALUES.is_known());
+        for number in [4, 700, 0x8000, u16::MAX] {
             let kind = BlockKind::new(number).unwrap();
             assert_eq!(kind.number(), number);
             assert!(!kind.is_known());
