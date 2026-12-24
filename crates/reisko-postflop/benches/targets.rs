@@ -1,109 +1,131 @@
 //! Benchmarks against the speed targets of the product requirements.
 //!
-//! All three subgames are a single-raised pot between the button and the big
-//! blind at 100 big blinds: a pot of 550 chips and 9,750 chips behind, with
-//! a big blind of 100 chips. `docs/BENCHMARKS.md` states the results and the
-//! hardware.
+//! The subgames are those of the module `reference` of this crate: the
+//! reference game of the targets, and the subgames with the default tree
+//! that were measured before it. The command `reisko bench` runs the same
+//! subgames. `docs/BENCHMARKS.md` states the results and the hardware.
 
 #![allow(missing_docs)]
 
 use std::hint::black_box;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use reisko_cards::Card;
 use reisko_cfr::Discount;
-use reisko_eval::WeightedHand;
-use reisko_postflop::{SolveOptions, Solver, Subgame};
-use reisko_ranges::HandRange;
-use reisko_tree::{BetTree, Street, TreeConfig};
+use reisko_postflop::reference::ReferenceSubgame;
+use reisko_postflop::{SolveOptions, Solver, Storage, Subgame};
 
-/// The range of the big blind after a call of a button raise: 436 hands on
-/// a flop of three ranks that the range does not hold.
-const BIG_BLIND: &str = "22-99, A2s-A9s, K2s+, Q5s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, \
-                         A2o-AJo, K8o+, Q9o+, J9o+, T9o, 98o";
+/// The targets of a solve that are measured: 0.3 percent of the pot for
+/// stored data and 0.5 percent for live solves.
+const TARGETS: [(&str, f64); 2] = [("0.3", 0.003), ("0.5", 0.005)];
 
-/// The range of a button raise.
-const BUTTON: &str = "22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 53s+, A2o+, \
-                      K8o+, Q9o+, J9o+, T8o+, 98o";
-
-const POT: u32 = 550;
-const STACK: u32 = 9_750;
-
-fn range(notation: &str) -> Vec<WeightedHand> {
-    notation
-        .parse::<HandRange>()
-        .map_or_else(|_| Vec::new(), |range| range.iter().collect())
+/// Times whole solves of a subgame on one thread, to each target.
+fn bench_solves(c: &mut Criterion, group: &str, subgame: &Subgame) {
+    let mut group = c.benchmark_group(group);
+    group.sample_size(10);
+    for (name, target) in TARGETS {
+        let options = SolveOptions::new().with_target(target);
+        group.bench_function(format!("solve_to_{name}_percent/1_thread"), |b| {
+            b.iter_batched(
+                || Solver::new(subgame.clone(), Discount::dcfr()),
+                |mut solver| black_box(solver.solve(&options)),
+                BatchSize::LargeInput,
+            );
+        });
+    }
+    group.finish();
 }
 
-/// The big blind against the button on a board, with a tree.
-fn spot(cards: &str, config: &TreeConfig) -> Option<Subgame> {
-    let board = Card::parse_list(cards).ok()?;
-    let tree = BetTree::build(config).ok()?;
-    Subgame::new(&board, &range(BIG_BLIND), &range(BUTTON), tree).ok()
+/// Times one iteration of a subgame on a number of threads. With one
+/// thread, one check of the exploitability is timed too, on the solver that
+/// ran the iterations.
+fn bench_iteration(c: &mut Criterion, group: &str, kind: &str, subgame: Subgame, threads: usize) {
+    let mut group = c.benchmark_group(group);
+    group.sample_size(10);
+    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(threads);
+    let plural = if threads == 1 { "" } else { "s" };
+    group.bench_function(format!("1_iteration{kind}/{threads}_thread{plural}"), |b| {
+        b.iter(|| {
+            solver.run(1);
+            black_box(solver.iterations())
+        });
+    });
+    if threads == 1 {
+        group.bench_function(format!("exploitability{kind}/1_thread"), |b| {
+            b.iter(|| black_box(solver.exploitability()));
+        });
+    }
+    group.finish();
 }
 
-/// A river subgame with the default tree: two bet sizes, two raise sizes,
-/// an all-in and up to three raises. The target is a solve in under a
-/// second on one core.
+/// The river of the reference game: the reference tree with one raise. The
+/// target is a solve in under a second on one core.
+fn bench_reference_river(c: &mut Criterion) {
+    let Ok(subgame) = ReferenceSubgame::River.subgame() else {
+        return;
+    };
+    bench_solves(c, "targets/reference_river", &subgame);
+}
+
+/// The turn of the reference game: the reference tree with the pot, the
+/// chips behind and the ranges after a bet and a call on the flop. One
+/// iteration is timed on one thread and on four, and on one thread with
+/// compact storage.
+fn bench_reference_turn(c: &mut Criterion) {
+    let Ok(subgame) = ReferenceSubgame::Turn.subgame() else {
+        return;
+    };
+    let group = "targets/reference_turn";
+    for threads in [1, 4] {
+        bench_iteration(c, group, "", subgame.clone(), threads);
+    }
+    let compact = subgame.with_storage(Storage::Compact);
+    bench_iteration(c, group, "_compact", compact, 1);
+}
+
+/// The river subgame with the default tree: two bet sizes, two raise sizes,
+/// an all-in and up to three raises.
 fn bench_river(c: &mut Criterion) {
-    let Some(subgame) = spot(
-        "Ks 7d 4c 3h 2s",
-        &TreeConfig::new(Street::River, POT, STACK),
-    ) else {
+    let Ok(subgame) = ReferenceSubgame::DefaultTreeRiver.subgame() else {
         return;
     };
-    let mut group = c.benchmark_group("targets/river");
-    group.sample_size(10);
-    group.bench_function("solve_to_0.3_percent/1_thread", |b| {
-        b.iter_batched(
-            || Solver::new(subgame.clone(), Discount::dcfr()),
-            |mut solver| black_box(solver.solve(&SolveOptions::new())),
-            BatchSize::LargeInput,
-        );
-    });
-    group.finish();
+    bench_solves(c, "targets/river", &subgame);
 }
 
-/// A turn subgame with the default tree. The target is a solve in 1 to 5
-/// seconds on one core within 512 MB.
+/// The turn subgame with the default tree, the pot and the ranges of the
+/// flop.
 fn bench_turn(c: &mut Criterion) {
-    let Some(subgame) = spot("Ks 7d 4c 3h", &TreeConfig::new(Street::Turn, POT, STACK)) else {
+    let Ok(subgame) = ReferenceSubgame::DefaultTreeTurn.subgame() else {
         return;
     };
-    let mut group = c.benchmark_group("targets/turn");
-    group.sample_size(10);
-    let mut solver = Solver::new(subgame, Discount::dcfr());
-    group.bench_function("1_iteration/1_thread", |b| {
-        b.iter(|| {
-            solver.run(1);
-            black_box(solver.iterations())
-        });
-    });
-    group.bench_function("exploitability/1_thread", |b| {
-        b.iter(|| black_box(solver.exploitability()));
-    });
-    group.finish();
+    bench_iteration(c, "targets/turn", "", subgame, 1);
 }
 
-/// A flop subgame with two bet sizes and an all-in, without raises. The
-/// default tree with raises needs more memory than the target allows. The
-/// target is a solve in about a minute on 4 to 8 cores within 2 GB.
+/// The flop of the reference game without raises: two bet sizes and an
+/// all-in, and the big blind checks first. The flop with the reference tree
+/// is not here: with one raise per street it needs about 15 GB.
+fn bench_reference_flop(c: &mut Criterion) {
+    let Ok(subgame) = ReferenceSubgame::FlopWithoutRaises.subgame() else {
+        return;
+    };
+    bench_iteration(c, "targets/reference_flop_no_raises", "", subgame, 4);
+}
+
+/// The flop subgame with the default tree without raises. The big blind
+/// can bet first.
 fn bench_flop(c: &mut Criterion) {
-    let config = TreeConfig::new(Street::Flop, POT, STACK).with_max_raises(0);
-    let Some(subgame) = spot("Ks 7d 4c", &config) else {
+    let Ok(subgame) = ReferenceSubgame::DefaultTreeFlop.subgame() else {
         return;
     };
-    let mut group = c.benchmark_group("targets/flop");
-    group.sample_size(10);
-    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(4);
-    group.bench_function("1_iteration/4_threads", |b| {
-        b.iter(|| {
-            solver.run(1);
-            black_box(solver.iterations())
-        });
-    });
-    group.finish();
+    bench_iteration(c, "targets/flop", "", subgame, 4);
 }
 
-criterion_group!(benches, bench_river, bench_turn, bench_flop);
+criterion_group!(
+    benches,
+    bench_reference_river,
+    bench_reference_turn,
+    bench_reference_flop,
+    bench_river,
+    bench_turn,
+    bench_flop
+);
 criterion_main!(benches);

@@ -4,17 +4,23 @@ This page states how the solvers perform against the targets of the
 [product requirements document](PRD.md#15-non-functional-requirements), what
 was measured, and where a target is missed.
 
-The command `reisko bench` runs the same three postflop subgames and
-lookups in a pack on any machine and states the machine. See
+The speed targets for postflop subgames refer to a reference game, which
+this page defines. See
+[decision record 0021](decisions/0021-speed-targets-refer-to-a-reference-game.md).
+
+The command `reisko bench` runs the same postflop subgames and lookups in a
+pack on any machine and states the machine. See
 [the command-line tool](CLI.md#reisko-bench).
 
-The numbers come from the criterion benchmarks in the repository. Run them
-with:
+The numbers come from the criterion benchmarks in the repository and from
+`reisko bench`. Run them with:
 
 ```sh
 cargo bench -p reisko-postflop --bench targets
 cargo bench -p reisko-pushfold
 cargo bench -p reisko-preflop
+cargo build --release -p reisko-cli
+target/release/reisko bench --case reference-river --case reference-turn --threads 1
 ```
 
 ## Hardware and conditions
@@ -23,21 +29,279 @@ cargo bench -p reisko-preflop
   processor.
 - Memory: 16 GB.
 - Rust 1.100.1, release profile, default target features.
-- Date: 2026-12-23, at the commit that adds this page.
-- The machine ran other work during the measurements, with a load average of
-  3 to 5 on its 4 cores. Times on one thread were checked against CPU time
-  and agree within 20 percent. Times on four threads are too high, because
-  the threads did not have four idle cores.
+- The machine ran other work during all measurements. Every section states
+  its date and the load average of the machine. With 4 cores, a load average
+  above 4 means that a thread did not have a core for itself.
+- Where a time is given as CPU time, it is the user time that the shell
+  reports for the command. On one thread the CPU time is the better number.
+  On four threads the wall time is an upper bound for this machine, and the
+  CPU time divided by four is a lower bound.
+- The number of iterations that a solve needs does not depend on the
+  machine or on the load.
 
 ## Postflop solver
 
+### The reference game
+
+The reference game is one hand. The button raises before the flop and the
+big blind calls: a single-raised pot at 100 big blinds, with a big blind of
+100 chips. The pot on the flop is 550 chips with 9,750 chips behind. The big
+blind is out of position. The flop is `Ks 7d 4c`, the turn `3h` and the
+river `2s`.
+
+The ranges on the flop are, in range notation:
+
+- big blind: `22-99, A2s-A9s, K2s+, Q5s+, J7s+, T7s+, 96s+, 85s+, 75s+,
+  64s+, 54s, A2o-AJo, K8o+, Q9o+, J9o+, T9o, 98o`
+- button: `22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 53s+,
+  A2o+, K8o+, Q9o+, J9o+, T8o+, 98o`
+
+The reference tree is the default tree with one raise per street instead of
+three:
+
+- bets of 33 and 75 percent of the pot,
+- raises of 50 and 100 percent of the pot,
+- the all-in as an extra size at every decision, with the default all-in
+  threshold of 0.67,
+- one raise per street,
+- no donk bets, which is the default.
+
+The sizes are those of the default tree. Both raise sizes still give a
+choice when there is one raise, and a tree that differs from the default in
+one setting is easy to state and to compare.
+
+The button raised before the flop. So on the flop the button is the previous
+aggressor and the big blind checks first.
+
+| Case of `reisko bench` | Board | Tree | Nodes | Pot | Behind | Hands | Total weight | Memory of the stored values |
+|---|---|---|---|---|---|---|---|---|
+| `reference-river` | `Ks 7d 4c 3h 2s` | Reference | 57 | 550 | 9,750 | 422 and 511 | 422 and 511 | 0.2 MB |
+| `reference-turn` | `Ks 7d 4c 3h` | Reference | 270 | 914 | 9,568 | 412 and 518 | 288.41 and 344.01 | 41.8 MB, or 24.8 MB with compact storage |
+| `reference-flop` | `Ks 7d 4c` | Reference | 2,106 | 550 | 9,750 | 437 and 527 | 437 and 527 | 15.4 GB, or 9.2 GB with compact storage |
+| `reference-flop-no-raises` | `Ks 7d 4c` | Reference without raises | 234 | 550 | 9,750 | 437 and 527 | 437 and 527 | 1.50 GB, or 0.90 GB with compact storage |
+
+The hands and the weights are those of the big blind and of the button on
+the board. A hand that a player always holds has the weight 1.
+
+**The turn** is what a live solve of the turn sees. On the flop the big
+blind checks, the button bets 182 chips, which is 33 percent of the pot, and
+the big blind calls. The pot is then 914 chips with 9,568 chips behind, and
+the button is the previous aggressor again.
+
+The ranges of the turn are derived, not made up. The flop without raises,
+`reference-flop-no-raises`, is solved to 0.3 percent of the pot, which takes
+130 iterations. The ranges are the weights with which both players reach the
+turn card `3h` after the line. Each weight is rounded to a multiple of
+1/65,535, the precision with which a pack stores a frequency, and a hand
+with a weight of 0 is left out. The big blind keeps 412 of its 429 hands
+with a total weight of 288.41, which is 67 percent of its range. The button
+keeps all 518 hands with a total weight of 344.01, which is 66 percent.
+
+The ranges are stored in `crates/reisko-postflop/data`. The test
+`the_stored_turn_ranges_come_from_the_flop_solve` of `reisko-postflop`
+solves the flop and compares. It is ignored by default, because it needs
+1.5 GB and minutes:
+
+```sh
+cargo test --release -p reisko-postflop --lib -- --ignored
+```
+
+The same solve reaches 0.5 percent of the pot after 100 iterations, which
+the test pins too.
+
+**The flop** of the reference game needs 15.4 GB with the reference tree,
+which the machine of this page does not have. It was not run. The flop that
+is measured, and that the ranges of the turn come from, has the same tree
+without raises. The line of the turn has no raise, so both trees have it.
+Without raises a bet cannot be raised, and the button bets almost every
+hand. A probe outside the benchmarks showed that it checks 0.2 percent of
+its range in the solve.
+
+**The river** keeps the pot and the ranges of the flop, and either player
+can bet first. It is larger than the river of a live solve, which starts
+from narrower ranges, so its time is an upper bound for that case.
+
+The definition is in code in one place, the module `reference` of
+`reisko-postflop`. The criterion benchmark `targets` and `reisko bench` take
+it from there, and tests pin the nodes, the hands, the pot, the chips behind
+and the memory of every subgame.
+
+### Results for the reference game
+
+Measured on 2026-12-24. The machine ran other work with a load average of 5
+to 15 on its 4 cores. The solves to a target are from `reisko bench` with
+`--threads` and `--target`, for example:
+
+```sh
+target/release/reisko bench --case reference-turn --threads 1 --target 0.005
+target/release/reisko bench --case reference-flop-no-raises --threads 4 --memory-limit 2GiB
+```
+
+The times of one iteration and the river solves are from the criterion
+benchmark `targets`. The exploitability is checked every 10 iterations with
+an exact best response, and the time of a solve includes the checks.
+
+| Subgame | Iterations to 0.5 percent | Iterations to 0.3 percent | One iteration | Solve on one thread | Solve on four threads | Memory at the peak |
+|---|---|---|---|---|---|---|
+| `reference-river` | 180 | 240 | 0.6 ms | 0.11 s to 0.5 percent, 0.14 s to 0.3 percent | The same: threads share the work below a dealt card, and the river has none | 6 MB |
+| `reference-turn` | 140 | 190 | 0.120 s on one thread, 0.101 s on four | 17.5 s to 0.5 percent with 16.8 s of CPU time, 26.8 s to 0.3 percent with 24.0 s of CPU time | 15.4 s to 0.5 percent with 19.8 s of CPU time, 28.0 s to 0.3 percent with 26.7 s of CPU time | 50 MB |
+| `reference-flop-no-raises` | 100 | 130 | 3.5 s on four threads | Not run | 7.9 minutes to 0.3 percent with 11.5 minutes of CPU time | 1.54 GB |
+| `reference-flop` | Not run | Not run | Not run | Not run | Not run | 15.4 GB of stored values |
+
+- The river solves and the times of one iteration are from criterion at a
+  load average of 10 to 15. Three runs of `reisko bench` at a load average
+  of 10 took 0.16 to 0.20 s for the river to 0.3 percent and 0.13 to 0.19 s
+  to 0.5 percent.
+- The turn solves ran at a load average of 5 to 8. Three more runs to 0.5
+  percent at a load average of 8 to 11 took 28.2 to 29.7 s on one thread and
+  21.1 to 25.1 s on four. Their CPU time was 18.7 to 19.0 s on one thread
+  and 19.6 to 19.7 s on four, so the CPU time is the steadier number.
+- The flop solve ran at a load average of 11 to 14, where its four threads
+  got the CPU time of 1.4 cores. Its 11.5 minutes of CPU time are at best
+  2.9 minutes on four idle cores. The solve to 0.5 percent was not timed. It
+  runs 100 of the 130 iterations.
+- With compact storage one iteration of the turn takes 0.278 s on one thread
+  instead of 0.120 s. The turn needs 41.8 MB of stored values, so compact
+  storage does not matter for it.
+- The iterations are pinned by tests of `reisko-postflop`: for the river in
+  the default test run, for the turn and for the flop in tests that are
+  ignored by default. The test of the turn runs with
+  `cargo test --release -p reisko-postflop --test reference -- --ignored`.
+
+### Against the targets
+
+The targets are those of
+[section 15 of the PRD](PRD.md#15-non-functional-requirements). They refer
+to the reference game and to the hardware of this page. A target that is
+not met is a goal.
+
+| Target of the PRD | Measured | Result |
+|---|---|---|
+| River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.14 s | Met |
+| Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 17.5 s, with 16.8 s of CPU time | Missed by a factor of 3.5 |
+| The same subgame: under 512 MB | 50 MB | Met |
+| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 7.9 minutes on four busy cores. 11.5 minutes of CPU time, so at best 2.9 minutes on four idle cores | Missed by a factor of 3 to 8 |
+| The same subgame: under 2 GB | 1.54 GB | Met |
+| Flop subgame of the reference game with its raise: no target on this hardware | Needs 15.4 GB of stored values. Not run | Does not fit |
+
+To 0.3 percent of the pot, the accuracy of stored data, the turn subgame
+takes 26.8 s on one thread.
+
+### What changed and why
+
+The targets of the PRD named no game. The first measurements took the
+default tree, the pot of the flop and the full ranges of the flop on every
+street. That turn subgame is not what a live solve sees, and it missed its
+target by a factor of 55. The maintainer decided that the targets refer to a
+smaller reference game and to stated hardware
+([issue 74](https://github.com/brmnl/reisko/issues/74),
+[decision record 0021](decisions/0021-speed-targets-refer-to-a-reference-game.md)).
+Three things changed:
+
+- **One raise per street** instead of three.
+- **The turn starts after betting on the flop.** The pot is 914 chips
+  instead of 550, with 9,568 chips behind instead of 9,750. The ranges are
+  those that reach the turn after a bet and a call, with total weights of
+  288 and 344 hands instead of 429 and 518.
+- **The big blind checks to the raiser.** The button is the previous
+  aggressor on the flop and on the turn. Before, no player was, and the big
+  blind could bet first.
+
+Old against new on the same machine. The old subgames are the cases
+`river`, `turn` and `flop` of `reisko bench`. Their river and their turn
+were measured again on 2026-12-24, with `reisko bench` on one thread. The
+solves of the flop are on four threads.
+
+| | Default tree, pot and ranges of the flop | Reference game |
+|---|---|---|
+| River: nodes | 207 | 57 |
+| River: iterations to 0.5 and to 0.3 percent | 210 and 310 | 180 and 240 |
+| River: solve to 0.3 percent, three runs of `reisko bench` | 0.87 to 1.19 s | 0.16 to 0.20 s |
+| Turn: pot and chips behind | 550 and 9,750 | 914 and 9,568 |
+| Turn: hands, and their total weight | 429 and 518, weight 429 and 518 | 412 and 518, weight 288.41 and 344.01 |
+| Turn: nodes | 1,716 | 270 |
+| Turn: memory of the stored values | 268 MB | 41.8 MB |
+| Turn: iterations to 0.5 and to 0.3 percent | 280 and 370 | 140 and 190 |
+| Turn: solve to 0.5 percent | 4.1 minutes, with 3.7 minutes of CPU time | 17.5 s, with 16.8 s of CPU time |
+| Turn: solve to 0.3 percent | 9.5 minutes, with 5.5 minutes of CPU time | 26.8 s, with 24.0 s of CPU time |
+| Flop without raises: nodes | 459 | 234 |
+| Flop without raises: memory of the stored values | 2.98 GB | 1.50 GB |
+| Flop without raises: iterations to 0.3 percent | 190 | 130 |
+| Flop without raises: solve to 0.3 percent | About 14 minutes on 2026-12-23, see below | 7.9 minutes, with 11.5 minutes of CPU time |
+| Flop with raises: memory of the stored values | 52.9 GB with three raises, 26.2 GB with one | 15.4 GB |
+
+The river runs had a load average of 10. On 2026-12-23, with a load average
+of 3 to 5, the river with the default tree took 0.64 s. The old turn solves
+ran at a load average of 5 to 13, which is why their wall time is far above
+their CPU time. In CPU time the turn of the reference game is 13 times
+faster than the turn that was measured before.
+
+The turn tree has 6.4 times fewer nodes. One raise instead of three gives a
+factor of 2.9, from 1,716 to 591 nodes. The larger pot with less behind
+gives 1.25, to 474 nodes. The check of the big blind gives 1.75, to 270
+nodes. A test pins these numbers.
+
+### What the gaps mean
+
+- **A live solve of the turn takes about 17 seconds, not 1 to 5.** It runs
+  140 iterations of 0.12 s. The reference game closed most of the gap. What
+  is left, a factor of 3.5, is the goal for tuning. Every visit of a node
+  still allocates its working memory
+  ([issue 52](https://github.com/brmnl/reisko/issues/52)).
+- **Four threads do not speed up a turn solve yet.** They took 15.4 s
+  instead of 17.5 s to 0.5 percent, and 28.0 s instead of 26.8 s to 0.3
+  percent, and used more CPU time. The threads share the work below the
+  first dealt card. In a turn subgame that is the river card: every line of
+  the turn that reaches the river starts threads for the river cards, and
+  the work below one river card is small. A probe outside the benchmarks
+  showed that with four threads 96 percent of the CPU time runs in these
+  threads, but one after another: 30 iterations took 3.9 s for 4.0 s of CPU
+  time, at a load average of 11. Whether an idle machine does better was
+  not measured. In a flop subgame the threads share the turn cards, with
+  far more work each
+  ([issue 55](https://github.com/brmnl/reisko/issues/55)).
+- **The flop of the reference game does not fit.** With one raise per street
+  it needs 15.4 GB for its stored values, on a machine with 16 GB. Compact
+  storage brings it to 9.2 GB, but the tree has 9 times the nodes of the
+  flop without raises, and compact storage takes more time per iteration.
+  By its size a solve would take hours of CPU time. It was not run. The
+  solver reports the memory before it allocates and refuses to start above
+  a limit.
+- **The flop without raises meets its memory target and misses its time
+  target.** It needs 1.50 GB, or 0.90 GB with compact storage. To 0.3
+  percent of the pot it took 7.9 minutes on four busy cores. Its CPU time
+  allows 2.9 minutes on four idle cores at best, which is still a factor of
+  3 above the target.
+- **The ranges of the turn come from a flop without raises.** There a bet
+  cannot be raised, and the button bets almost every hand, with one of its
+  two sizes. The turn subgame has the size of a real spot. Its ranges are
+  not those of a flop that was solved with raises.
+- **The line of the reference game is rare in the flop that was measured
+  before.** There the big blind can bet first and no bet can be raised. A
+  probe outside the benchmarks solved that flop to 0.3 percent of the pot:
+  the hands with which the big blind checks and then calls a bet of 182
+  chips have a total weight of 1.5 of 437. This is why the flop of the
+  reference game names the button as the previous aggressor.
+
+### Measurements with the default tree
+
+These are the measurements of 2026-12-23, before the reference game was
+defined, with the targets as the PRD stated them then. The subgames are
+still cases of `reisko bench` and of the criterion benchmark `targets`:
+`river`, `turn` and `flop`.
+
+The machine ran other work during the measurements, with a load average of
+3 to 5 on its 4 cores. Times on one thread were checked against CPU time
+and agree within 20 percent. Times on four threads are too high, because
+the threads did not have four idle cores.
+
 All three subgames are a single-raised pot between the button and the big
 blind at 100 big blinds: a pot of 5.5 big blinds and 97.5 big blinds behind.
-The ranges are in `crates/reisko-postflop/benches/targets.rs`: 422 to 437
-hands for the big blind and 511 to 527 for the button, depending on the
-board. The target of every solve is an exploitability of 0.3 percent of the
-pot, checked every 10 iterations with an exact best response. The number of
-iterations a solve needs does not depend on the machine.
+The ranges are those of the flop of the reference game: 422 to 437 hands for
+the big blind and 511 to 527 for the button, depending on the board. No
+player is the previous aggressor, so the big blind can bet first. The target
+of every solve is an exploitability of 0.3 percent of the pot, checked every
+10 iterations with an exact best response.
 
 | Subgame | Tree | Iterations | Time | Memory |
 |---|---|---|---|---|
@@ -47,10 +311,11 @@ iterations a solve needs does not depend on the machine.
 
 The river solve was timed as a whole. The turn and flop times are the time
 of one iteration and one check from criterion, multiplied by the counts.
+Today the river needs 310 iterations, which a test pins.
 
-### Against the targets
+#### Against the targets as they were
 
-| Target of the PRD | Measured | Result |
+| Target of the PRD at that time | Measured | Result |
 |---|---|---|
 | River subgame: under 1 s on one core | 0.64 s | Met |
 | Turn-and-river subgame: about 1 to 5 s on one core | About 4.6 minutes | Missed by a factor of about 55 |
@@ -58,13 +323,13 @@ of one iteration and one check from criterion, multiplied by the counts.
 | Flop subgame, two sizes: about a minute on 4 to 8 cores | About 14 minutes on four busy cores. 26 minutes of CPU time, so at best about 7 minutes on four idle cores | Missed by a factor of 7 to 14 |
 | Flop subgame, two sizes: under 2 GB | 3.0 GB without raises | Missed by a factor of 1.5 |
 
-### What the gaps mean
+#### What the gaps meant
 
 - **The flop with raises does not fit.** With the default tree, the flop
-  subgame of this page needs 52.9 GB for its stored values, and 26.2 GB with
-  one raise per street. The solver reports this before it allocates and
-  refuses to start above a limit. The flop row above uses a tree without
-  raises for this reason.
+  subgame needs 52.9 GB for its stored values, and 26.2 GB with one raise
+  per street. The solver reports this before it allocates and refuses to
+  start above a limit. The flop row above uses a tree without raises for
+  this reason.
 - **Memory** is two 32-bit numbers for every action, hand and board of every
   decision. Storing 16-bit numbers would halve it
   ([issue 54](https://github.com/brmnl/reisko/issues/54)). Suit isomorphism
@@ -76,16 +341,19 @@ of one iteration and one check from criterion, multiplied by the counts.
   working memory ([issue 52](https://github.com/brmnl/reisko/issues/52)), and
   the work is not balanced between threads
   ([issue 55](https://github.com/brmnl/reisko/issues/55)).
-- **The turn target assumes a smaller game than the one measured here.** The
+- **The turn target assumed a smaller game than the one measured here.** The
   default tree of the turn subgame has 1,716 nodes, because stacks of 17
   times the pot allow three raises on both streets. With the measured 0.68 s
   per iteration, a solve in 5 s would have to stop after 7 iterations. Tuning
-  can bring a small factor, not a factor of 55. Reaching the target needs a
+  can bring a small factor, not a factor of 55. Reaching the target needed a
   smaller tree, a looser accuracy or faster hardware. Which of them defines
-  the target is an open decision
-  ([issue 74](https://github.com/brmnl/reisko/issues/74)).
+  the target was an open decision
+  ([issue 74](https://github.com/brmnl/reisko/issues/74)). It led to the
+  reference game, see [what changed and why](#what-changed-and-why).
 
 ### Steps taken so far
+
+These steps were measured on the subgames with the default tree.
 
 | Change | Effect, CPU time on one thread |
 |---|---|
@@ -97,7 +365,7 @@ of one iteration and one check from criterion, multiplied by the counts.
 
 `Storage::Compact` keeps regrets as 16-bit floats and the average strategy
 as 16-bit shares. Measured by the pull request that added it, on the river
-subgame above with the default tree:
+subgame with the default tree:
 
 | | Full storage | Compact storage |
 |---|---|---|
@@ -107,7 +375,22 @@ subgame above with the default tree:
 | Time per iteration | 1 | about 1.8 |
 
 Compact storage trades time for memory. It is meant for subgames that do
-not fit into memory otherwise.
+not fit into memory otherwise. On the turn of the reference game one
+iteration takes 0.278 s with compact storage instead of 0.120 s, a factor of
+2.3, and the stored values need 24.8 MB instead of 41.8 MB. This is from
+criterion on 2026-12-24 at a load average of 10 to 15.
+
+## Lookups in a pack
+
+`reisko bench --case lookup` writes a pack with made-up numbers for 60 flops
+and looks up one hand at one decision 20,000 times. Three runs on 2026-12-24
+at a load average of 10:
+
+| Target of the PRD | Measured | Result |
+|---|---|---|
+| Library lookup of one decision point: under 1 ms | 23 to 33 microseconds for the frequencies, 23 to 30 microseconds for the values | Met |
+
+Opening the pack took 0.14 ms, and 6.2 ms in the first run.
 
 ## A job on all flops
 
@@ -140,11 +423,11 @@ other work with a load average of about 10:
 
 The time is an upper bound for this machine, because of the other work.
 `estimate` stated about 5 to 10 hours for the job. It assumes 190 to 370
-iterations per flop by default, which fits the wide ranges of the reference
-subgames. This job needed 66 on average. The time per iteration that
-`estimate` measured fits the run: with 66 iterations it gives about 80
-minutes. Give `--iterations` to `estimate` when the iterations of a job are
-known from a few of its flops.
+iterations per flop by default, which fits the wide ranges of the subgames
+with the default tree. This job needed 66 on average. The time per
+iteration that `estimate` measured fits the run: with 66 iterations it gives
+about 80 minutes. Give `--iterations` to `estimate` when the iterations of a
+job are known from a few of its flops.
 
 ## Preflop solver
 
@@ -190,7 +473,7 @@ big blinds to the target has still not been run.
 ## Push/fold solver
 
 Measured by the pull requests that added the solvers, on the same machine
-under a higher load.
+under a higher load than that of 2026-12-23.
 
 | Solver | Target of the PRD | Measured |
 |---|---|---|
