@@ -1,5 +1,7 @@
 //! Runs the commands that the readme of the repository shows, in its order,
 //! on the example job. The readme cannot go out of date unnoticed this way.
+//! Checks also that the readme and the description of the commands keep
+//! their structure.
 
 mod common;
 
@@ -15,6 +17,9 @@ const README: &str = include_str!("../../../README.md");
 /// repository.
 const EXAMPLE: &str = include_str!("../../../docs/jobs/example.json");
 const EXAMPLE_PATH: &str = "docs/jobs/example.json";
+
+/// The description of the commands.
+const REFERENCE: &str = include_str!("../../../docs/CLI.md");
 
 /// How the readme writes the command.
 const NAME: &str = "target/release/reisko";
@@ -62,6 +67,61 @@ fn command_lines(text: &str) -> Vec<Vec<String>> {
         );
     }
     lines
+}
+
+/// Returns what is wrong with the structure of a Markdown text, each with
+/// its line number: a code block that is not closed, a heading inside a
+/// code block or without an empty line around it, and a row of a table
+/// that follows a line of text. A merge that takes the lines of two
+/// versions in turn leaves such marks.
+fn structure_faults(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut faults = Vec::new();
+    let mut in_block = false;
+    for (index, line) in lines.iter().enumerate() {
+        let before = index.checked_sub(1).and_then(|index| lines.get(index));
+        let after = lines.get(index + 1);
+        let is_text = |line: &&str| !line.trim().is_empty();
+        if line.starts_with("```") {
+            in_block = !in_block;
+        } else if in_block {
+            if line.starts_with("## ") || line.starts_with("### ") {
+                faults.push(format!("{}: a heading in a code block", index + 1));
+            }
+        } else if line.starts_with('#') {
+            if before.is_some_and(is_text) || after.is_some_and(is_text) {
+                faults.push(format!("{}: a heading without empty lines", index + 1));
+            }
+        } else if line.starts_with('|')
+            && before.is_some_and(|line| is_text(line) && !line.starts_with('|'))
+        {
+            faults.push(format!("{}: a table row after text", index + 1));
+        }
+    }
+    if in_block {
+        faults.push("a code block is not closed".to_owned());
+    }
+    faults
+}
+
+#[test]
+fn the_faults_of_a_mixed_text_are_found() {
+    let text = "# Title\n\n```sh\na\n## Heading\n```\n\ntext\n| row |\n\n## Next\ntext\n\n```\n";
+    assert_eq!(
+        structure_faults(text),
+        [
+            "5: a heading in a code block",
+            "9: a table row after text",
+            "11: a heading without empty lines",
+            "a code block is not closed"
+        ]
+    );
+}
+
+#[test]
+fn the_readme_and_the_reference_keep_their_structure() {
+    assert_eq!(structure_faults(README), Vec::<String>::new());
+    assert_eq!(structure_faults(REFERENCE), Vec::<String>::new());
 }
 
 #[test]
