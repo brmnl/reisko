@@ -102,7 +102,9 @@ checks the entries as it reads them and gives up at the first one that breaks
 a rule, so a file that only claims a large index is refused after its first
 entries. A block of frequencies or values lists 1,176 hands, and a reader
 does not answer from one that lists another number. The date of the manifest
-is a date of the calendar, and the settings have no key twice.
+is a date of the calendar, and the settings have no key twice. The texts of
+the manifest have at most 1,000 characters each and no control characters,
+because tools print them.
 
 **No general compression in version 1.** Quantization and suit isomorphism
 come first. A block of frequencies for 1,176 hands and 3 actions takes 3,532

@@ -9,6 +9,11 @@ use serde_json::Value;
 
 use crate::{FORMAT_VERSION, PackError};
 
+/// The largest number of characters of a text of the manifest: the solver
+/// version, the license and the two texts of the origin. It is the limit
+/// of a text in a job file.
+const MAX_TEXT_CHARS: usize = 1_000;
+
 /// The longest reason that a [`PackError::InvalidManifest`] keeps.
 const MAX_REASON_CHARS: usize = 120;
 
@@ -22,6 +27,10 @@ const HASH_CHARS: usize = 64;
 ///
 /// The generation date and the solver version are passed in. This crate
 /// does not read the clock or the environment.
+///
+/// The solver version, the license and the two texts of the origin have at
+/// most 1,000 characters each and no control characters. A statement that
+/// breaks this is refused when a manifest is made or read.
 ///
 /// # Examples
 ///
@@ -185,6 +194,22 @@ impl PackInfo {
         }
         if self.generated_by.is_empty() {
             return Err(invalid("the origin does not say who generated the data"));
+        }
+        // Tools print these texts. They are bounded here, so that a pack
+        // cannot make a tool print without end or send control characters
+        // to a terminal.
+        for (text, name) in [
+            (&self.solver_version, "the solver version"),
+            (&self.license, "the license"),
+            (&self.generated_by, "the origin"),
+            (&self.job, "the job of the origin"),
+        ] {
+            if text.chars().count() > MAX_TEXT_CHARS {
+                return Err(invalid(&format!("{name} has more than 1,000 characters")));
+            }
+            if text.chars().any(char::is_control) {
+                return Err(invalid(&format!("{name} has a control character")));
+            }
         }
         Ok(())
     }
@@ -671,6 +696,24 @@ mod tests {
         }
         // The job may be empty.
         assert!(Manifest::new(info().with_origin("A", ""), INDEX_HASH, BLOCKS_HASH).is_ok());
+        // Texts are bounded and have no control characters.
+        let long = "x".repeat(1_001);
+        let fits = "x".repeat(1_000);
+        assert!(
+            check(
+                PackInfo::new(&long, "2026-12-23")
+                    .with_license("MIT")
+                    .with_origin("A", "")
+            )
+            .contains("solver version")
+        );
+        assert!(check(info().with_license(&long)).contains("license"));
+        assert!(check(info().with_origin(&long, "")).contains("origin"));
+        assert!(check(info().with_origin("A", &long)).contains("job"));
+        assert!(check(info().with_license("MIT\u{1b}[2J")).contains("control"));
+        assert!(check(info().with_origin("A\nB", "")).contains("control"));
+        let info = info().with_license(&fits).with_origin(&fits, &fits);
+        assert!(Manifest::new(info, INDEX_HASH, BLOCKS_HASH).is_ok());
     }
 
     #[test]
