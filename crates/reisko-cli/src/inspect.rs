@@ -12,7 +12,9 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::InspectArgs;
 use crate::error::CliError;
-use crate::packs::{Decision, Move, Opened, flop_decisions, line, percent, player_name, rejected};
+use crate::packs::{
+    Decision, Move, Opened, UNREADABLE, flop_decisions, line, percent, player_name, rejected,
+};
 use crate::work::{flop_name, shown};
 
 /// The result of `inspect` as it is written.
@@ -229,6 +231,22 @@ fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, Str
     Ok(current)
 }
 
+/// Says why a lookup found no numbers: the pack does not hold the flop,
+/// it holds the flop but not the node, or it holds the block in a form that
+/// the reader skips.
+fn not_shown<T>(pack: &Opened, canonical: [Card; 3], node: u32, found: &Lookup<T>) -> String {
+    let flop = flop_name(canonical);
+    let ids = canonical.map(Card::id);
+    let held = pack.reader.entries();
+    if matches!(found, Lookup::Unsupported) {
+        format!("the pack holds the node {node} of the flop {flop}, but {UNREADABLE}")
+    } else if held.iter().any(|entry| entry.key().flop() == ids) {
+        format!("the pack holds the flop {flop}, but not the node {node} of it")
+    } else {
+        format!("the pack does not hold the flop {flop}")
+    }
+}
+
 /// Returns a decision on a flop with the strategy of a hand or of the
 /// range.
 fn decision(args: &InspectArgs, pack: &Opened, flop: [Card; 3]) -> Result<DecisionView, CliError> {
@@ -260,10 +278,7 @@ fn decision(args: &InspectArgs, pack: &Opened, flop: [Card; 3]) -> Result<Decisi
     let lookup = |hand: [Card; 2]| -> Result<(Vec<f64>, Vec<f64>), CliError> {
         let read = |found| match found {
             Ok(Lookup::Found(numbers)) => Ok(numbers),
-            Ok(_) => Err(refused(format!(
-                "the pack does not hold the flop {}",
-                flop_name(canonical)
-            ))),
+            Ok(other) => Err(refused(not_shown(pack, canonical, node, &other))),
             Err(error) => Err(refused(format!("{error}"))),
         };
         Ok((

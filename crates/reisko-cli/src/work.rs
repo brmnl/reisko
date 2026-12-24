@@ -28,6 +28,7 @@ use serde_json::json;
 
 use crate::SCHEMA;
 use crate::error::CliError;
+use crate::packs::{UNREADABLE, unreadable};
 
 /// The file with the state of a work directory.
 const STATE_FILE: &str = "state.json";
@@ -43,6 +44,30 @@ const TEMPORARY_SUFFIX: &str = ".tmp";
 
 /// The largest state file in bytes that is read.
 const MAX_STATE_BYTES: u64 = 4_096;
+
+/// The longest name of a job file that a work directory and a manifest
+/// record. It is the limit of the name of a job.
+const MAX_JOB_FILE_CHARS: usize = 64;
+
+/// Checks the name of a job file before it goes into a state file and into
+/// the manifest of a pack. The rule is that of the name of a job: 1 to 64
+/// ASCII letters, digits, hyphens, underscores and periods, not starting
+/// with a period.
+pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
+    let valid = !name.is_empty()
+        && name.len() <= MAX_JOB_FILE_CHARS
+        && !name.starts_with('.')
+        && name.chars().all(plain);
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "the name of the job file must have 1 to {MAX_JOB_FILE_CHARS} letters, digits, \
+             hyphens, underscores and periods, and not start with a period"
+        ))
+    }
+}
 
 /// The version of the solver, which a pack and a work directory record.
 pub(crate) const SOLVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -153,6 +178,11 @@ impl WorkDir {
             path: shown(path),
             reason,
         };
+        // The manifest of the pack records the name of the job file.
+        check_job_file(job_file).map_err(|reason| CliError::Work {
+            path: job_file.chars().take(MAX_JOB_FILE_CHARS).collect(),
+            reason: format!("{reason}; rename the job file"),
+        })?;
         if path.exists() {
             let reason = match WorkDir::open(path) {
                 Ok(existing) if existing.job == job => format!(
@@ -228,6 +258,8 @@ impl WorkDir {
         }
         crate::date::parse(&state.date)
             .map_err(|_| refused(format!("{STATE_FILE} has no valid date")))?;
+        check_job_file(&state.job_file)
+            .map_err(|reason| refused(format!("{STATE_FILE} names no valid job file: {reason}")))?;
         let limit = u64::try_from(MAX_JOB_BYTES).unwrap_or(u64::MAX);
         let job = Job::parse(&read(JOB_FILE, limit)?).map_err(|source| CliError::Job {
             path: shown(&path.join(JOB_FILE)),
@@ -297,6 +329,16 @@ impl WorkDir {
         }
         if settings["job_crc"] != json!(self.job_crc) {
             return Err(String::from("it is the part of another job"));
+        }
+        // A part of another run of the job is not a part of this one: the
+        // pack states one version of the solver and one date.
+        if info.solver_version() != SOLVER_VERSION || info.generated() != self.state.date {
+            return Err(String::from(
+                "it is the part of another run: its solver version or its date is another one",
+            ));
+        }
+        if unreadable(pack.entries()).is_some() {
+            return Err(format!("it holds a block of another form: {UNREADABLE}"));
         }
         let complete = pack.entries().len() == self.blocks_per_flop()
             && pack.entries().iter().all(|entry| entry.key().flop() == ids);
@@ -406,5 +448,35 @@ impl WorkDir {
         // A directory that is not empty stays. That is not an error.
         let _ = fs::remove_dir(&self.path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_job_file_is_a_plain_name() {
+        for name in [
+            "tiny.json",
+            "button-vs-big-blind.json",
+            "a_b.part-1-of-4.json",
+            "x",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(check_job_file(name), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            ".json",
+            "a job.json",
+            "jobs/tiny.json",
+            "tiny\\.json",
+            "tiny\n.json",
+            "tin\u{e9}.json",
+            &"x".repeat(65),
+        ] {
+            assert!(check_job_file(name).is_err(), "{name}");
+        }
     }
 }

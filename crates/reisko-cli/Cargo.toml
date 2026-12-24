@@ -34,6 +34,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The tests change a pack byte by byte and make its content hash fit again.
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

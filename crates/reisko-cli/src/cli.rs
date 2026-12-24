@@ -335,6 +335,36 @@ pub(crate) struct VerifyArgs {
     #[arg(long, verbatim_doc_comment)]
     pub(crate) allow_missed: bool,
 
+    /// Largest iteration limit of a job to solve again
+    ///
+    /// The job comes from the manifest of the pack. If it allows more
+    /// iterations for a flop, that is a problem, and no flop is solved
+    /// again. The default is the default limit of a job file.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value = "1000",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment
+    )]
+    pub(crate) max_iterations: u64,
+
+    /// Largest memory of the solve of a flop
+    ///
+    /// A number of bytes with an optional unit: kB, MB and GB count in
+    /// powers of 1000, and KiB, MiB and GiB in powers of 1024. A flop that
+    /// needs more is a problem, and no flop is solved again. The default is
+    /// the default limit of a job file.
+    #[arg(
+        long,
+        value_name = "SIZE",
+        default_value = "1GiB",
+        value_parser = parse::memory,
+        verbatim_doc_comment
+    )]
+    pub(crate) memory_limit: u64,
+
     /// The form of the output.
     #[command(flatten)]
     pub(crate) view: ViewArgs,

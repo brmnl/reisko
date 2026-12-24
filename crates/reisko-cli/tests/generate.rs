@@ -15,7 +15,7 @@ use reisko_cfr::Discount;
 use reisko_cli::Job;
 use reisko_postflop::Solver;
 use reisko_reader::{Lookup, PackReader};
-use reisko_store::Precision;
+use reisko_store::{Pack, PackInfo, PackWriter, Precision};
 use reisko_tree::{NodeKind, Street};
 use serde_json::{Value, json};
 
@@ -719,5 +719,126 @@ fn invalid_jobs_and_command_lines_are_rejected() -> TestResult {
         assert!(run.stderr.contains(message), "{arguments:?}: {run:?}");
     }
     assert_eq!(files(&directory)?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Writes a part again with another statement and the same blocks.
+fn restate_part(part: &Path, version: &str, date: &str) -> TestResult {
+    let bytes = fs::read(part)?;
+    let pack = Pack::parse(&bytes)?;
+    let info: PackInfo = common::restated(pack.manifest().info(), version, date);
+    let mut writer = PackWriter::new();
+    for (key, block) in pack.blocks() {
+        writer.add(key, block.to_vec())?;
+    }
+    fs::write(part, writer.finish(&info)?)?;
+    Ok(())
+}
+
+#[test]
+fn a_part_of_another_run_is_solved_again() -> TestResult {
+    let directory = directory("foreign-part")?;
+    let (whole_pack, whole_report) = uninterrupted(&directory)?;
+    let version = env!("CARGO_PKG_VERSION");
+
+    let pack = directory.join("foreign.pack");
+    let work = with_suffix(&pack, ".work");
+    // A finished run that keeps its work directory: the job, the state and
+    // the parts of the three flops.
+    result(&generate(TINY, &pack, "--keep-work")?)?;
+    fs::remove_file(&pack)?;
+    fs::remove_file(with_suffix(&pack, ".report.json"))?;
+    assert_eq!(files(&work)?.len(), 5);
+
+    // The same blocks under another solver version, under another date,
+    // and with a block in an encoding that no version knows.
+    restate_part(&work.join("4c7dKh.part"), "9.9.9", DATE)?;
+    restate_part(&work.join("3c8d8h.part"), version, "1999-01-01")?;
+    let third = work.join("2c9cTc.part");
+    fs::write(
+        &third,
+        common::with_unknown_encoding(&fs::read(&third)?, 1)?,
+    )?;
+    for part in ["4c7dKh.part", "3c8d8h.part", "2c9cTc.part"] {
+        Pack::parse(&fs::read(work.join(part))?)?;
+    }
+
+    let run = resume(&work, "")?;
+    let output = result(&run)?;
+    assert_eq!(output["flops"]["solved_in_this_run"], json!(3), "{run:?}");
+    let lines: Vec<&str> = run.stderr.lines().collect();
+    let another_run =
+        "it is the part of another run: its solver version or its date is another one";
+    for (line, (flop, reason)) in lines.iter().zip([
+        ("4c7dKh", another_run),
+        ("3c8d8h", another_run),
+        (
+            "2c9cTc",
+            "it holds a block of another form: the block is stored in an encoding that this \
+             version does not read",
+        ),
+    ]) {
+        let expected = format!(
+            "{flop}: the part in the work directory cannot be used ({reason}); the flop is \
+             solved again"
+        );
+        assert_eq!(*line, expected);
+    }
+    // The pack and the report are those of one run.
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert_eq!(fs::read(with_suffix(&pack, ".report.json"))?, whole_report);
+    Ok(())
+}
+
+#[test]
+fn the_name_of_the_job_file_is_checked() -> TestResult {
+    let directory = directory("job-file-name")?;
+    let pack = directory.join("named.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+
+    // A state file whose job file is not a plain name is refused. Its text
+    // would go into the manifest of the pack.
+    let state_file = work.join("state.json");
+    let state: Value = serde_json::from_str(&fs::read_to_string(&state_file)?)?;
+    assert_eq!(state["job_file"], json!("tiny.json"));
+    for name in [
+        String::new(),
+        String::from("../tiny.json"),
+        String::from(".tiny.json"),
+        String::from("a job.json"),
+        String::from("tiny\n.json"),
+        "x".repeat(65),
+    ] {
+        let mut changed = state.clone();
+        changed["job_file"] = json!(name);
+        fs::write(&state_file, serde_json::to_string(&changed)?)?;
+        let run = resume(&work, "")?;
+        refused(
+            &run,
+            1,
+            "state.json names no valid job file: the name of the job file must have",
+        );
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert!(!pack.exists());
+    }
+    // A name of 64 characters is the longest.
+    let mut changed = state.clone();
+    changed["job_file"] = json!(format!("{}.json", "x".repeat(59)));
+    fs::write(&state_file, serde_json::to_string(&changed)?)?;
+    result(&resume(&work, "--max-flops 1")?)?;
+
+    // `generate` refuses a job file with such a name before it starts.
+    let spaced = directory.join("a job.json");
+    fs::copy(TINY, &spaced)?;
+    let other = directory.join("spaced.pack");
+    let run = generate(&spaced.to_string_lossy(), &other, "")?;
+    refused(
+        &run,
+        1,
+        "the name of the job file must have 1 to 64 letters, digits, hyphens",
+    );
+    assert!(!other.exists());
+    assert!(!with_suffix(&other, ".work").exists());
     Ok(())
 }

@@ -27,12 +27,14 @@ const SPLIT: [&str; 4] = [
 const MERGE: [&str; 4] = ["--out <PACK>", "--date <DATE>", "--overwrite", "--pretty"];
 
 /// The options of `verify` as the help lists them.
-const VERIFY: [&str; 7] = [
+const VERIFY: [&str; 9] = [
     "--sample <COUNT>",
     "--all",
     "--seed <NUMBER>",
     "--threads <COUNT>",
     "--allow-missed",
+    "--max-iterations <COUNT>",
+    "--memory-limit <SIZE>",
     "--json",
     "--pretty",
 ];
