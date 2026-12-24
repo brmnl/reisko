@@ -234,8 +234,8 @@ struct Spec {
     min_weight: f64,
     #[serde(default = "Spec::rounds")]
     rounds: u32,
-    #[serde(default = "Spec::tolerance")]
-    tolerance: f64,
+    #[serde(default = "Spec::target")]
+    target: f64,
     data: DataSpec,
 }
 
@@ -248,7 +248,11 @@ impl Spec {
         10
     }
 
-    const fn tolerance() -> f64 {
+    /// The default target is 0.01 big blinds per hand: ten times the default
+    /// target of a preflop solve, and of the size of what a flop that is
+    /// solved to the default 0.3 percent of a pot of 3 to 5 big blinds
+    /// leaves open.
+    const fn target() -> f64 {
         0.01
     }
 }
@@ -511,11 +515,12 @@ impl Iteration {
         self.spec.rounds
     }
 
-    /// Returns the change of the ranges of the jobs at which the rounds
-    /// stop.
+    /// Returns the target of the rounds in big blinds: the rounds stop when
+    /// the mean of the preflop strategies of all rounds is exploitable by at
+    /// most this, within the values of the newest packs.
     #[must_use]
-    pub const fn tolerance(&self) -> f64 {
-        self.spec.tolerance
+    pub const fn target(&self) -> f64 {
+        self.spec.target
     }
 
     /// Returns the job that solves the flops of a line in a round, for the
@@ -671,9 +676,9 @@ fn check_numbers(spec: &Spec) -> Result<(), IterationError> {
             "the limit is from 1 to 999",
         ),
         (
-            "tolerance",
-            share(spec.tolerance),
-            "the tolerance is from 0 to 1",
+            "target",
+            (0.0..=1_000.0).contains(&spec.target),
+            "the target is from 0 to 1000 big blinds",
         ),
     ];
     match checks.iter().find(|(_, valid, _)| !valid) {
@@ -912,7 +917,7 @@ mod tests {
     fn an_iteration_is_read_with_its_defaults() {
         let iteration = Iteration::parse(SMALL).unwrap();
         assert_eq!(iteration.name(), "small");
-        assert_eq!((iteration.rounds(), iteration.tolerance()), (10, 0.01));
+        assert_eq!((iteration.rounds(), iteration.target()), (10, 0.01));
         assert_eq!(iteration.preflop_limits(), (0.001, 5_000));
         assert_eq!(iteration.model(), (0.0, 0.0, None));
         assert_eq!((iteration.min_reach(), iteration.min_weight()), (0.0, 0.0));
@@ -1091,7 +1096,7 @@ mod tests {
             ("\"flops\"", "\"min_weight\": -0.1, \"flops\"", "min_weight"),
             ("\"flops\"", "\"rounds\": 0, \"flops\"", "rounds"),
             ("\"flops\"", "\"rounds\": 1000, \"flops\"", "rounds"),
-            ("\"flops\"", "\"tolerance\": 2, \"flops\"", "tolerance"),
+            ("\"flops\"", "\"target\": -1, \"flops\"", "target"),
             ("[\"Ks 7d 4c\", \"8h 8d 3c\"]", "\"some\"", "flops"),
             ("[\"Ks 7d 4c\", \"8h 8d 3c\"]", "[]", "flops"),
             (
