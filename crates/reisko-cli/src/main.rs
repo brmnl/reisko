@@ -16,6 +16,8 @@
 //! solves the flops of a job and writes a pack, and `resume` goes on with a
 //! job that was stopped. `split` divides a job into parts, and `merge` puts
 //! the packs of the parts together. The commands `verify`, `inspect`,
+//! `coverage` and `diff` check and show packs. The commands `evaluate`,
+//! `range`, `report` and `sample` are the study functions on a pack.
 //! `coverage` and `diff` check and show packs, and `bench` measures speed
 //! and memory on this machine.
 //!
@@ -45,6 +47,7 @@ mod flops;
 mod generate;
 mod input;
 mod inspect;
+mod line;
 mod output;
 mod packs;
 mod parse;
@@ -52,6 +55,7 @@ mod postflop;
 mod preflop;
 mod pushfold;
 mod split;
+mod study;
 mod verify;
 mod work;
 
@@ -71,6 +75,11 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return output::usage(&error),
     };
+    if let Command::Sample(args) = &cli.command
+        && let Err(error) = args.check()
+    {
+        return output::usage(&error);
+    }
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => output::failure(&error),
@@ -122,6 +131,22 @@ fn run(command: &Command) -> Result<(), CliError> {
         }
         Command::Diff(args) => {
             let result = diff::diff(args)?;
+            show(&args.view, &result, || result.text())
+        }
+        Command::Evaluate(args) => {
+            let result = study::evaluate::evaluate(args)?;
+            show(&args.view, &result, || result.text())
+        }
+        Command::Range(args) => {
+            let result = study::range::range(args)?;
+            show(&args.view, &result, || result.text())
+        }
+        Command::Report(args) => {
+            let result = study::report::report(args)?;
+            show(&args.view, &result, || result.text())
+        }
+        Command::Sample(args) => {
+            let result = study::sample::sample(args)?;
             show(&args.view, &result, || result.text())
         }
         Command::Solve { spot } => match spot {

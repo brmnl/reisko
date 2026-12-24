@@ -19,9 +19,10 @@ Crates so far:
   for two-player zero-sum games.
 - `reisko-cli`: the command `reisko`, which solves a single push/fold,
   preflop or postflop spot, estimates the memory, the storage and the time
-  of a library job, generates the pack of a job in one run or in parts, and
-  checks, shows and compares packs, and the job files that describe such a
-  job.
+  of a library job, generates the pack of a job in one run or in parts,
+  checks, shows and compares packs, and evaluates decisions, shows ranges,
+  reports across flops and samples spots from a pack, and the job files that
+  describe such a job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
@@ -210,6 +211,19 @@ target/release/reisko verify button.pack
 target/release/reisko inspect button.pack --flop Ks7d4c --line check,bet
 target/release/reisko coverage button.pack
 target/release/reisko diff button-v1.pack button-v2.pack
+```
+
+Four commands are the study functions on a pack. `evaluate` states the
+frequency and the value of every action of a decision for a hand, and what a
+selected action loses against the best one. `range` shows the range at a
+decision, `report` adds a decision up over all flops, and `sample` draws
+spots with a seed:
+
+```sh
+target/release/reisko evaluate button.pack --flop Ks7d4c --hand AhQh --line check --select bet:50
+target/release/reisko range button.pack --flop Ks7d4c --line check
+target/release/reisko report button.pack --line check
+target/release/reisko sample button.pack --count 20 --seed 7 --max-gap 0.02
 ```
 
 Every command lists its arguments with `--help`. The arguments, the exit
