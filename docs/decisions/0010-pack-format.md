@@ -93,19 +93,6 @@ solver version are passed in by the caller. JSON can be read without this
 project, which matters for a record of origin and license. Numbers read back
 exactly as written: the JSON parser runs with exact rounding.
 
-**Limits.** A block has at most 1 MiB and the manifest at most 16 MiB. The
-largest block of the kinds of this project, 1,176 hands with 255 numbers of
-16 bits each, has about 600,000 bytes. With these limits a reader never
-allocates more than a fixed amount for a part whose length a file states. The
-index has no such limit, because a large library has a large index. A reader
-checks the entries as it reads them and gives up at the first one that breaks
-a rule, so a file that only claims a large index is refused after its first
-entries. A block of frequencies or values lists 1,176 hands, and a reader
-does not answer from one that lists another number. The date of the manifest
-is a date of the calendar, and the settings have no key twice. The texts of
-the manifest have at most 1,000 characters each and no control characters,
-because tools print them.
-
 **No general compression in version 1.** Quantization and suit isomorphism
 come first. A block of frequencies for 1,176 hands and 3 actions takes 3,532
 bytes at 8 bits, and a block of values 7,080 bytes at 16 bits. With 1,755
