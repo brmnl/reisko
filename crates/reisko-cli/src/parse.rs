@@ -7,10 +7,13 @@ use reisko_cards::Card;
 use reisko_ranges::HandRange;
 use reisko_tree::Street;
 
-/// Parses a finite number.
+/// Parses a finite number. Minus zero, as `-0` gives it, is zero: no
+/// result writes a number with a sign that says nothing.
 pub(crate) fn finite(text: &str) -> Result<f64, String> {
     match text.trim().parse::<f64>() {
-        Ok(number) if number.is_finite() => Ok(number),
+        // The sum of minus zero and zero is zero, and every other number
+        // stays as it is.
+        Ok(number) if number.is_finite() => Ok(number + 0.0),
         _ => Err(String::from("expected a finite number")),
     }
 }
@@ -178,6 +181,14 @@ mod tests {
         assert_eq!(finite("0.5").unwrap().to_bits(), 0.5_f64.to_bits());
         assert_eq!(finite(" 10 ").unwrap().to_bits(), 10.0_f64.to_bits());
         assert_eq!(finite("-2").unwrap().to_bits(), (-2.0_f64).to_bits());
+        // Minus zero is zero.
+        for text in ["-0", "-0.0", "-0e5", "0", "+0"] {
+            assert_eq!(finite(text).unwrap().to_bits(), 0.0_f64.to_bits(), "{text}");
+        }
+        assert_eq!(
+            finite("-1e-300").unwrap().to_bits(),
+            (-1e-300_f64).to_bits()
+        );
         for text in ["", "x", "nan", "inf", "-inf", "1e999", "1,5"] {
             assert!(finite(text).is_err(), "{text}");
         }

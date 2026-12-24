@@ -40,7 +40,7 @@ use crate::error::CliError;
 use crate::flops::sample;
 use crate::generate::{Report, report_path, solve, threads};
 use crate::packs::{
-    UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, line, percent, read_report,
+    UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, line, percent, quoted, read_report,
     report_problems,
 };
 use crate::work::{SOLVER_VERSION, flop_name, shown};
@@ -414,7 +414,7 @@ fn check_accuracy(
             "the pack was written by version {} and this is version {SOLVER_VERSION}, which \
              may solve to other numbers; check the pack with the version that wrote it, or \
              give --sample 0 to leave this check out",
-            info.solver_version()
+            quoted(info.solver_version())
         );
         problems.add("accuracy", None, None, reason);
         return None;

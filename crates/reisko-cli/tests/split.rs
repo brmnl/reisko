@@ -708,3 +708,141 @@ fn a_part_that_split_writes_is_a_job_file_that_generate_takes() -> TestResult {
     assert!(!other.exists());
     Ok(())
 }
+
+#[test]
+fn merge_quotes_a_bounded_part_of_a_manifest_and_a_report() -> TestResult {
+    let directory = directory("merge-quotes")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+
+    // A part whose manifest states a solver version of 1,000 characters.
+    let bytes = fs::read(&packs[1])?;
+    let pack = Pack::parse(&bytes)?;
+    let info = common::restated(pack.manifest().info(), &"9".repeat(1_000), DATE);
+    let mut writer = PackWriter::new();
+    for (key, block) in pack.blocks() {
+        writer.add(key, block.to_vec())?;
+    }
+    let part = copy_part(&packs[1], "version.pack")?;
+    fs::write(&part, writer.finish(&info)?)?;
+    let run = merge(&[&packs[0], &part], &out, "")?;
+    refused(&run, "the pack states the solver version ");
+    assert!(run.stderr.len() < 1_000, "{}", run.stderr.len());
+    assert!(!out.exists());
+
+    // A part whose report is not a report: a text of 300,000 characters.
+    let part = copy_part(&packs[1], "long.pack")?;
+    let long = format!("{{\"schema\": \"{}\"}}", "x".repeat(300_000));
+    fs::write(with_suffix(&part, ".report.json"), long)?;
+    let run = merge(&[&packs[0], &part], &out, "")?;
+    refused(
+        &run,
+        "long.pack.report.json is not a report: invalid type: string \"xxx",
+    );
+    assert!(run.stderr.len() < 2_000, "{}", run.stderr.len());
+    assert!(!out.exists());
+    Ok(())
+}
+
+#[test]
+fn merge_does_not_replace_a_report_without_a_flag() -> TestResult {
+    let directory = directory("merge-neighbors")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+    fs::write(&report, b"an earlier report")?;
+    let run = merge(&[&packs[0], &packs[1]], &out, "")?;
+    refused(
+        &run,
+        "merged.pack.report.json exists already; give --overwrite to replace it",
+    );
+    assert_eq!(fs::read(&report)?, b"an earlier report");
+    assert!(!out.exists());
+
+    // The path of the pack is a directory.
+    let taken = directory.join("taken.pack");
+    fs::create_dir_all(&taken)?;
+    let run = merge(&[&packs[0], &packs[1]], &taken, "--overwrite")?;
+    refused(&run, "taken.pack: the path of the pack is a directory");
+
+    result(&merge(&[&packs[0], &packs[1]], &out, "--overwrite")?)?;
+    assert_ne!(fs::read(&report)?, b"an earlier report");
+    Ok(())
+}
+
+#[test]
+fn merge_with_overwrite_leaves_no_report_of_the_replaced_pack() -> TestResult {
+    let directory = directory("merge-stale-report")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+
+    // A first merge writes a pack with its report.
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    assert!(report.exists());
+
+    // The parts lose their reports, and the job is merged again with
+    // another date. No report can be written. The report of the replaced
+    // pack states the earlier date, so it does not stay.
+    for pack in &packs {
+        fs::remove_file(with_suffix(pack, ".report.json"))?;
+    }
+    let output = result(&merge(
+        &[&packs[0], &packs[1]],
+        &out,
+        "--overwrite --date 2027-01-01",
+    )?)?;
+    assert_eq!(output["report"], Value::Null);
+    assert!(!report.exists());
+    // The pack passes the checks that need no solve.
+    let run = reisko_on("verify", &[&out], &[], "--sample 0")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_keeps_the_report_of_a_pack_that_it_cannot_replace() -> TestResult {
+    let directory = directory("merge-overwrite-order")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    let (old_pack, old_report) = (fs::read(&out)?, fs::read(&report)?);
+
+    // A directory is in the way of the temporary file of the pack. The
+    // shell makes it under its number and then becomes the command.
+    let texts: Vec<String> = [&packs[0], &packs[1], &out]
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let output = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "mkdir \"$OUT.$$.tmp\" && exec \"$REISKO\" \"$@\"",
+            "sh",
+            "merge",
+            TINY,
+            &texts[0],
+            &texts[1],
+            "--out",
+            &texts[2],
+            "--overwrite",
+            "--date",
+            "2027-01-01",
+        ])
+        .env("REISKO", common::REISKO)
+        .env("OUT", &out)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.stdout, b"");
+    // The error names the path that could not be written.
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(stderr.contains("merged.pack."), "{stderr}");
+    assert!(stderr.contains(".tmp: "), "{stderr}");
+    // The pack that is there keeps its report.
+    assert_eq!(fs::read(&out)?, old_pack);
+    assert_eq!(fs::read(&report)?, old_report);
+    Ok(())
+}
