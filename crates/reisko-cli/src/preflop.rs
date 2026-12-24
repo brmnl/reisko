@@ -13,7 +13,7 @@ use reisko_preflop::{
 };
 use reisko_pushfold::StackValue;
 use reisko_ranges::{HandClass, HandRange};
-use reisko_values::EquityModel;
+use reisko_values::{EquityModel, PositionValues};
 use serde::Serialize;
 
 use crate::SCHEMA;
@@ -446,7 +446,7 @@ fn settings(args: &PreflopArgs, config: &PreflopConfig) -> Settings {
 /// What a solver works on.
 struct Game<'a> {
     tree: &'a PreflopTree,
-    model: &'a EquityModel,
+    values: &'a (dyn PositionValues + Sync),
     stack_value: StackValue,
     /// The decision to write, if one was asked for.
     selected: Option<usize>,
@@ -477,7 +477,7 @@ fn heads_up(
     }
     settings.target = options.target();
     settings.max_iterations = options.max_iterations();
-    let solution = solve_heads_up(game.tree, game.model, &options)?;
+    let solution = solve_heads_up(game.tree, game.values, &options)?;
     Ok(Solved {
         solver: "classes",
         values: solution.values().to_vec(),
@@ -520,7 +520,7 @@ fn multiway(
     settings.max_iterations = options.max_iterations();
     settings.deals = Some(options.deals());
     settings.seed = Some(options.seed());
-    let solution = solve_multiway(game.tree, game.model, &options)?;
+    let solution = solve_multiway(game.tree, game.values, &options)?;
     Ok(Solved {
         solver: "sample",
         values: solution.values().to_vec(),
@@ -534,8 +534,31 @@ fn multiway(
     })
 }
 
+/// Returns the model of the arguments, which values the lines that reach
+/// the flop.
+pub(crate) fn model(args: &PreflopArgs) -> Result<EquityModel, CliError> {
+    // The settings of the model were checked when the command line was
+    // read. A rake without a cap has an infinite cap.
+    let model = EquityModel::new()
+        .with_position_edge(args.position_edge)
+        .and_then(|model| model.with_rake(args.rake, args.rake_cap.unwrap_or(f64::INFINITY)))
+        .map_err(PreflopError::Values)?;
+    Ok(model)
+}
+
 /// Solves the tree that the arguments describe.
 pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
+    let model = model(args)?;
+    solve_with(args, &model).map(|(output, _)| output)
+}
+
+/// Solves the tree that the arguments describe with a given source of the
+/// values of the lines that reach the flop. Returns the result and the
+/// tree.
+pub(crate) fn solve_with(
+    args: &PreflopArgs,
+    values: &(dyn PositionValues + Sync),
+) -> Result<(PreflopOutput, PreflopTree), CliError> {
     let config = config(args)?;
     let tree = PreflopTree::build(&config)?;
     // The line is checked before the solve, which can take long.
@@ -543,15 +566,9 @@ pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
         Some(PreflopLine(steps)) => Some(follow(&tree, steps).map_err(CliError::PreflopLine)?),
         None => None,
     };
-    // The settings of the model were checked when the command line was
-    // read. A rake without a cap has an infinite cap.
-    let model = EquityModel::new()
-        .with_position_edge(args.position_edge)
-        .and_then(|model| model.with_rake(args.rake, args.rake_cap.unwrap_or(f64::INFINITY)))
-        .map_err(PreflopError::Values)?;
     let game = Game {
         tree: &tree,
-        model: &model,
+        values,
         stack_value: match &args.payouts {
             Some(payouts) => StackValue::Icm {
                 other_stacks: args.other_stacks.clone(),
@@ -575,7 +592,7 @@ pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
             .count()
     };
     let leaves = solved.leaves;
-    Ok(PreflopOutput {
+    let output = PreflopOutput {
         schema: SCHEMA,
         kind: "preflop",
         settings,
@@ -613,7 +630,44 @@ pub(crate) fn solve(args: &PreflopArgs) -> Result<PreflopOutput, CliError> {
         hands: HandClass::all().iter().map(ToString::to_string).collect(),
         decisions: solved.decisions,
         selected: selected.is_some(),
-    })
+    };
+    Ok((output, tree))
+}
+
+/// What a solve reached, for a command that reports it in its own form.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reached {
+    /// The number of iterations that were run.
+    pub(crate) iterations: u64,
+    /// Whether the target was reached.
+    pub(crate) converged: bool,
+    /// The exploitability in chips.
+    pub(crate) exploitability: f64,
+    /// How many lines that reach the flop were valued by solved play and
+    /// how many by a model.
+    pub(crate) flops: (usize, usize),
+}
+
+impl PreflopOutput {
+    /// Returns what the solve reached.
+    pub(crate) fn reached(&self) -> Reached {
+        Reached {
+            iterations: self.report.iterations,
+            converged: self.report.converged,
+            exploitability: self.report.exploitability,
+            flops: (self.report.leaves.solved, self.report.leaves.modeled),
+        }
+    }
+
+    /// Returns, for every action of the decision at a node, how often each
+    /// hand class takes it, or `None` if the result does not hold the
+    /// decision.
+    pub(crate) fn frequencies(&self, node: usize) -> Option<&[Vec<f64>]> {
+        self.decisions
+            .iter()
+            .find(|decision| decision.node == node)
+            .map(|decision| decision.frequencies.as_slice())
+    }
 }
 
 /// Appends a line to a text.

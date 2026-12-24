@@ -101,7 +101,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - 2, 6 and 9 players; blinds, antes, straddles, rake; configurable open, 3-bet and 4-bet sizes per position; limping on or off; all-in at any point. Bounty tournaments (PKO) are out of scope.
 - Works on the 169 starting-hand classes, with card-removal effects accounted for.
 - Leaf values when the flop is reached:
-  - Heads-up flops: values from stored postflop solutions (the library, §8), averaged over all 1,755 flops weighted by frequency. Because those solutions depend on the preflop ranges, preflop and postflop are iterated until the ranges stop changing.
+  - Heads-up flops: values from stored postflop solutions (the library, §8), averaged over all 1,755 flops weighted by frequency. Because those solutions depend on the preflop ranges, preflop and postflop are iterated until the ranges stop changing. A round may use a sample of the flops, and the result then states the sampling error ([decision record 0022](decisions/0022-iteration-of-preflop-and-postflop.md)).
   - Flops seen by three or more players: a documented, deliberately simple estimate (showdown equity with stated adjustments), clearly labeled as a model.
 - Output per decision point: action frequencies and values per hand class, plus the measured exploitability within the model and a label stating which leaves were solved and which were modeled.
 - Tournaments: preflop at deeper stacks with ICM, the chip values at the leaves converted to prize equity, labeled as such.
@@ -125,6 +125,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 | `generate` | Run a job using every core |
 | `resume` | Continue a stopped or crashed job where it left off, also on another machine |
 | `split`, `merge` | Divide a job across machines and combine the parts, with checks |
+| `iterate` | Solve preflop and the flops of its lines in turn, with a pack for every line and round, until the ranges stop changing |
 | `verify` | Recompute accuracy on a sample, check hashes and manifests, reject broken or inaccurate parts |
 | `inspect` | Show any decision point, range or report from a pack |
 | `diff` | Compare two versions of a pack |

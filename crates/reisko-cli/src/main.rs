@@ -19,7 +19,9 @@
 //! `coverage` and `diff` check and show packs. The commands `evaluate`,
 //! `range`, `report` and `sample` are the study functions on a pack.
 //! `coverage` and `diff` check and show packs, and `bench` measures speed
-//! and memory on this machine.
+//! and memory on this machine. The command `iterate` solves preflop and the
+//! flops of its lines in turn, with packs in a directory between the
+//! rounds.
 //!
 //! The arguments, the exit status, the shape of the JSON and the format of
 //! a job file are described in `docs/CLI.md` of the repository.
@@ -47,6 +49,7 @@ mod flops;
 mod generate;
 mod input;
 mod inspect;
+mod iterate;
 mod line;
 mod output;
 mod packs;
@@ -108,6 +111,10 @@ fn run(command: &Command) -> Result<(), CliError> {
         }
         Command::Generate(args) => output::json(&generate::generate(args)?, args.run.output.pretty),
         Command::Resume(args) => output::json(&generate::resume(args)?, args.run.output.pretty),
+        Command::Iterate(args) => {
+            let result = iterate::iterate(args)?;
+            show(&args.view, &result, || result.text())
+        }
         Command::Split(args) => output::json(&split::split(args)?, args.output.pretty),
         Command::Merge(args) => output::json(&split::merge(args)?, args.output.pretty),
         Command::Bench(args) => {

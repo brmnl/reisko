@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "name": "example",
+  "description": "A small iteration to try the command on: 20 big blinds, the pot after a raise, a 3-bet, a 4-bet and a call, two flops and a small tree. It runs in seconds, and its classes below a twentieth of the largest weight are valued by the model.",
+  "preflop": { "stacks": [2000, 2000], "target": 0.0001 },
+  "postflop": {
+    "tree": {
+      "max_raises": 0,
+      "sizes": {
+        "flop": {
+          "out_of_position": { "bets": [0.5], "raises": [] },
+          "in_position": { "bets": [0.5], "raises": [] }
+        },
+        "turn": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        },
+        "river": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        }
+      }
+    },
+    "solve": { "target": 0.01, "max_iterations": 30 }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c"],
+  "lines": ["raise:250,raise:750,raise:1725,call"],
+  "min_weight": 0.05,
+  "rounds": 3,
+  "tolerance": 0.001,
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

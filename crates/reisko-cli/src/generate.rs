@@ -58,6 +58,18 @@ pub(crate) struct GenerateOutput {
     exploitability_share: Option<Shares>,
 }
 
+impl GenerateOutput {
+    /// Returns `true` if the pack is written.
+    pub(crate) const fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Returns the number of flops that this run solved.
+    pub(crate) const fn solved_in_this_run(&self) -> usize {
+        self.flops.solved_in_this_run
+    }
+}
+
 /// The flops of a job and how far they are.
 #[derive(Debug, Serialize)]
 struct FlopCounts {

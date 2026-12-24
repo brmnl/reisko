@@ -25,10 +25,15 @@ const REFERENCE: &str = include_str!("../../../docs/CLI.md");
 const NAME: &str = "target/release/reisko";
 
 /// The commands of the tool that the readme shows.
-const COMMANDS: [&str; 14] = [
-    "solve", "estimate", "generate", "resume", "split", "merge", "verify", "inspect", "coverage",
-    "diff", "evaluate", "range", "report", "sample",
+const COMMANDS: [&str; 15] = [
+    "solve", "estimate", "generate", "resume", "split", "merge", "iterate", "verify", "inspect",
+    "coverage", "diff", "evaluate", "range", "report", "sample",
 ];
+
+/// The example iteration that the readme runs, and its path in the
+/// repository.
+const ITERATION: &str = include_str!("../../../docs/jobs/iteration.json");
+const ITERATION_PATH: &str = "docs/jobs/iteration.json";
 
 /// Returns the arguments of every line in a code block of a text that runs
 /// the tool. A line that ends with a backslash goes on in the next line.
@@ -144,6 +149,7 @@ fn the_commands_of_the_readme_run_on_the_example_job() -> TestResult {
     let job = directory.join(EXAMPLE_PATH);
     fs::create_dir_all(job.parent().ok_or("the example has no directory")?)?;
     fs::write(&job, EXAMPLE)?;
+    fs::write(directory.join(ITERATION_PATH), ITERATION)?;
 
     let lines = command_lines(README);
     let mut seen = Vec::new();
