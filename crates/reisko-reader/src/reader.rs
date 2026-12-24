@@ -5,8 +5,8 @@ use std::path::Path;
 
 use reisko_cards::{Card, canonical_flop};
 use reisko_store::{
-    BlockError, BlockKind, FrequencyBlock, HEADER_LEN, Header, IndexEntry, Key, Manifest,
-    PackError, ValueBlock, crc32, hand_index, parse_index,
+    BlockError, BlockKind, ENTRY_LEN, FrequencyBlock, HANDS_PER_FLOP, HEADER_LEN, Header,
+    IndexCheck, IndexEntry, Key, Manifest, PackError, ValueBlock, crc32, hand_index,
 };
 
 use crate::source::Source;
@@ -31,6 +31,10 @@ pub enum ReaderError {
     /// five different cards.
     #[error("the flop and the hand are not five different cards")]
     InvalidCards,
+    /// A block does not list the 1,176 hands of a flop. The number is the
+    /// number of hands that it lists.
+    #[error("a block of the pack lists {0} hands, and a flop has 1,176")]
+    Hands(usize),
 }
 
 /// The result of a lookup in a pack.
@@ -272,8 +276,21 @@ impl PackReader {
             return Err(PackError::TrailingBytes(found - needed).into());
         }
 
-        let index = read(&source, header.index_offset(), header.index_len())?;
-        let entries = parse_index(&header, &index)?;
+        // The index is read and checked in parts. A file that claims an
+        // index that it does not hold is refused at the first entry that
+        // breaks a rule, before much of it is read or kept.
+        let mut check = IndexCheck::new(&header);
+        let mut offset = header.index_offset();
+        let mut left = header.index_len();
+        let mut part = vec![0; INDEX_PART];
+        while left > 0 {
+            let take = usize::try_from(left).map_or(INDEX_PART, |left| left.min(INDEX_PART));
+            source.read_exact_at(&mut part[..take], offset)?;
+            check.push(&part[..take])?;
+            offset = offset.saturating_add(length(take));
+            left = left.saturating_sub(length(take));
+        }
+        let entries = check.finish()?;
 
         let json = read(&source, header.manifest_offset(), header.manifest_len())?;
         if crc32(&json) != header.manifest_crc() {
@@ -320,9 +337,11 @@ impl PackReader {
     ///
     /// # Errors
     ///
-    /// Returns [`ReaderError::Io`] if the file cannot be read, and
+    /// Returns [`ReaderError::Io`] if the file cannot be read,
     /// [`ReaderError::Pack`] with [`PackError::BlockChecksum`] if the block
-    /// is damaged.
+    /// is damaged, and, for a block with frequencies or values,
+    /// [`ReaderError::Block`] if it cannot be read and
+    /// [`ReaderError::Hands`] if it does not list 1,176 hands.
     pub fn block(&self, key: &Key) -> Result<Lookup<Vec<u8>>, ReaderError> {
         let Ok(position) = self.entries.binary_search_by(|entry| entry.key().cmp(key)) else {
             return Ok(Lookup::NotCovered);
@@ -334,6 +353,20 @@ impl PackReader {
         let block = read(&self.source, entry.offset(), u64::from(entry.length()))?;
         if !entry.matches(&block) {
             return Err(PackError::BlockChecksum(length(position)).into());
+        }
+        // A block of a pack lists the hands of one flop. A block of a kind
+        // of this crate with another number of hands is not answered from.
+        let hands = if key.kind() == BlockKind::FREQUENCIES {
+            Some(FrequencyBlock::parse(&block)?.hands())
+        } else if key.kind() == BlockKind::VALUES {
+            Some(ValueBlock::parse(&block)?.hands())
+        } else {
+            None
+        };
+        if let Some(found) = hands
+            && found != HANDS_PER_FLOP
+        {
+            return Err(ReaderError::Hands(found));
         }
         Ok(Lookup::Found(block))
     }
@@ -351,8 +384,9 @@ impl PackReader {
     ///
     /// Returns [`ReaderError::InvalidCards`] if the five cards are not all
     /// different, [`ReaderError::Io`] if the file cannot be read,
-    /// [`ReaderError::Pack`] if the block is damaged, and
-    /// [`ReaderError::Block`] if it cannot be decoded.
+    /// [`ReaderError::Pack`] if the block is damaged,
+    /// [`ReaderError::Block`] if it cannot be decoded, and
+    /// [`ReaderError::Hands`] if it does not list 1,176 hands.
     pub fn frequencies(
         &self,
         flop: [Card; 3],
@@ -389,10 +423,18 @@ impl PackReader {
     }
 }
 
-/// Reads `len` bytes at `offset`.
+/// The number of bytes of the index that are read at a time: 2,048 entries.
+const INDEX_PART: usize = 2_048 * ENTRY_LEN;
+
+/// Reads `len` bytes at `offset`. The callers read the manifest and single
+/// blocks, whose lengths the format bounds.
 fn read(source: &Source, offset: u64, len: u64) -> Result<Vec<u8>, ReaderError> {
     let len = usize::try_from(len).map_err(|_| PackError::TooLarge)?;
-    let mut bytes = vec![0; len];
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| PackError::TooLarge)?;
+    bytes.resize(len, 0);
     source.read_exact_at(&mut bytes, offset)?;
     Ok(bytes)
 }

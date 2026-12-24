@@ -139,10 +139,11 @@ fn the_adjustments_move_the_pot_as_documented() {
 }
 
 #[test]
-fn three_players_share_the_pot_by_the_product_of_their_equities() {
-    // One class each: aces, kings and queens. The share of a player is the
-    // product of the equities against the two others, and the three shares
-    // are scaled to sum to the pot.
+fn three_players_share_the_pot_by_a_power_of_the_product_of_their_equities() {
+    // One class each: aces, kings and queens. The product of the equities
+    // against the two others is 0.66 for the aces, 0.15 for the kings and
+    // 0.03 for the queens: 0.85 in all, less than the whole pot. All three
+    // are raised to the power that makes them sum to one.
     let ranges = [
         range(&[("AA", 1.0)]),
         range(&[("KK", 1.0)]),
@@ -164,17 +165,61 @@ fn three_players_share_the_pot_by_the_product_of_their_equities() {
                 .product()
         })
         .collect();
-    let total: f64 = raw.iter().sum();
-    let mut sum = 0.0;
-    for player in 0..3 {
-        let expected = 90.0 * raw[player] / total;
-        let found = value(&values, player, names[player]);
-        assert!((found - expected).abs() < 1e-9, "{found} and {expected}");
-        sum += found;
+    assert!(raw.iter().sum::<f64>() < 1.0);
+    // The power, found here by halving an interval.
+    let sum = |power: f64| raw.iter().map(|share| share.powf(power)).sum::<f64>();
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..80 {
+        let middle = f64::midpoint(low, high);
+        if sum(middle) > 1.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
     }
-    assert!((sum - 90.0).abs() < 1e-9);
-    // Aces get most of the pot.
-    assert!(value(&values, 0, "AA") > 55.0);
+    assert!(high > 0.5 && high < 1.0, "{high}");
+    let mut total = 0.0;
+    for player in 0..3 {
+        let expected = 90.0 * raw[player].powf(high);
+        let found = value(&values, player, names[player]);
+        assert!((found - expected).abs() < 1e-8, "{found} and {expected}");
+        total += found;
+    }
+    assert!((total - 90.0).abs() < 1e-9);
+    // Aces get most of the pot, and less than with the plain product
+    // scaled to the pot, which would be 0.66 / 0.85 of it.
+    let aces = value(&values, 0, "AA");
+    assert!(aces > 55.0 && aces < 90.0 * raw[0] / raw.iter().sum::<f64>());
+}
+
+#[test]
+fn no_hand_gets_more_than_the_pot_with_many_players() {
+    // Every player holds every hand. With the plain product scaled to the
+    // pot, aces would get 1.1 pots with four players and 2.8 with nine.
+    let full = vec![1.0; HandClass::COUNT];
+    let mut before = f64::INFINITY;
+    for players in 3..=9 {
+        let ranges: Vec<&[f64]> = vec![&full; players];
+        let edge = Edge::new(1_000.0, 0.0, &ranges).unwrap();
+        let values = EquityModel::new().values(&edge).unwrap();
+        for player in 0..players {
+            let own = values.player(player).unwrap();
+            assert!(own.iter().all(|value| (0.0..=1_000.0).contains(value)));
+        }
+        // Aces are worth the most, and less with every player more.
+        let aces = value(&values, 0, "AA");
+        let best = values
+            .player(0)
+            .unwrap()
+            .iter()
+            .copied()
+            .fold(0.0, f64::max);
+        assert!((aces - best).abs() < 1e-12);
+        assert!(aces < before && aces > 300.0, "{players} players: {aces}");
+        before = aces;
+        // All players are in the same place.
+        assert!((value(&values, players - 1, "AA") - aces).abs() < 1e-9);
+    }
 }
 
 #[test]

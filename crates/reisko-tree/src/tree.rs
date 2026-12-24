@@ -1,4 +1,4 @@
-use crate::config::to_chips;
+use crate::config::Product;
 use crate::{Action, Position, Street, TreeConfig, TreeError};
 
 /// The number of two-card hands, used by the memory estimate.
@@ -309,7 +309,7 @@ impl Expander<'_> {
     /// all-in under the threshold.
     fn is_all_in(&self, added: u32, remaining: u32) -> bool {
         added >= remaining
-            || f64::from(added) >= self.config.all_in_threshold * f64::from(remaining)
+            || Product::new(self.config.all_in_threshold, remaining).is_reached_by(added)
     }
 
     /// Returns the amounts a player can bet when there is no bet to face,
@@ -319,13 +319,13 @@ impl Expander<'_> {
         if stack == 0 {
             return Vec::new();
         }
-        let pot = f64::from(self.pot(state));
+        let pot = self.pot(state);
         let sizes = &self.config.sizes[state.street.index()][player.index()];
         let mut amounts: Vec<u32> = sizes
             .bets()
             .iter()
             .map(|size| {
-                let amount = to_chips((size * pot).round()).max(self.config.min_bet);
+                let amount = Product::new(*size, pot).rounded().max(self.config.min_bet);
                 if self.is_all_in(amount, stack) {
                     stack
                 } else {
@@ -350,14 +350,14 @@ impl Expander<'_> {
         if state.raises >= self.config.max_raises || other >= stack {
             return Vec::new();
         }
-        let pot_after_call = f64::from(self.pot(state).saturating_add(other - own));
+        let pot_after_call = self.pot(state).saturating_add(other - own);
         let min_raise = state.last_raise.max(self.config.min_bet);
         let sizes = &self.config.sizes[state.street.index()][player.index()];
         let mut levels: Vec<u32> = sizes
             .raises()
             .iter()
             .map(|size| {
-                let raise_by = to_chips((size * pot_after_call).round()).max(min_raise);
+                let raise_by = Product::new(*size, pot_after_call).rounded().max(min_raise);
                 let level = other.saturating_add(raise_by);
                 if level >= stack || self.is_all_in(level - own, stack - own) {
                     stack

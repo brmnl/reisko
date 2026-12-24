@@ -23,6 +23,9 @@ const CHECK_EVERY: u64 = 10;
 /// the result.
 const SMALLEST_FREQUENCY: f64 = 0.001;
 
+/// The largest number of threads of a solve.
+const MAX_THREADS: usize = 256;
+
 /// The smallest subtree, in nodes, whose children may run on other threads.
 const FORK_NODES: usize = 256;
 
@@ -107,11 +110,18 @@ impl MultiwayOptions {
         self
     }
 
-    /// Sets the number of threads that work on the tree. The result is the
-    /// same for every number of threads. The default is one thread.
+    /// Sets the number of threads that work on the tree, from 1 to 256. A
+    /// number outside that is taken as the nearest of the two. The result
+    /// is the same for every number of threads. The default is one thread.
     #[must_use]
     pub const fn with_threads(mut self, threads: usize) -> MultiwayOptions {
-        self.threads = if threads == 0 { 1 } else { threads };
+        self.threads = if threads == 0 {
+            1
+        } else if threads > MAX_THREADS {
+            MAX_THREADS
+        } else {
+            threads
+        };
         self
     }
 
@@ -999,7 +1009,7 @@ impl<'a> Model<'a> {
                 .map(|&seat| f64::from(config.stacks()[seat]) - self.paid(node, seat))
                 .fold(f64::INFINITY, f64::min);
             let edge = Edge::new(layer.amount, behind.max(0.0), &ranges)?;
-            let values = self.values.values(&edge)?;
+            let values = self.values.values(&edge)?.checked()?;
             // A flop with a part from a model is a modeled flop.
             *kind = match (*kind, values.kind()) {
                 (None | Some(ValueKind::Solved), ValueKind::Solved) => Some(ValueKind::Solved),

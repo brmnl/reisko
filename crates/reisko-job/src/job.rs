@@ -802,6 +802,9 @@ fn check_limits(spec: &Spec) -> Result<(), JobError> {
     Ok(())
 }
 
+/// The largest number of sizes in one list of bet or raise sizes.
+const MAX_SIZES: usize = 16;
+
 /// Builds the betting tree of a job, which starts on the flop.
 fn tree(spec: &Spec) -> Result<BetTree, JobError> {
     let tree = &spec.tree;
@@ -810,6 +813,11 @@ fn tree(spec: &Spec) -> Result<BetTree, JobError> {
         for position in Position::ALL {
             let sizes = tree.sizes.get(street).get(position);
             for (kind, list) in [("bets", &sizes.bets), ("raises", &sizes.raises)] {
+                // The tree looks at every size at every decision.
+                if list.len() > MAX_SIZES {
+                    let field = format!("tree.sizes.{street}.{}.{kind}", player_name(position));
+                    return Err(invalid(field, "a list holds at most 16 sizes"));
+                }
                 if !list
                     .iter()
                     .all(|size| size.is_finite() && *size > 0.0 && *size <= 100.0)

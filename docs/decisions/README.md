@@ -22,6 +22,7 @@ architecture decision records (ADRs) in the
 | [0012](0012-compact-storage-of-a-solve.md) | Compact storage of a solve uses 16-bit floats and shares per hand | accepted |
 | [0013](0013-formats-of-the-command-line-tool.md) | The command-line tool reads and writes JSON with a schema number | accepted |
 | [0014](0014-jobs-live-in-their-own-crate.md) | The description of a library job lives in its own crate | accepted |
+| [0016](0016-limits-of-the-pack-format.md) | Pack format version 1 has limits that bound what a reader allocates | proposed |
 
 ## Adding a record
 
