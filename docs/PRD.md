@@ -137,7 +137,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Data is organized in **packs**: one pack per situation, immutable, with its own manifest. New situations are added as new packs next to existing ones; nothing is regenerated. A library is a set of packs plus an index.
 - Stores flop decisions only; turn and river are re-solved live (§9). This keeps a library for all heads-up situations at one stack depth to a few GB.
 - Per decision point and hand: the action frequencies and action values, quantized (8 or 16 bits with documented error bounds) and compressed, using suit isomorphism.
-- Indexed for direct lookup of a single decision point without reading a whole file; read through memory-mapped files, safe for many threads reading at once.
+- Indexed for direct lookup of a single decision point without reading a whole file; read with positioned reads of the block that a lookup needs, safe for many threads reading at once. Files are not mapped into memory, because that needs `unsafe` code (decision record 0017).
 - Every pack carries a manifest: format version, solver version, all settings (tree, rake, stacks, target accuracy), the reached exploitability per flop, the generation date, content hashes, and the data's license and origin (who generated it, with which job file). Packs are immutable; a new run is a new version, so results computed from an older version stay reproducible.
 - A small reader crate with minimal dependencies lets applications serve lookups without the solver itself.
 

@@ -24,6 +24,7 @@ architecture decision records (ADRs) in the
 | [0014](0014-jobs-live-in-their-own-crate.md) | The description of a library job lives in its own crate | accepted |
 | [0015](0015-arithmetic-that-is-the-same-on-every-platform.md) | Solvers use arithmetic that is the same on every platform | accepted |
 | [0016](0016-limits-of-the-pack-format.md) | Pack format version 1 has limits that bound what a reader allocates | accepted |
+| [0017](0017-packs-are-read-with-positioned-reads.md) | Packs are read with positioned reads, not through memory-mapped files | accepted |
 
 ## Adding a record
 
