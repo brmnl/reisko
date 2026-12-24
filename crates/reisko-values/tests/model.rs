@@ -1,6 +1,8 @@
 //! Tests of the position value interface and the showdown equity model.
 
 use proptest::prelude::*;
+use reisko_cards::Card;
+use reisko_eval::{EquityOptions, equity};
 use reisko_pushfold::{hand_pairs, preflop_equity};
 use reisko_ranges::HandClass;
 use reisko_values::{Edge, EquityModel, PositionValues, ValueError, ValueKind, class_index};
@@ -397,3 +399,51 @@ const PINNED_VALUES: [u64; 4] = [
     0x4068_f2c9_71f7_e897,
     0x4064_e684_c562_2297,
 ];
+
+#[test]
+fn the_model_is_as_far_from_sampled_equities_as_its_documentation_says() {
+    // Every player with all hands. The share of the pot of aces and of
+    // three-two offsuit from the model, and by sampling 20,000 deals. The
+    // numbers are those in the documentation of the model.
+    let all = vec![1.0; CLASSES];
+    let random: Vec<([Card; 2], f64)> = {
+        let cards: Vec<Card> = Card::all().collect();
+        let mut hands = Vec::new();
+        for (place, &first) in cards.iter().enumerate() {
+            for &second in &cards[place + 1..] {
+                hands.push(([first, second], 1.0));
+            }
+        }
+        hands
+    };
+    let hand = |codes: &str| -> Vec<([Card; 2], f64)> {
+        let cards = Card::parse_list(codes).unwrap();
+        vec![([cards[0], cards[1]], 1.0)]
+    };
+    let documented = [
+        (4, (0.719, 0.636), (0.097, 0.142)),
+        (6, (0.648, 0.495), (0.047, 0.092)),
+        (9, (0.581, 0.350), (0.022, 0.059)),
+    ];
+    for (players, aces, low) in documented {
+        let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
+        let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
+        let values = EquityModel::new().values(&edge).unwrap();
+        for (class, codes, (model, sampled)) in [("AA", "AsAh", aces), ("32o", "3s2h", low)] {
+            let found = value(&values, 0, class);
+            assert!((found - model).abs() < 0.001, "{players} {class}: {found}");
+            let mut table = vec![hand(codes)];
+            table.resize(players, random.clone());
+            let options = EquityOptions::new()
+                .with_exhaustive_limit(0)
+                .with_samples(20_000)
+                .with_seed(7);
+            let result = equity(&table, &[], &[], &options).unwrap();
+            let drawn = result.players()[0].equity();
+            assert!(
+                (drawn - sampled).abs() < 0.012,
+                "{players} {class}: {drawn}"
+            );
+        }
+    }
+}

@@ -31,6 +31,18 @@ const CLASSES: usize = HandClass::COUNT;
 /// hand gets more than the pot. This ignores card removal between the
 /// others and the way their hands interact, and is an approximation.
 ///
+/// The approximation favors strong hands, more so with more players. With
+/// all hands in every range, the share of the pot before the flop is:
+///
+/// | Players | Aces, model | Aces, sampled | 32o, model | 32o, sampled |
+/// |---|---|---|---|---|
+/// | 4 | 0.719 | 0.636 | 0.097 | 0.142 |
+/// | 6 | 0.648 | 0.495 | 0.047 | 0.092 |
+/// | 9 | 0.581 | 0.350 | 0.022 | 0.059 |
+///
+/// The sampled shares are showdown equities over 20,000 deals. A test of
+/// this crate computes both columns.
+///
 /// # Adjustments
 ///
 /// - Position, for two players: the player out of position gives up a share
