@@ -258,6 +258,7 @@ dependencies = [
  "reisko-ranges",
  "reisko-reader",
  "reisko-store",
+ "reisko-study",
  "reisko-tree",
  "reisko-values",
  "serde",
@@ -357,6 +358,24 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "reisko-study"
+version = "0.1.0"
+dependencies = [
+ "rand",
+ "reisko-cards",
+ "reisko-cfr",
+ "reisko-eval",
+ "reisko-job",
+ "reisko-postflop",
+ "reisko-ranges",
+ "reisko-reader",
+ "reisko-store",
+ "reisko-tree",
+ "reisko-values",
  "thiserror",
 ]
 

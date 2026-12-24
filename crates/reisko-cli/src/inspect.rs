@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::InspectArgs;
 use crate::error::CliError;
+use crate::line::{Step, fitting};
 use crate::packs::{
     Decision, Move, Opened, UNREADABLE, flop_decisions, line, percent, player_name, rejected,
 };
@@ -166,40 +167,15 @@ fn manifest(pack: &Opened) -> ManifestView {
 /// written as `check`, `fold`, `call`, `bet`, `raise` or `all_in`, with
 /// its chips after a colon if the decision has more than one action of
 /// that name: `bet:30`.
-fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, String> {
+///
+/// The line is parsed as every command parses one, so the names and the
+/// chips of its steps are checked already.
+fn follow<'a>(decisions: &'a [Decision], steps: &[Step]) -> Result<&'a Decision, String> {
     let find = |node: usize| decisions.iter().find(|decision| decision.node == node);
     let mut current = find(0).ok_or_else(|| String::from("the tree has no decision"))?;
-    for (step, token) in text
-        .split(',')
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .enumerate()
-    {
-        let (name, amount) = match token.split_once(':') {
-            Some((name, amount)) => {
-                let amount: u32 = amount.trim().parse().map_err(|_| {
-                    format!("the chips of the action {} are not a number", step + 1)
-                })?;
-                (name.trim(), Some(amount))
-            }
-            None => (token, None),
-        };
-        let name = name.to_ascii_lowercase().replace('-', "_");
-        let name = if name == "allin" {
-            "all_in"
-        } else {
-            name.as_str()
-        };
-        let matching: Vec<usize> = current
-            .actions
-            .iter()
-            .enumerate()
-            .filter(|(_, action)| {
-                let found = Move::from(**action);
-                found.action == name && (amount.is_none() || found.amount == amount)
-            })
-            .map(|(index, _)| index)
-            .collect();
+    for (step, written) in steps.iter().enumerate() {
+        let token = &written.text;
+        let matching = fitting(written, &current.actions);
         let available = || {
             let moves: Vec<String> = current
                 .actions
@@ -254,7 +230,7 @@ fn decision(args: &InspectArgs, pack: &Opened, flop: [Card; 3]) -> Result<Decisi
     let decisions = flop_decisions(pack.job.tree());
     let found = match (&args.line, args.node) {
         (Some(_), Some(_)) => return Err(refused(String::from("give --node or --line, not both"))),
-        (Some(text), None) => follow(&decisions, text).map_err(refused)?,
+        (Some(line), None) => follow(&decisions, &line.0).map_err(refused)?,
         (None, node) => {
             let node = usize::try_from(node.unwrap_or(0)).unwrap_or(usize::MAX);
             decisions
@@ -496,6 +472,11 @@ mod tests {
         moves.join(",")
     }
 
+    /// Parses a line as the command line does, and follows it.
+    fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, String> {
+        super::follow(decisions, &crate::line::line(text)?.0)
+    }
+
     fn decisions() -> Vec<Decision> {
         // Bet a third or the pot, with the all-in and one raise.
         let config = TreeConfig::new(Street::Flop, 90, 400)
@@ -508,7 +489,15 @@ mod tests {
     fn a_line_leads_to_its_decision() {
         let decisions = decisions();
         assert_eq!(follow(&decisions, "").unwrap().node, 0);
-        assert_eq!(follow(&decisions, " , ").unwrap().node, 0);
+        assert_eq!(follow(&decisions, "  ").unwrap().node, 0);
+        // An empty action is refused, as in every command that takes a line.
+        for text in [" , ", "check,", "check,,all_in"] {
+            let error = follow(&decisions, text).unwrap_err();
+            assert!(error.contains("of the line is empty"), "{text}: {error}");
+        }
+        // A bet of all chips is the all-in of the tree.
+        let found = follow(&decisions, "check,bet:400").unwrap();
+        assert_eq!(line_of(&found.line), "check,all_in:400");
         for decision in &decisions {
             let text = line_of(&decision.line);
             assert_eq!(follow(&decisions, &text).unwrap(), decision, "{text}");
