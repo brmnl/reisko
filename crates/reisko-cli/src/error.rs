@@ -22,6 +22,16 @@ pub(crate) enum CliError {
         "{0} applies to three or more players; a game of two players is solved without a sample"
     )]
     SampleOption(&'static str),
+    /// An option of the solver for three or more players was given for a
+    /// preflop tree of two players.
+    #[error("{0} applies to three or more players; the solver for two players does not use it")]
+    MultiwayOption(&'static str),
+    /// A preflop table or tree is invalid, or its solve cannot run.
+    #[error("{0}")]
+    Preflop(#[from] reisko_preflop::PreflopError),
+    /// The line of a preflop decision does not lead to a decision.
+    #[error("{0}")]
+    PreflopLine(String),
     /// The betting tree cannot be built.
     #[error("the betting tree is invalid: {0}")]
     Tree(#[from] TreeError),
