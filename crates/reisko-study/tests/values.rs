@@ -5,6 +5,7 @@ mod common;
 
 use common::{JOB_WITH_TURN_BETS, TestResult, shared, written_from};
 use reisko_cards::Card;
+use reisko_eval::{EquityOptions, equity};
 use reisko_preflop::{PreflopConfig, PreflopTree, SolveOptions, solve_heads_up};
 use reisko_ranges::HandClass;
 use reisko_reader::PackReader;
@@ -248,5 +249,83 @@ fn the_heads_up_preflop_solver_takes_its_flops_from_a_pack() -> TestResult {
     assert_ne!(with_pack.values(), with_model.values());
     // The same input gives the same output.
     assert_eq!(solve_heads_up(&tree, &source, &options)?, with_pack);
+    Ok(())
+}
+
+#[test]
+fn class_values_are_the_expected_values_against_the_other_range() -> TestResult {
+    // A job without bets and with weighted ranges. Every hand is worth its
+    // share of the pot at a showdown, so the value of a hand class can be
+    // counted without the solver: over the flops, the hands of the class
+    // and the hands of the other player, each with its weight, and all
+    // turn and river cards.
+    let job = common::JOB
+        .replace("KK+, AKs, 76s", "KK+, AKs:0.5, 76s:0.25")
+        .replace("QQ-JJ, AQs, 98s", "QQ:0.75, AQs, 98s:0.5")
+        .replace(
+            "\"bets\": [0.33, 1.0], \"raises\": [1.0]",
+            "\"bets\": [], \"raises\": []",
+        )
+        .replace("\"all_in\": true", "\"all_in\": false")
+        .replace("\"frequency_bits\": 8", "\"frequency_bits\": 16");
+    let written = common::written_from("values-weights", &job)?;
+    let library = Library::new(PackReader::open(&written.path)?)?;
+    let model = EquityModel::new();
+    let source = library.position_values(&model)?;
+    let exact = EquityOptions::new().with_exhaustive_limit(u64::MAX);
+
+    let mut total = 0.0;
+    for position in [Position::OutOfPosition, Position::InPosition] {
+        let own = library.job().range(position);
+        let other = library.job().range(position.opponent());
+        let mut sums = vec![(0.0, 0.0); CLASSES];
+        let (mut chips, mut deals) = (0.0, 0.0);
+        for (flop, stands_for) in library.flops() {
+            for (hand, weight) in own.iter() {
+                if hand.iter().any(|card| flop.contains(card)) {
+                    continue;
+                }
+                // The hands of the other player that can be held with it.
+                let fitting: Vec<([Card; 2], f64)> = other
+                    .iter()
+                    .filter(|(held, _)| {
+                        !held
+                            .iter()
+                            .any(|card| flop.contains(card) || hand.contains(card))
+                    })
+                    .collect();
+                let fits: f64 = fitting.iter().map(|(_, weight)| weight).sum();
+                if fits <= 0.0 {
+                    continue;
+                }
+                let share = equity(&[vec![(hand, 1.0)], fitting], &flop, &[], &exact)?.players()[0]
+                    .equity();
+                let counts = f64::from(stands_for) * weight * fits;
+                let slot = &mut sums[class_index(HandClass::of(hand))];
+                slot.0 += counts * 100.0 * share;
+                slot.1 += counts;
+                chips += counts * 100.0 * share;
+                deals += counts;
+            }
+        }
+        total += chips / deals;
+        let mut compared = 0;
+        for (index, class) in HandClass::all().into_iter().enumerate() {
+            let (sum, counts) = sums[index];
+            if counts > 0.0 {
+                let found = source.class(position, class).ok_or("a stored value")?;
+                // The stored values are rounded to 16 bits of their range.
+                assert!(
+                    (found - sum / counts).abs() < 0.01,
+                    "{class}: {found} {}",
+                    sum / counts
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared >= 3, "{compared}");
+    }
+    // Every deal hands out the pot.
+    assert!((total - 100.0).abs() < 1e-9, "{total}");
     Ok(())
 }

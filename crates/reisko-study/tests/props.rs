@@ -72,7 +72,7 @@ proptest! {
         let played = if point.to_call() == 0 {
             Action::Bet(bet)
         } else {
-            Action::Raise(point.to_call() + bet)
+            Action::Raise(point.facing() + bet)
         };
         let translated = spot.clone().selecting(played).with_off_tree(OffTree::Translate);
         // A size that cannot be played here is never translated.

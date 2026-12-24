@@ -92,5 +92,5 @@ pub use lock::Lock;
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};
-pub use translate::{Mapping, can_be_played, pseudo_harmonic, same_chips};
+pub use translate::{Mapping, bet_to_match, can_be_played, pseudo_harmonic, same_chips};
 pub use values::{LibraryValues, RootValues};
