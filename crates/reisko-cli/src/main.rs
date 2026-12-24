@@ -69,6 +69,11 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return output::usage(&error),
     };
+    if let Command::Sample(args) = &cli.command
+        && let Err(error) = args.check()
+    {
+        return output::usage(&error);
+    }
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => output::failure(&error),

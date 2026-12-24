@@ -829,3 +829,266 @@ fn invalid_arguments_are_rejected() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn lines_sizes_and_gaps_are_checked() -> TestResult {
+    // The command line is invalid: exit status 2 and a pointer to the help.
+    for (command, arguments) in [
+        // A big blind is a finite number of at least one chip.
+        ("evaluate", "--flop Ks7d4c --hand AhAd --big-blind 1e-320"),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --big-blind 0.5"),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --big-blind inf"),
+        // A bet of no chips is no bet, also with --translate.
+        (
+            "evaluate",
+            "--flop Ks7d4c --hand AhAd --line bet:0 --translate",
+        ),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --select bet:0"),
+        ("range", "--flop Ks7d4c --line check,bet:0"),
+        ("report", "--line raise:0"),
+        ("sample", "--line all_in:0"),
+        // An empty action of a line.
+        ("evaluate", "--flop Ks7d4c --hand AhAd --line check,"),
+        ("evaluate", "--flop Ks7d4c --hand AhAd --select ,"),
+        ("range", "--flop Ks7d4c --line ,,"),
+        ("report", "--line ,check"),
+        ("sample", "--line check,,bet"),
+        ("inspect", "--flop Ks7d4c --line check,"),
+        // The smallest gap is above the largest.
+        ("sample", "--min-gap 0.5 --max-gap 0.1"),
+    ] {
+        let shown = run(command, arguments)?;
+        assert_eq!(shown.status, Some(2), "{command} {arguments}: {shown:?}");
+        assert_eq!(shown.stdout, "", "{command} {arguments}");
+        assert!(shown.stderr.contains("try '--help'"), "{shown:?}");
+    }
+
+    // The arguments do not fit the pack: exit status 1 and the reason.
+    for (command, arguments, reason) in [
+        // A line of `sample` that leads to no decision of the flop.
+        (
+            "sample",
+            "--line bet:21",
+            "the action 1 of the line, bet:21, is not of the actions of the decision: check, \
+             bet:50",
+        ),
+        (
+            "sample",
+            "--line check --line check,bet:40",
+            "the action 2 of the line, bet:40, is not of the actions of the decision: check, \
+             bet:50",
+        ),
+        (
+            "sample",
+            "--line check,check",
+            "the line check,check leads to no decision of the flop",
+        ),
+        (
+            "sample",
+            "--line bet,fold",
+            "the line bet:50,fold leads to no decision of the flop",
+        ),
+        (
+            "sample",
+            "--line check,check,bet:50",
+            "the action 3 of the line, bet:50, comes after the last action of the street",
+        ),
+        // With --turn, a size of the line of the flop is not translated.
+        (
+            "evaluate",
+            "--flop Ks7d4c --hand AhAd --line bet:40,call --turn 2h --translate",
+            "the action 1 of the line, bet:40, is not of the actions of the decision: check, \
+             bet:50; --translate does not replace a size of the line of the flop when --turn is \
+             given",
+        ),
+    ] {
+        let shown = run(command, arguments)?;
+        assert_eq!(shown.status, Some(1), "{command} {arguments}: {shown:?}");
+        assert_eq!(shown.stdout, "", "{command} {arguments}");
+        assert_eq!(shown.stderr.lines().count(), 1, "{shown:?}");
+        assert!(shown.stderr.starts_with("error: "), "{shown:?}");
+        assert!(shown.stderr.contains(reason), "{reason}: {shown:?}");
+    }
+
+    // The message of the gaps names both options.
+    let shown = run("sample", "--min-gap 0.5 --max-gap 0.1")?;
+    let reason = "the smallest gap of --min-gap, 0.5, is above the largest gap of --max-gap, 0.1";
+    assert!(shown.stderr.contains(reason), "{shown:?}");
+    assert!(shown.stderr.contains("Usage: reisko sample"), "{shown:?}");
+    // The same gap for both is a filter, and a text without any action is
+    // the empty line.
+    let shown = run("sample", "--min-gap 0.1 --max-gap 0.1 --count 2")?;
+    assert_eq!((shown.status, shown.stderr.as_str()), (Some(0), ""));
+    let pack = pack()?;
+    let pack = pack.to_string_lossy();
+    let empty = ["sample", &pack, "--count", "2", "--line", "", "--json"];
+    let found = reisko_args(&empty)?.json()?;
+    assert_eq!(list(&found, "/spots")?.len(), 2);
+    for spot in list(&found, "/spots")? {
+        assert_eq!(spot["node"], 0);
+    }
+    Ok(())
+}
+
+/// A job whose tree has the all-in: the first decision is `check`,
+/// `bet:20`, `bet:45` and `all_in:200`. It is solved roughly, which is
+/// enough to compare commands with each other.
+const ALL_IN_JOB: &str = r#"{
+  "schema": 1,
+  "name": "all-in",
+  "ranges": { "out_of_position": "KK+, AKs", "in_position": "QQ-JJ, AQs" },
+  "pot": 60,
+  "stack": 200,
+  "tree": {
+    "max_raises": 0,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.33, 0.75], "raises": [] },
+        "in_position": { "bets": [0.33, 0.75], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c"],
+  "solve": { "target": 0.05, "max_iterations": 30 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}"#;
+
+#[test]
+fn a_bet_of_all_chips_is_the_all_in_in_every_command() -> TestResult {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reisko-study");
+    fs::create_dir_all(&directory)?;
+    let job = directory.join(format!("all-in-{}.json", std::process::id()));
+    fs::write(&job, ALL_IN_JOB)?;
+    let pack = directory.join(format!("all-in-{}.pack", std::process::id()));
+    result(&generate(&job.to_string_lossy(), &pack, "--overwrite")?)?;
+    let pack_text = pack.to_string_lossy();
+    let json = |command: &str, arguments: &str| -> TestResult<Value> {
+        let mut all = vec![command, &pack_text];
+        all.extend(arguments.split_whitespace());
+        all.push("--json");
+        reisko_args(&all)?.json()
+    };
+
+    // The tree names a bet of all chips an all-in.
+    let first = json("evaluate", "--flop Ks7d4c --hand AhAd")?;
+    let actions: Vec<String> = list(&first, "/evaluation/actions")?
+        .iter()
+        .map(|action| format!("{} {}", action["action"], action["amount"]))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "\"check\" null",
+            "\"bet\" 20",
+            "\"bet\" 45",
+            "\"all_in\" 200"
+        ]
+    );
+
+    // Every command takes the all-in under the name of a bet with its
+    // chips, and gives what it gives for the name of the tree.
+    for (command, arguments, key) in [
+        ("evaluate", "--flop Ks7d4c --hand QhQd", "evaluation"),
+        ("range", "--flop Ks7d4c", "range"),
+        ("report", "", "report"),
+        ("sample", "--count 3 --seed 1", "spots"),
+    ] {
+        for (written, named) in [("bet:200", "all_in"), ("check,bet:200", "check,all_in:200")] {
+            // After a check the other player acts, with another hand.
+            let arguments = if named.starts_with("check") {
+                arguments.replace("QhQd", "AhAd")
+            } else {
+                arguments.to_owned()
+            };
+            let found = json(command, &format!("{arguments} --line {written}"))?;
+            let expected = json(command, &format!("{arguments} --line {named}"))?;
+            assert_eq!(found, expected, "{command} {written}");
+            assert_ne!(found[key], Value::Null, "{command} {written}");
+            if command == "sample" {
+                let spots = list(&found, "/spots")?;
+                assert_eq!(spots.len(), 3, "{written}");
+                for spot in spots {
+                    let last = list(spot, "/line")?.last().ok_or("a line")?;
+                    assert_eq!(last["action"], "all_in");
+                    assert_eq!(last["amount"], 200);
+                }
+            } else {
+                assert_eq!(found["covered"], true, "{command} {written}");
+                let last = list(&found, "/line")?.last().ok_or("a line")?;
+                assert_eq!(last["action"], "all_in", "{command} {written}");
+                assert_eq!(last["amount"], 200, "{command} {written}");
+            }
+        }
+    }
+
+    // The selected action too.
+    let found = json("evaluate", "--flop Ks7d4c --hand AhAd --select bet:200")?;
+    assert_eq!(found["evaluation"]["selected"]["index"], 3);
+    assert_eq!(list(&found, "/evaluation/translations")?.len(), 0);
+    // `inspect` reads a line in the same way.
+    let found = json("inspect", "--flop Ks7d4c --hand QhQd --line bet:200")?;
+    assert_eq!(found["line"][0]["action"], "all_in");
+    fs::remove_file(&job)?;
+    fs::remove_file(&pack)?;
+    fs::remove_file(with_suffix(&pack, ".report.json"))?;
+    Ok(())
+}
+
+#[test]
+fn a_turn_line_that_stops_before_the_river_is_named_whatever_follows() -> TestResult {
+    // After a check on the turn the player in position acts: the line does
+    // not lead to the river. The answer names the line of the turn, with
+    // any line of the river and any selected action.
+    let spot =
+        "--flop Ks7d4c --hand QhQd --line check,check --turn 2h --turn-line check --river 3s";
+    for (more, river_line) in [
+        ("", vec![]),
+        ("--river-line check", vec!["check"]),
+        ("--river-line bet", vec!["bet"]),
+        (
+            "--river-line bet:50,call --select raise",
+            vec!["bet", "call"],
+        ),
+    ] {
+        let arguments = format!("{spot} {more}");
+        let found = json("evaluate", &arguments)?;
+        assert_eq!(found["covered"], false, "{more}");
+        let reason = &found["not_covered"];
+        assert_eq!(reason["reason"], "line", "{more}");
+        assert_eq!(reason["street"], "turn", "{more}");
+        assert_eq!(reason["place"], 1, "{more}");
+        assert_eq!(
+            reason["text"], "the line of the turn does not lead to the river",
+            "{more}"
+        );
+        // The lines are written as they were given.
+        assert_eq!(found["turn_line"][0]["action"], "check");
+        let written: Vec<&str> = list(&found, "/river_line")?
+            .iter()
+            .filter_map(|action| action["action"].as_str())
+            .collect();
+        assert_eq!(written, river_line, "{more}");
+
+        let shown = run("evaluate", &arguments)?;
+        assert_eq!((shown.status, shown.stderr.as_str()), (Some(0), ""));
+        let last = "not covered: the line of the turn does not lead to the river";
+        assert_eq!(shown.stdout.lines().last(), Some(last), "{more}");
+    }
+
+    // With --turn, --translate holds for the lines of the turn and the
+    // river. A line of the flop that is of the tree is taken as before.
+    let found = json(
+        "evaluate",
+        "--flop Ks7d4c --hand QhQd --line check,check --turn 2h --turn-line check --translate",
+    )?;
+    assert_eq!(found["covered"], true);
+    Ok(())
+}

@@ -55,6 +55,22 @@ pub(crate) fn sample(args: &SampleArgs) -> Result<SampleOutput, CliError> {
         for given in &args.line {
             let walked = walk(library.job().tree(), Some(0), &given.0, &of_the_line)
                 .map_err(|reason| rejected(&args.pack, reason))?;
+            // A line that leads to no decision of the pack would find no
+            // spot. That is an error of the arguments, with its reason.
+            if let Some(left) = walked.left {
+                return Err(rejected(&args.pack, left.reason));
+            }
+            let decides = library
+                .decisions()
+                .iter()
+                .any(|point| Some(point.node()) == walked.node);
+            if !decides {
+                let reason = format!(
+                    "the line {} leads to no decision of the flop",
+                    line_text(&walked.actions)
+                );
+                return Err(rejected(&args.pack, reason));
+            }
             lines.push(walked.actions);
         }
         filter = filter.with_lines(&lines);

@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::InspectArgs;
 use crate::error::CliError;
-use crate::line::steps;
+use crate::line::{fitting, steps};
 use crate::packs::{Decision, Move, Opened, flop_decisions, line, percent, player_name, rejected};
 use crate::work::{flop_name, shown};
 
@@ -170,13 +170,7 @@ fn follow<'a>(decisions: &'a [Decision], text: &str) -> Result<&'a Decision, Str
     let mut current = find(0).ok_or_else(|| String::from("the tree has no decision"))?;
     for (step, written) in steps(text)?.iter().enumerate() {
         let token = &written.text;
-        let matching: Vec<usize> = current
-            .actions
-            .iter()
-            .enumerate()
-            .filter(|(_, action)| written.fits(**action))
-            .map(|(index, _)| index)
-            .collect();
+        let matching = fitting(written, &current.actions);
         let available = || {
             let moves: Vec<String> = current
                 .actions
@@ -472,7 +466,15 @@ mod tests {
     fn a_line_leads_to_its_decision() {
         let decisions = decisions();
         assert_eq!(follow(&decisions, "").unwrap().node, 0);
-        assert_eq!(follow(&decisions, " , ").unwrap().node, 0);
+        assert_eq!(follow(&decisions, "  ").unwrap().node, 0);
+        // An empty action is refused, as in every command that takes a line.
+        for text in [" , ", "check,", "check,,all_in"] {
+            let error = follow(&decisions, text).unwrap_err();
+            assert!(error.contains("of the line is empty"), "{text}: {error}");
+        }
+        // A bet of all chips is the all-in of the tree.
+        let found = follow(&decisions, "check,bet:400").unwrap();
+        assert_eq!(line_of(&found.line), "check,all_in:400");
         for decision in &decisions {
             let text = line_of(&decision.line);
             assert_eq!(follow(&decisions, &text).unwrap(), decision, "{text}");

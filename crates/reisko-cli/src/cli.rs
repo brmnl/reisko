@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use reisko_cards::Card;
 
 use crate::date;
@@ -422,7 +423,7 @@ pub(crate) struct InspectArgs {
     pub(crate) node: Option<u32>,
 
     /// Actions that lead to the decision, such as check,bet:30
-    #[arg(long, value_name = "ACTIONS")]
+    #[arg(long, value_name = "ACTIONS", value_parser = line::complete)]
     pub(crate) line: Option<String>,
 
     /// Hand to show, two cards with their suits [default: every hand of the range]
@@ -1051,11 +1052,14 @@ pub(crate) struct EvaluateArgs {
     pub(crate) select: Option<Step>,
 
     /// Replace a bet size that the tree does not have by a size of the tree
-    #[arg(long)]
+    ///
+    /// With --turn this holds for the lines of the turn and the river. The
+    /// line of the flop then has to be a line of the tree.
+    #[arg(long, verbatim_doc_comment)]
     pub(crate) translate: bool,
 
-    /// Size of a big blind in chips, to state the loss in big blinds too
-    #[arg(long, value_name = "CHIPS", value_parser = study::positive)]
+    /// Big blind in chips, at least 1, to state the loss in big blinds too
+    #[arg(long, value_name = "CHIPS", value_parser = study::big_blind)]
     pub(crate) big_blind: Option<f64>,
 
     /// Turn card: evaluate a decision of the turn or the river
@@ -1157,6 +1161,33 @@ pub(crate) struct ReportArgs {
     pub(crate) view: ViewArgs,
 }
 
+impl SampleArgs {
+    /// Checks what the parser of one argument cannot: the smallest gap is
+    /// not above the largest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the command line, as the parser writes one.
+    pub(crate) fn check(&self) -> Result<(), clap::Error> {
+        let (Some(smallest), Some(largest)) = (self.min_gap, self.max_gap) else {
+            return Ok(());
+        };
+        if smallest <= largest {
+            return Ok(());
+        }
+        let reason = format!(
+            "the smallest gap of --min-gap, {smallest}, is above the largest gap of --max-gap, \
+             {largest}"
+        );
+        let mut tool = Cli::command();
+        tool.build();
+        Err(match tool.find_subcommand_mut("sample") {
+            Some(command) => command.error(ErrorKind::ValueValidation, reason),
+            None => tool.error(ErrorKind::ValueValidation, reason),
+        })
+    }
+}
+
 /// The arguments of `sample`.
 #[derive(Debug, Args)]
 pub(crate) struct SampleArgs {
@@ -1188,7 +1219,9 @@ pub(crate) struct SampleArgs {
     pub(crate) position: Option<PlayerArg>,
 
     /// Only decisions after this line of the flop; can be given more than once
-    #[arg(long, value_name = "ACTIONS", value_parser = line::line)]
+    ///
+    /// A line that leads to no decision of the flop is an error.
+    #[arg(long, value_name = "ACTIONS", value_parser = line::line, verbatim_doc_comment)]
     pub(crate) line: Vec<LineArg>,
 
     /// Only flops with a pair (true) or without one (false)

@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::EvaluateArgs;
 use crate::error::CliError;
-use crate::line::{LineArg, Step, walk};
+use crate::line::{LineArg, Step, Walked, walk};
 use crate::packs::{Move, line, percent, player_name, rejected};
 use crate::study::{Reason, cards, failed, flop_line, line_words, moves, open, table};
 use crate::work::shown;
@@ -157,6 +157,21 @@ pub(crate) fn evaluate(args: &EvaluateArgs) -> Result<EvaluateOutput, CliError> 
             Outcome::Library(evaluated.map_err(|error| failed(&args.pack, &error))?, None)
         }
         Some(turn) => {
+            // The solve of the turn starts from the hands that take the
+            // line of the flop as it is in the tree. A size that would need
+            // translating there is an error, not a spot.
+            if let Some(left) = flop
+                .left
+                .as_ref()
+                .filter(|left| args.translate && left.size)
+            {
+                let reason = format!(
+                    "{}; --translate does not replace a size of the line of the flop when --turn \
+                     is given",
+                    left.reason
+                );
+                return Err(rejected(&args.pack, reason));
+            }
             let mut options = LiveOptions::new();
             let mut solve = options.solve_options();
             if let Some(target) = args.target {
@@ -231,8 +246,21 @@ fn later(
         NodeKind::Chance { child } => Some(*child),
         _ => None,
     });
+    // The line of the turn stays in the tree and ends before the river card
+    // is dealt. The line of the river then has no place in the tree. The
+    // answer is that of the line of the turn alone, whatever the line of
+    // the river and the selected action are.
+    let ends_early = args.river.is_some() && turn.node.is_some() && dealt.is_none();
     let name = |place| format!("the action {} of the line of the river", place + 1);
-    let river = walk(tree, dealt, &river_steps, &name).map_err(refused)?;
+    let river = if ends_early {
+        Walked {
+            actions: Vec::new(),
+            node: None,
+            left: None,
+        }
+    } else {
+        walk(tree, dealt, &river_steps, &name).map_err(refused)?
+    };
 
     let mut spot = LaterSpot::new(args.hand.0)
         .after(&turn.actions)
@@ -241,10 +269,14 @@ fn later(
     let mut last = turn.node;
     if let Some(card) = args.river {
         spot = spot.on_river(card, &river.actions);
-        output.river_line = Some(moves(&river.actions));
+        output.river_line = Some(if ends_early {
+            river_steps.iter().map(Step::written).collect()
+        } else {
+            moves(&river.actions)
+        });
         last = river.node;
     }
-    if let Some(selected) = selected(args, tree, last)? {
+    if !ends_early && let Some(selected) = selected(args, tree, last)? {
         spot = spot.selecting(selected);
     }
     if let Some(chips) = args.big_blind {
@@ -263,6 +295,13 @@ fn later(
             Reason::in_line("river", place - on_turn, on_river)
         } else {
             Reason::in_line("turn", on_turn, on_turn)
+        }));
+    }
+    if ends_early {
+        let on_turn = turn.actions.len();
+        return Ok(Outcome::NotCovered(match evaluated {
+            Evaluated::NotCovered(reason) => Reason::from(reason),
+            Evaluated::Covered(_) => Reason::in_line("turn", on_turn, on_turn),
         }));
     }
     let report = solve.report();

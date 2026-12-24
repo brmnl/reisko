@@ -722,7 +722,10 @@ A line is the actions from the start of the flop, separated by commas:
 follow a colon, as in `bet:50`. They are needed only if the decision has
 more than one action of that name. The view of a decision lists its actions
 with the node that each leads to, so a tree can be walked step by step. A
-pack holds the decisions of the flop street only.
+pack holds the decisions of the flop street only. A bet or a raise of all
+chips is the all-in of the tree: `bet:400` is `all_in:400` if the decision
+has no bet of 400 chips. An empty action, as in `check,`, is an error of
+the command line.
 
 The flop and the hand are given with their real suits. The pack holds the
 flop in its canonical form, and the suits of the hand are renamed with it.
@@ -857,8 +860,8 @@ reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
 | `--hand <CARDS>` | required | The hand of the player who acts at the decision. |
 | `--line <ACTIONS>` | the start of the flop | The actions of the flop that lead to the decision. |
 | `--select <ACTION>` | none | An action of the decision. The result states what it loses against the best action. |
-| `--translate` | off | Replace a bet or a raise of a size that the tree does not have by a size of the tree. |
-| `--big-blind <CHIPS>` | none | The size of a big blind in the chips of the pack. The loss is then stated in big blinds too. |
+| `--translate` | off | Replace a bet or a raise of a size that the tree does not have by a size of the tree. With `--turn` this holds for the lines of the turn and the river, and the line of the flop has to be a line of the tree. |
+| `--big-blind <CHIPS>` | none | The size of a big blind in the chips of the pack, at least 1. The loss is then stated in big blinds too. |
 | `--turn <CARD>` | none | The turn card. The decision is then on the turn or the river. |
 | `--turn-line <ACTIONS>` | the start of the turn | The actions of the turn that lead to the decision. |
 | `--river <CARD>` | none | The river card. The decision is then on the river. |
@@ -872,6 +875,25 @@ A line is written as for [`inspect`](#reisko-inspect): the actions from the
 start of the street, separated by commas, with the chips of an action after
 a colon. The chips are needed only if the decision has more than one action
 of that name. `--select` takes one action in the same form.
+
+- A bet or a raise of all chips is the all-in of the tree, and it can be
+  written with its chips under any of the three names: `bet:200` is
+  `all_in:200` if 200 chips are all that the player has. The rule is that a
+  step with chips stands for the action of the same chips if the decision
+  has no action of the name with these chips. `evaluate`, `range`,
+  `report`, `sample` and `inspect` read a line in this way, and their
+  results name the action as the tree does.
+- An action has at least 1 chip. An empty action, as in `check,` or
+  `check,,bet`, and a size of 0 chips are errors of the command line, with
+  the exit status 2. A text without any action is the line of the first
+  decision.
+
+On the pack of a tiny job, with a big blind of 10 chips:
+
+```sh
+reisko evaluate packs/tiny.pack --flop Ks7d4c --hand QhQd --line check --select bet \
+    --big-blind 10
+```
 
 ```text
 pack: packs/tiny.pack
@@ -928,6 +950,13 @@ Some arguments are errors and not spots: a card that is given twice, an
 action without chips that fits more than one action of the decision or
 none, and a pack that cannot be read. The exit status is then 1.
 
+With `--turn`, `--translate` holds for the lines of the turn and the river
+only. The solve of the turn starts from the hands that take the line of the
+flop, so that line has to be a line of the tree. A size of the line of the
+flop that would need translating is then an error too, with the exit status
+1 and a message that names `--translate`. Without `--translate` such a line
+is not covered, as on the flop.
+
 ### Decisions of the turn and the river
 
 A pack holds the decisions of the flop. With `--turn` the command solves
@@ -946,6 +975,11 @@ the start of the turn, with the pot at that point.
 
 The solve stops at its target or at the iteration limit, and it is refused
 if it needs more than the memory limit. The command sets no time limit.
+
+With `--river`, the line of the turn must lead to the river. A line of the
+turn that stops at a decision does not. The result then has the reason
+`line` with the street `turn`, whatever `--river-line` and `--select` say,
+and it writes the line of the river as it was given.
 
 ## `reisko range`
 
@@ -1057,13 +1091,13 @@ reisko sample packs/button.pack --count 20 --seed 7 --position ip --line check \
 | `--count <COUNT>` | 10 | The number of spots to draw, at most 10,000. |
 | `--seed <NUMBER>` | 0 | The seed of the draws. |
 | `--position <PLAYER>` | both | Only decisions of this player: `oop` or `ip`. |
-| `--line <ACTIONS>` | every line | Only decisions after this line of the flop. It can be given more than once. |
+| `--line <ACTIONS>` | every line | Only decisions after this line of the flop. It can be given more than once. A line that leads to no decision of the flop is an error. |
 | `--paired <BOOL>` | both | Only flops with a pair (`true`) or without one (`false`). |
 | `--monotone <BOOL>` | both | Only flops of one suit (`true`) or of two or three suits (`false`). |
 | `--connected <BOOL>` | both | Only connected flops (`true`) or the others (`false`). |
 | `--high-card <RANKS>` | every rank | Only flops whose highest card is this rank, such as `K`, or in this span, such as `T-A`. |
 | `--min-gap <SHARE>` | 0 | The smallest gap between the values of the two best actions, as a share of the pot. |
-| `--max-gap <SHARE>` | none | The largest such gap. |
+| `--max-gap <SHARE>` | none | The largest such gap. It is not below `--min-gap`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
 ```text
@@ -1085,6 +1119,13 @@ hand in proportion to its weight at the decision. The same pack, arguments
 and seed give the same spots. A spot can be drawn more than once. If the
 filters accept no spot or too few, fewer spots are written, and the text
 says so in a last line.
+
+Every `--line` is checked against the betting tree before anything is
+drawn. A line with an action that the tree does not have at its place, or
+a line that ends the betting of the flop, leads to no decision. The command
+then fails with the exit status 1 and the reason, as it would find no spot.
+A smallest gap above the largest gap is an error of the command line, with
+the exit status 2.
 
 ## Result format
 
@@ -1725,7 +1766,7 @@ A spot that is not covered:
 |---|---|
 | `flop`, `hand` | The cards as they were given. |
 | `line` | The actions of the flop, as they were played. An action that was translated keeps its chips here. |
-| `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. |
+| `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. If the line of the turn does not lead to the river, the line of the river is as it was given, and an action without chips has `null` for them. |
 | `covered` | Whether the spot is covered. One of `not_covered` and `evaluation` is `null`. |
 | `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
 | `not_covered.street`, `.place` | For the reason `line`: the street of the line, and the place of the action in it, counted from 0. The place is the number of actions of the line if the line stops too early. `null` for other reasons. |

@@ -181,11 +181,12 @@ pub(crate) fn card(text: &str) -> Result<Card, String> {
     }
 }
 
-/// Parses a size in chips: a finite number above 0.
-pub(crate) fn positive(text: &str) -> Result<f64, String> {
+/// Parses the size of a big blind in chips: a finite number of at least
+/// 1. Chips are whole numbers, so no blind is smaller than one chip.
+pub(crate) fn big_blind(text: &str) -> Result<f64, String> {
     match crate::parse::finite(text) {
-        Ok(number) if number > 0.0 => Ok(number),
-        _ => Err(String::from("expected a number above 0")),
+        Ok(number) if number >= 1.0 => Ok(number),
+        _ => Err(String::from("expected a number of chips of at least 1")),
     }
 }
 
@@ -312,9 +313,10 @@ mod tests {
         for text in ["", "2", "2h3h", "xx"] {
             assert!(card(text).is_err(), "{text}");
         }
-        assert_eq!(positive("2.5").unwrap().to_bits(), 2.5_f64.to_bits());
-        for text in ["0", "-1", "nan", "x"] {
-            assert!(positive(text).is_err(), "{text}");
+        assert_eq!(big_blind("2.5").unwrap().to_bits(), 2.5_f64.to_bits());
+        assert_eq!(big_blind("1").unwrap().to_bits(), 1.0_f64.to_bits());
+        for text in ["0", "-1", "nan", "x", "0.99", "1e-320", "inf", "1e999"] {
+            assert!(big_blind(text).is_err(), "{text}");
         }
         assert_eq!(rank_range("K").unwrap(), RankRange(Rank::King, Rank::King));
         assert_eq!(rank_range("t-a").unwrap(), RankRange(Rank::Ten, Rank::Ace));
