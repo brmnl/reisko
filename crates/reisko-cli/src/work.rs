@@ -334,10 +334,15 @@ fn unfinished(directory: &Path, names: &[String]) -> bool {
             .is_ok_and(|text| text.is_empty())
 }
 
-/// Takes over the lock file of a directory that holds nothing else, if the
-/// file is empty: see [`unfinished`]. The lock is taken first, so a run
-/// that is writing the mark at this moment keeps the directory. Then the
-/// mark is written. Returns `None` for any other file.
+/// Takes the lock of a directory that holds nothing but a file `lock`, if
+/// the file is empty or has the mark. The lock is taken first, so a run
+/// that is writing the mark at this moment keeps the directory. An empty
+/// file then gets the mark: see [`unfinished`]. Returns `None` for any
+/// other file.
+///
+/// Another run can have taken the directory while this one waited for the
+/// lock. The file has the mark then, and the directory can hold a job. So
+/// the caller looks at the directory again with the lock held.
 fn finish_lock(directory: &Path) -> Result<Option<File>, CliError> {
     let path = directory.join(LOCK_FILE);
     let Ok(file) = open_regular(&path, true) else {
@@ -519,6 +524,15 @@ fn still_ours(directory: &Path, lock: &File) -> Result<(), CliError> {
     })
 }
 
+/// Writes a file of a work directory whose lock a run holds. Nothing is
+/// written into a directory that is not the one of the run any more: see
+/// [`still_ours`]. Every file that a run writes into its directory goes
+/// through this function.
+fn write_in(directory: &Path, lock: &File, name: &str, bytes: &[u8]) -> Result<(), CliError> {
+    still_ours(directory, lock)?;
+    write_file(&directory.join(name), bytes)
+}
+
 /// Returns the path of the pack that the name of a work directory stands
 /// for: the path without `.work` at its end. The name is the last part of
 /// the path, also if a separator follows it, as the completion of a shell
@@ -687,6 +701,9 @@ pub(crate) enum Part {
     Missing,
     /// There is a part, but it cannot be used. The text says why.
     Damaged(String),
+    /// A directory has the name of the part. A part cannot take its place,
+    /// so the flop cannot be saved.
+    Blocked,
     /// The flop is solved.
     Valid(Outcome),
 }
@@ -710,9 +727,15 @@ pub(crate) enum Opened {
     /// A work directory with its state.
     Work(Box<WorkDir>),
     /// A directory with the mark and without a state, in which `generate`
-    /// starts over: see [`unstarted`]. Its lock is held. It has the job if
-    /// its file `job.json` can be read.
-    Unstarted(File, Option<Box<Job>>),
+    /// starts over: see [`unstarted`].
+    Unstarted {
+        /// The lock file, with the lock held.
+        lock: File,
+        /// The job, if the file `job.json` of the directory can be read.
+        job: Option<Box<Job>>,
+        /// Whether the directory holds nothing but its lock file.
+        alone: bool,
+    },
 }
 
 /// Returns what a pack of a job states about its origin.
@@ -791,8 +814,11 @@ impl WorkDir {
             let names = match entries(path) {
                 Ok(names) => names,
                 // Another run removed the directory in this moment.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                // The path is not a directory.
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !present(path) => {
+                    continue;
+                }
+                // The path is not a directory. It can be a link that leads
+                // nowhere.
                 Err(_) => return Err(refused(String::from(FOREIGN))),
             };
             if names.is_empty() {
@@ -805,25 +831,26 @@ impl WorkDir {
                     Err(source) => return Err(failed(&path.join(LOCK_FILE), source)),
                 }
             }
-            // Nothing is written into a directory without the mark.
-            let Some(file) = marked_lock(path) else {
-                // A run that was killed while it created the directory
-                // left a lock file without all of its mark, and nothing
-                // else.
-                if unfinished(path, &names)
-                    && let Some(file) = finish_lock(path)?
-                {
-                    lock = Some(file);
-                    break;
-                }
-                // Another run removed the directory in this moment.
-                if !present(path) {
+            // Nothing is written into a directory without the mark. A lock
+            // file that is alone can be empty: a run that was killed while
+            // it created the directory left it so.
+            let found = if names == [LOCK_FILE] {
+                finish_lock(path)?
+            } else {
+                marked_lock(path).map(|file| take(path, file)).transpose()?
+            };
+            let Some(file) = found else {
+                // Another run removed the lock file that was there, or
+                // the directory, in this moment.
+                let listed = names.iter().any(|name| name == LOCK_FILE);
+                if listed && !present(&path.join(LOCK_FILE)) {
                     continue;
                 }
                 return Err(refused(String::from(FOREIGN)));
             };
-            let file = take(path, file)?;
             // The run holds the lock now, so the directory does not change.
+            // It is looked at again: another run can have started a job in
+            // it while this one waited for the lock.
             let names = entries(path).map_err(|source| failed(path, source))?;
             if names.iter().any(|name| name == STATE_FILE) {
                 let reason = match WorkDir::load(path, file) {
@@ -859,12 +886,10 @@ impl WorkDir {
         };
         let text =
             serde_json::to_string_pretty(&state).map_err(|error| refused(error.to_string()))?;
-        still_ours(path, &lock)?;
-        write_file(&path.join(JOB_FILE), job.to_json().as_bytes())?;
+        write_in(path, &lock, JOB_FILE, job.to_json().as_bytes())?;
         // The state is written last. A directory without it is not a work
         // directory yet.
-        still_ours(path, &lock)?;
-        write_file(&path.join(STATE_FILE), text.as_bytes())?;
+        write_in(path, &lock, STATE_FILE, text.as_bytes())?;
         let job_crc = crc32(job.to_json().as_bytes());
         Ok(WorkDir {
             path: path.to_owned(),
@@ -950,7 +975,11 @@ impl WorkDir {
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| Job::parse(&text).ok());
-        Ok(Opened::Unstarted(lock, job.map(Box::new)))
+        Ok(Opened::Unstarted {
+            lock,
+            job: job.map(Box::new),
+            alone: names == [LOCK_FILE],
+        })
     }
 
     /// Returns the error for a directory in which no job can go on, and in
@@ -1023,13 +1052,27 @@ impl WorkDir {
         still_ours(&self.path, &self.lock)
     }
 
+    /// Writes the pack or its report through a temporary file in this
+    /// directory: see [`write_output`]. The directory is checked first, for
+    /// each of the two files on its own, before the temporary file is
+    /// created and before a leftover of its name is removed.
+    pub(crate) fn write_output(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        replace: bool,
+    ) -> Result<(), CliError> {
+        self.check()?;
+        write_output(Some(&self.path), path, bytes, replace)
+    }
+
     /// Returns the path of the directory.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
     /// Returns the path of the part of a flop.
-    fn part_path(&self, flop: [Card; 3]) -> PathBuf {
+    pub(crate) fn part_path(&self, flop: [Card; 3]) -> PathBuf {
         self.path.join(format!("{}{PART_SUFFIX}", flop_name(flop)))
     }
 
@@ -1041,11 +1084,14 @@ impl WorkDir {
 
     /// Looks at the part of a flop. A part that is not a regular file, or
     /// that is larger than a part of the job can be, is not read and counts
-    /// as damaged, so its flop is solved again.
+    /// as damaged, so its flop is solved again. A directory of the name is
+    /// reported as it is: the part of the flop could not replace it.
     pub(crate) fn part(&self, flop: [Card; 3]) -> Part {
         let path = self.part_path(flop);
-        if !present(&path) {
-            return Part::Missing;
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Part::Missing,
+            Ok(found) if found.is_dir() => return Part::Blocked,
+            _ => {}
         }
         match read_file(&path, part_limit(&self.job)) {
             Ok(bytes) => match self.check_part(flop, &bytes) {
@@ -1125,10 +1171,8 @@ impl WorkDir {
             .with_settings(settings)
             .with_exploitability(flop.map(Card::id), outcome.share);
         let bytes = writer.finish(&info).map_err(|error| store(&error))?;
-        // Nothing is written into a directory that is not the one of this
-        // run any more.
-        self.check()?;
-        write_file(&self.part_path(flop), &bytes)
+        let name = format!("{}{PART_SUFFIX}", flop_name(flop));
+        write_in(&self.path, &self.lock, &name, &bytes)
     }
 
     /// Puts the parts of all flops together and returns the bytes of the
@@ -1493,6 +1537,60 @@ mod directory_tests {
     }
 
     #[test]
+    fn every_write_into_the_directory_is_checked_on_its_own() {
+        let directory = scratch("exchanged-files");
+        let work = started(&directory);
+        // The pack goes through the directory while it is the one of the
+        // run.
+        let pack = directory.join("x.pack");
+        work.write_output(&pack, b"a pack", true).unwrap();
+        assert_eq!(fs::read(&pack).unwrap(), b"a pack");
+        let mut names = exchange(&work, &directory);
+        // A file of a user has the name under which this process would
+        // write the report before it renames it.
+        let staging = format!("output.{}.tmp", std::process::id());
+        fs::write(work.path().join(&staging), "not the mark\n").unwrap();
+        names.push(staging);
+        names.sort();
+
+        let moved = "the work directory was moved or replaced while the run used it";
+        let report = directory.join("x.pack.report.json");
+        let error = work.write_output(&report, b"a report", true).unwrap_err();
+        assert!(error.to_string().contains(moved), "{error}");
+        assert!(!report.exists());
+        // The job and the state are written through the same check.
+        for name in [JOB_FILE, STATE_FILE, "4c7dKh.part"] {
+            let error = write_in(work.path(), &work.lock, name, b"new").unwrap_err();
+            assert!(error.to_string().contains(moved), "{name}: {error}");
+        }
+        untouched(&work, &names);
+    }
+
+    #[test]
+    fn a_file_is_the_same_file_only_under_its_own_name() {
+        let directory = scratch("same-file");
+        let (first, second) = (directory.join("first"), directory.join("second"));
+        fs::write(&first, "text").unwrap();
+        fs::write(&second, "text").unwrap();
+        let open = File::open(&first).unwrap();
+        assert!(same_file(&open, &first));
+        assert!(!same_file(&open, &directory.join("missing")));
+        // On Unix the file is known by its number. Elsewhere only the kind
+        // of the entry is seen.
+        #[cfg(unix)]
+        {
+            assert!(!same_file(&open, &second));
+            // A hard link is the same file under another name: this is
+            // what the check cannot tell apart.
+            let link = directory.join("link");
+            fs::hard_link(&first, &link).unwrap();
+            assert!(same_file(&open, &link));
+        }
+        assert!(open_regular(&first, false).is_ok());
+        assert!(open_regular(&directory, false).is_err());
+    }
+
+    #[test]
     fn a_run_removes_nothing_from_a_directory_that_was_exchanged() {
         let directory = scratch("exchanged-removal");
         let work = started(&directory);
@@ -1587,6 +1685,9 @@ mod directory_tests {
         let lock = finish_lock(&work).unwrap().unwrap();
         assert_eq!(fs::read_to_string(work.join("lock")).unwrap(), MARK);
         drop(lock);
+        // A lock file that is alone and has the mark is taken too. The
+        // caller then looks at the directory again.
+        assert!(finish_lock(&work).unwrap().is_some());
         // A lock file with other bytes, or next to another file, is not.
         assert!(!unfinished(&work, &entries(&work).unwrap()));
         fs::write(work.join("lock"), "reisko").unwrap();

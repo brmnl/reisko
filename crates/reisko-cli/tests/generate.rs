@@ -1611,6 +1611,18 @@ fn a_lock_that_is_not_a_regular_file_is_not_opened() -> TestResult {
         assert_eq!(fs::read_to_string(&marked)?, MARK);
     }
 
+    // A work directory that is a link to nothing is no work directory, and
+    // it is not in use by anyone. Nothing is created where it leads.
+    let pack = directory.join("nowhere.pack");
+    let work = with_suffix(&pack, ".work");
+    std::os::unix::fs::symlink(elsewhere.join("missing"), &work)?;
+    let run = generate(TINY, &pack, "")?;
+    refused(&run, 1, foreign);
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    assert!(fs::symlink_metadata(&work)?.is_symlink());
+    assert_eq!(files(&elsewhere)?, ["marked"]);
+    assert!(!pack.exists());
+
     // A pipe of the name `lock`: a command that opened it would wait for a
     // writer and never end.
     let pack = directory.join("pipe.pack");
@@ -1649,10 +1661,12 @@ fn the_check_of_the_output_follows_no_link() -> TestResult {
 
     // A link waits at the name of the file that checks the output: the
     // temporary name of the report next to the pack. The run creates that
-    // file, and it removes the link first. The pack and the report
-    // themselves come from the work directory here, so no other temporary
-    // name next to the pack is opened.
-    let script = "ln -s \"$VICTIM\" \"$PACK.report.json.$$.tmp\"";
+    // file, and it removes the link first. A second link waits at the
+    // temporary name of the pack. The pack comes from the work directory
+    // here, so the run does not write under that name. It removes the name
+    // at its end, as a leftover of its number, and does not follow it.
+    let script = "ln -s \"$VICTIM\" \"$PACK.report.json.$$.tmp\" && \
+                  ln -s \"$VICTIM\" \"$PACK.$$.tmp\"";
     let pack_text = pack.to_string_lossy();
     let output = after_script(
         script,
@@ -1661,7 +1675,7 @@ fn the_check_of_the_output_follows_no_link() -> TestResult {
     )?;
     let stderr = String::from_utf8(output.stderr)?;
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    // Nothing was written through the link, and the link is gone.
+    // Nothing was written through a link, and both links are gone.
     assert_eq!(fs::read_to_string(&victim)?, "kept");
     assert_eq!(files(&out)?, ["tiny.pack", "tiny.pack.report.json"]);
     Ok(())
@@ -1872,33 +1886,47 @@ fn a_work_directory_that_is_exchanged_stops_the_run() -> TestResult {
 fn the_pack_and_the_work_directory_are_kept_apart() -> TestResult {
     let directory = directory("places")?;
     let inside = "is inside the work directory; give a path outside of it with --out";
-    let cases: [(&str, &str, &str); 6] = [
+    let up = "the path goes up with `..` from a directory that does not exist";
+    let cases: [(&str, &str, &str, &str); 7] = [
         // A pack under a name that the run owns in its work directory.
-        ("w/state.json", "w", "the path of the pack"),
-        ("w/lock", "w", "the path of the pack"),
-        ("w/deep/x.pack", "w", "the path of the pack"),
-        // The same place, written in another way.
-        ("d/x.pack", "d/sub/../x.pack", "has the path of the pack"),
+        ("w/state.json", "w", "the path of the pack", ""),
+        ("w/lock", "w", "the path of the pack", ""),
+        ("w/deep/x.pack", "w", "the path of the pack", ""),
+        // The same place, written in another way. Where a path leads that
+        // goes up from a directory that is not there is not known.
+        (
+            "d/x.pack",
+            "d/sub/../x.pack",
+            "has the path of the pack",
+            up,
+        ),
+        ("d/x.pack", "d/./x.pack", "has the path of the pack", ""),
         // A work directory below the pack or its report.
-        ("x.pack", "x.pack/sub", "is below the path of the pack"),
+        ("x.pack", "x.pack/sub", "is below the path of the pack", ""),
         (
             "x.pack",
             "x.pack.report.json/sub",
             "is below the path of the report of the pack",
+            "",
         ),
     ];
-    for (out, work, reason) in cases {
+    for (out, work, with_directories, without) in cases {
         for made in [false, true] {
             // With the directories in place, and without them.
             if made {
                 fs::create_dir_all(directory.join("w/deep"))?;
-                fs::create_dir_all(directory.join("d"))?;
+                fs::create_dir_all(directory.join("d/sub"))?;
             }
+            let reason = if made || without.is_empty() {
+                with_directories
+            } else {
+                without
+            };
             let before = files(&directory)?;
             let (out, work) = (directory.join(out), directory.join(work));
             let run = generate_in(TINY, &out, Some(&work), "")?;
             refused(&run, 1, reason);
-            if reason.starts_with("the path") {
+            if reason.starts_with("the path of") {
                 refused(&run, 1, inside);
             }
             // Nothing was solved and nothing was created.
@@ -1919,6 +1947,20 @@ fn the_pack_and_the_work_directory_are_kept_apart() -> TestResult {
         let run = generate_in(TINY, &real.join("x.pack"), Some(&work), "")?;
         refused(&run, 1, "has the path of the pack");
         assert_eq!(files(&real)?.len(), 0);
+
+        // A path that goes up from a directory that does not exist, and
+        // then through a link to the work directory. With the flag the run
+        // would write its pack under the name of one of its parts, and
+        // remove it with its own files.
+        fs::create_dir_all(real.join("w"))?;
+        let work = directory.join("missing/../link/w");
+        let pack = real.join("w").join("4c7dKh.part");
+        let run = generate_in(TINY, &pack, Some(&work), "--overwrite")?;
+        refused(&run, 1, up);
+        assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+        assert!(!directory.join("missing").exists());
+        assert_eq!(files(&real.join("w"))?.len(), 0);
+        fs::remove_dir(real.join("w"))?;
     }
 
     // `resume` refuses a pack inside its work directory too, also with the
@@ -2071,30 +2113,20 @@ fn a_job_whose_pack_is_in_place_is_finished_without_a_solve() -> TestResult {
     assert_eq!(output["work"], json!(work.to_string_lossy()));
     assert_eq!(files(&work)?.len(), 6);
 
-    // A pack of another date, or one whose report does not agree with it,
-    // is not the output of the job. It is treated as any file at the path.
-    let other = directory.join("other.pack");
-    let arguments: Vec<String> = ["generate", TINY, "--out"]
-        .iter()
-        .map(|text| (*text).to_owned())
-        .chain([other.to_string_lossy().into_owned()])
-        .chain(["--date", "2027-01-01", "--threads", "2"].map(String::from))
-        .collect();
-    let texts: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    assert_eq!(common::reisko_args(&texts)?.status, Some(0));
-    fs::copy(&other, &pack)?;
-    refused(&resume(&work, "--keep-work")?, 1, "exists already");
-    fs::write(&pack, &whole_pack)?;
-    fs::copy(
-        with_suffix(&other, ".report.json"),
-        with_suffix(&pack, ".report.json"),
+    // A pack whose report does not agree with it is not the output of the
+    // job. It is treated as any file at the path.
+    let report = with_suffix(&pack, ".report.json");
+    let own_report = fs::read(&report)?;
+    fs::write(
+        &report,
+        String::from_utf8(own_report)?.replace(DATE, "2027-01-01"),
     )?;
     refused(&resume(&work, "--keep-work")?, 1, "exists already");
     // With the flag both are written again from the parts.
     let output = result(&resume(&work, "--overwrite")?)?;
     assert_eq!(output["flops"]["solved_in_this_run"], json!(0));
     assert_eq!(fs::read(&pack)?, whole_pack);
-    assert_eq!(fs::read(with_suffix(&pack, ".report.json"))?, whole_report);
+    assert_eq!(fs::read(&report)?, whole_report);
 
     // Without a state and without the pack of the job, nothing was solved.
     let pack = directory.join("none.pack");
@@ -2198,27 +2230,27 @@ fn a_link_that_leads_nowhere_is_not_replaced_without_a_flag() -> TestResult {
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
-fn the_name_of_the_job_file_is_checked_before_a_file_is_created() -> TestResult {
-    use std::os::unix::fs::PermissionsExt;
+fn the_name_of_the_job_file_is_checked_before_the_path_of_the_pack() -> TestResult {
     let directory = directory("name-first")?;
     let job = directory.join("a\tjob.json");
     fs::copy(TINY, &job)?;
-    // No file can be created next to the pack. The name of the job file is
-    // refused all the same, and it is what the error is about.
-    let locked = directory.join("read-only");
-    fs::create_dir_all(&locked)?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
-    let run = generate(&job.to_string_lossy(), &locked.join("tiny.pack"), "")?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    // The directory of the pack does not exist, so the check of the path
+    // of the pack fails too. The name of the job file comes first, and it
+    // is what the error is about. The file that checks the path is created
+    // after both.
+    let pack = directory.join("missing").join("tiny.pack");
+    let run = generate(&job.to_string_lossy(), &pack, "")?;
     refused(
         &run,
         1,
         "a\\tjob.json: the name of the job file must have 1 to 230 bytes",
     );
     assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
-    assert_eq!(files(&locked)?.len(), 0);
+    assert_eq!(files(&directory)?, ["a\tjob.json"]);
+    // With a name that passes, the path of the pack is what is refused.
+    let run = generate(TINY, &pack, "")?;
+    refused(&run, 1, "the directory of the pack does not exist");
     Ok(())
 }
 
@@ -2297,6 +2329,264 @@ fn a_run_that_is_killed_is_finished_by_resume() -> TestResult {
         fs::read(with_suffix(&pack, ".report.json"))?,
         fs::read(with_suffix(&whole, ".report.json"))?
     );
+    assert!(!work.exists());
+    Ok(())
+}
+
+#[test]
+fn a_pack_of_another_run_is_not_taken_for_the_output_of_the_job() -> TestResult {
+    let directory = directory("other-run")?;
+    // A work directory of the tiny job with two solved flops.
+    let pack = directory.join("own.pack");
+    let report = with_suffix(&pack, ".report.json");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 2")?)?;
+    let before = files(&work)?;
+    assert_eq!(before.len(), 5);
+    let parts = [
+        fs::read(work.join("4c7dKh.part"))?,
+        fs::read(work.join("3c8d8h.part"))?,
+    ];
+
+    // Three other runs, each with a pack and a report that agree with each
+    // other. Each differs from the job of the work directory in one thing
+    // only: the date, the name of the job file, or the ranges under the
+    // same name of the job.
+    let run_of = |job: &Path, out: &Path, date: &str| -> TestResult {
+        let (job, out) = (job.to_string_lossy(), out.to_string_lossy());
+        let all = [
+            "generate",
+            &job,
+            "--out",
+            &out,
+            "--date",
+            date,
+            "--threads",
+            "2",
+        ];
+        assert_eq!(common::reisko_args(&all)?.status, Some(0));
+        Ok(())
+    };
+    let named = directory.join("named");
+    let ranged = directory.join("ranged");
+    fs::create_dir_all(&named)?;
+    fs::create_dir_all(&ranged)?;
+    fs::copy(TINY, named.join("other-name.json"))?;
+    let changed = TINY_TEXT.replace("\"QQ-JJ, AQs\"", "\"QQ-TT, AQs\"");
+    assert_ne!(changed, TINY_TEXT);
+    fs::write(ranged.join("tiny.json"), changed)?;
+    let others = [
+        ("date", std::path::PathBuf::from(TINY), "2027-01-01"),
+        ("name", named.join("other-name.json"), DATE),
+        ("ranges", ranged.join("tiny.json"), DATE),
+    ];
+    for (what, job, date) in others {
+        let other = directory.join(format!("{what}.pack"));
+        run_of(&job, &other, date)?;
+        // The pack and the report of the other run are at the path of the
+        // pack of the work directory.
+        fs::copy(&other, &pack)?;
+        fs::copy(with_suffix(&other, ".report.json"), &report)?;
+        // They pass the checks of a pack with its report.
+        let verified = common::reisko_args(&["verify", &pack.to_string_lossy(), "--sample", "0"])?;
+        assert_eq!(verified.status, Some(0), "{what}: {verified:?}");
+
+        // `resume` does not take them for the output of its job: it does
+        // not finish, and it leaves the directory with its parts.
+        let run = resume(&work, "")?;
+        refused(&run, 1, "exists already; give --overwrite to replace it");
+        assert_eq!(run.stderr.lines().count(), 1, "{what}: {run:?}");
+        assert_eq!(files(&work)?, before, "{what}");
+        assert_eq!(fs::read(work.join("4c7dKh.part"))?, parts[0], "{what}");
+        assert_eq!(fs::read(work.join("3c8d8h.part"))?, parts[1], "{what}");
+        assert_eq!(fs::read(&pack)?, fs::read(&other)?, "{what}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_directory_with_nothing_but_its_lock_is_not_finished_by_a_guess() -> TestResult {
+    let directory = directory("lock-only")?;
+    let (whole_pack, _) = uninterrupted(&directory)?;
+
+    // What a run leaves that is stopped at the very end of the removal:
+    // the complete pack with its report, and a directory with the lock
+    // file. The directory does not say which job it was for.
+    let pack = directory.join("last.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "")?)?;
+    fs::create_dir_all(&work)?;
+    fs::write(work.join("lock"), MARK)?;
+    let run = resume(&work, "")?;
+    let message = format!(
+        "error: {}: the directory holds nothing but its lock file, and {} exists; a run may \
+         have written that pack and stopped while it removed the directory; check the pack with \
+         `reisko verify`, and remove the directory if the pack is complete\n",
+        work.to_string_lossy(),
+        pack.to_string_lossy()
+    );
+    assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+    assert_eq!(run.stderr, message);
+    // Nothing is removed and nothing is written.
+    assert_eq!(files(&work)?, ["lock"]);
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    // `generate` does not replace the pack, and says so.
+    refused(&generate(TINY, &pack, "")?, 1, "exists already");
+    assert_eq!(files(&work)?, ["lock"]);
+
+    // Without anything at the path of the pack, the directory is one in
+    // which no flop was solved.
+    fs::remove_file(&pack)?;
+    let run = resume(&work, "")?;
+    refused(
+        &run,
+        1,
+        "the directory has no state.json and holds no solved flop",
+    );
+    Ok(())
+}
+
+#[test]
+fn a_run_that_waited_for_an_empty_lock_looks_at_the_directory_again() -> TestResult {
+    let directory = directory("empty-lock-race")?;
+    // The files of a run of the tiny job that solved one flop.
+    let first = directory.join("first.pack");
+    let first_work = with_suffix(&first, ".work");
+    result(&generate(TINY, &first, "--max-flops 1")?)?;
+    let names = ["4c7dKh.part", "job.json", "state.json"];
+    // Another job, which a second run starts in the same directory.
+    let quick = directory.join("quick.json");
+    fs::write(
+        &quick,
+        TINY_TEXT.replace("\"name\": \"tiny\"", "\"name\": \"quick\""),
+    )?;
+    let quick = quick.to_string_lossy().into_owned();
+    let second = directory.join("second.pack");
+
+    let other_job = "the directory holds another job, tiny";
+    let in_use = "the work directory is in use by another run";
+    let mut seen = 0;
+    for attempt in 0..12_u64 {
+        // A directory with nothing but an empty lock file. This test is
+        // the first run: it holds the lock, as a run does that takes such
+        // a directory.
+        let work = directory.join(format!("shared-{attempt}.work"));
+        fs::create_dir(&work)?;
+        let work_text = work.to_string_lossy().into_owned();
+        let mut lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(work.join("lock"))?;
+        lock.try_lock()?;
+        // The second run finds the empty lock file and waits for the lock.
+        let child = start(
+            &["generate", &quick, "--work", &work_text, "--max-flops", "1"],
+            &second,
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(40 + 20 * (attempt % 8)));
+        // The first run writes the mark, starts its job, solves a flop and
+        // ends.
+        std::io::Write::write_all(&mut lock, MARK.as_bytes())?;
+        for name in names {
+            fs::copy(first_work.join(name), work.join(name))?;
+        }
+        drop(lock);
+        let (status, stderr) = ended(child)?;
+
+        // Whatever the timing, the second run does not take the directory:
+        // it sees the job of the first run, or the lock that is held.
+        assert_eq!(status, Some(1), "{stderr}");
+        assert!(!stderr.contains("cannot be used"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(other_job) || stderr.contains(in_use),
+            "{stderr}"
+        );
+        assert_eq!(
+            files(&work)?,
+            ["4c7dKh.part", "job.json", "lock", "state.json"]
+        );
+        for name in names {
+            assert_eq!(fs::read(work.join(name))?, fs::read(first_work.join(name))?);
+        }
+        assert!(!second.exists());
+        if stderr.contains(other_job) {
+            seen += 1;
+        }
+        if seen == 3 {
+            break;
+        }
+    }
+    assert!(seen > 0, "no attempt got past the lock");
+    Ok(())
+}
+
+#[test]
+fn a_directory_with_the_name_of_a_part_stops_the_run_before_it_solves() -> TestResult {
+    let directory = directory("part-directory")?;
+    let (whole_pack, _) = uninterrupted(&directory)?;
+    let pack = directory.join("blocked.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+
+    // A directory has the name of the part of a flop that is still to
+    // solve. A part cannot take its place. The run says so before it
+    // solves anything, and not after the solve of the flop.
+    let in_the_way = work.join("3c8d8h.part");
+    fs::create_dir(&in_the_way)?;
+    for _ in 0..2 {
+        let run = resume(&work, "")?;
+        let message = format!(
+            "error: {}: a directory has the name of the part of the flop 3c8d8h, so the part \
+             cannot be written; remove the directory\n",
+            in_the_way.to_string_lossy()
+        );
+        assert_eq!((run.status, run.stdout.as_str()), (Some(1), ""));
+        assert_eq!(run.stderr, message);
+        assert_eq!(
+            files(&work)?,
+            [
+                "3c8d8h.part",
+                "4c7dKh.part",
+                "job.json",
+                "lock",
+                "state.json"
+            ]
+        );
+    }
+    // Without the directory the job goes on.
+    fs::remove_dir(&in_the_way)?;
+    result(&resume(&work, "")?)?;
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    Ok(())
+}
+
+#[test]
+fn a_strict_resume_of_a_pack_in_place_says_that_the_pack_is_there() -> TestResult {
+    let directory = directory("strict-in-place")?;
+    let job = job_with_a_miss(&directory)?;
+    let pack = directory.join("miss.pack");
+    let work = with_suffix(&pack, ".work");
+    // A run without the flag writes the pack with the flop that missed.
+    let first = result(&generate(&job, &pack, "--keep-work")?)?;
+    let missed = list(&first, "/flops/missed")?;
+    let flop = missed
+        .first()
+        .and_then(Value::as_str)
+        .ok_or("a flop that missed")?;
+    let written = fs::read(&pack)?;
+
+    let run = resume(&work, "--strict")?;
+    let reason = format!("miss.pack: the pack is complete, and its flop {flop} reached");
+    refused(&run, 1, &reason);
+    refused(&run, 1, "with --strict the work directory");
+    assert!(!run.stderr.contains("no pack is written"), "{run:?}");
+    // The pack and the work directory are as they were.
+    assert_eq!(fs::read(&pack)?, written);
+    assert_eq!(files(&work)?.len(), 6);
+    // Without the flag the job is finished.
+    let output = result(&resume(&work, "")?)?;
+    assert_eq!(output["flops"]["missed"], first["flops"]["missed"]);
     assert!(!work.exists());
     Ok(())
 }
