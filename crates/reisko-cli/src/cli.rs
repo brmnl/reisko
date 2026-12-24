@@ -234,19 +234,22 @@ pub(crate) enum Command {
     Sample(Box<SampleArgs>),
     /// Measure speed and memory on this machine
     ///
-    /// The cases are the reference subgames of docs/BENCHMARKS.md, a river,
-    /// a turn and a flop of a single-raised pot between the button and the
-    /// big blind at 100 big blinds, and lookups in a pack. Without --case
-    /// all of them run.
+    /// The cases are the subgames of docs/BENCHMARKS.md and lookups in a
+    /// pack. The subgames are one hand of a single-raised pot between the
+    /// button and the big blind at 100 big blinds. The cases that start
+    /// with reference- are the reference game of the speed targets, with
+    /// one raise per street. river, turn and flop are the same hand with
+    /// the default tree, the flop without raises. They were measured before
+    /// the reference game. Without --case all cases run.
     ///
-    /// A subgame is solved to the target of 0.3 percent of the pot, and the
-    /// iterations and the time are reported. With --quick only the river is
-    /// solved. For the turn and the flop a few iterations and one check of
-    /// the exploitability are timed. A quick run takes less than a minute.
+    /// A subgame is solved to --target, and the iterations and the time are
+    /// reported. With --quick only the rivers are solved. For the turns and
+    /// the flops a few iterations and one check of the exploitability are
+    /// timed. A quick run takes less than a minute.
     ///
     /// A subgame that needs more memory than --memory-limit is not run, and
-    /// the result says what it needs. The flop needs about 3 GB, so it does
-    /// not run with the default limit.
+    /// the result says what it needs. The flops need 1.5 GB to 15.4 GB, so
+    /// they do not run with the default limit.
     ///
     /// The result states the processor, the logical processors and the
     /// memory of the machine.
@@ -405,11 +408,19 @@ pub(crate) struct MergeArgs {
 /// A case of `bench`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum BenchCase {
-    /// The river subgame.
+    /// The river of the reference game.
+    ReferenceRiver,
+    /// The turn of the reference game.
+    ReferenceTurn,
+    /// The flop of the reference game.
+    ReferenceFlop,
+    /// The flop of the reference game without raises.
+    ReferenceFlopNoRaises,
+    /// The river subgame with the default tree.
     River,
-    /// The turn subgame.
+    /// The turn subgame with the default tree.
     Turn,
-    /// The flop subgame.
+    /// The flop subgame with the default tree without raises.
     Flop,
     /// Lookups in a pack.
     Lookup,
@@ -424,8 +435,25 @@ pub(crate) struct BenchArgs {
 
     /// Case to run [default: all]
     ///
-    /// The flag can be given more than once.
-    #[arg(long = "case", value_name = "CASE", value_enum, verbatim_doc_comment)]
+    /// The flag can be given more than once. The cases are:
+    ///
+    ///   reference-river           the river of the reference game
+    ///   reference-turn            the turn of the reference game
+    ///   reference-flop            the flop of the reference game
+    ///   reference-flop-no-raises  the same flop without raises
+    ///   river                     the river with the default tree
+    ///   turn                      the turn with the default tree
+    ///   flop                      the flop with the default tree, without raises
+    ///   lookup                    lookups in a pack
+    // The names are listed here, because the list that clap adds to the
+    // short help would be wider than a terminal.
+    #[arg(
+        long = "case",
+        value_name = "CASE",
+        value_enum,
+        hide_possible_values = true,
+        verbatim_doc_comment
+    )]
     pub(crate) cases: Vec<BenchCase>,
 
     /// Number of threads that work on a subgame [default: all cores]
@@ -436,6 +464,16 @@ pub(crate) struct BenchArgs {
         value_parser = clap::value_parser!(u32).range(1..=1024),
     )]
     pub(crate) threads: Option<u32>,
+
+    /// Target exploitability of a solve as a share of the pot
+    #[arg(
+        long,
+        value_name = "SHARE",
+        default_value = "0.003",
+        allow_negative_numbers = true,
+        value_parser = parse::target,
+    )]
+    pub(crate) target: f64,
 
     /// Largest memory of the solve of a subgame
     ///

@@ -52,6 +52,9 @@
 //! [`Subgame::with_storage`] selects [`Storage::Compact`], which needs a
 //! little more than half the memory and more time per iteration.
 //!
+//! The module [`mod@reference`] defines the reference game that the speed
+//! targets of the project refer to.
+//!
 //! The crate is pure: it does no I/O, uses no randomness and has no global
 //! state. The same subgame and settings always give the same result.
 //!
@@ -89,6 +92,7 @@ mod control;
 mod error;
 mod hands;
 mod live;
+pub mod reference;
 mod simplify;
 mod solver;
 mod store;

@@ -1,10 +1,11 @@
 //! The command `bench`: measure speed and memory on this machine.
 //!
-//! The cases are the reference subgames of `docs/BENCHMARKS.md` and a
-//! lookup in a pack. All three subgames are a single-raised pot between the
-//! button and the big blind at 100 big blinds: a pot of 550 chips and 9,750
-//! chips behind, with a big blind of 100 chips. They are the subgames of
-//! the criterion benchmark `targets` of `reisko-postflop`.
+//! The cases are the subgames of `docs/BENCHMARKS.md` and a lookup in a
+//! pack. The subgames are those of the module `reference` of
+//! `reisko-postflop`: the reference game of the speed targets, and the
+//! subgames with the default tree that were measured before it. The
+//! criterion benchmark `targets` of `reisko-postflop` takes them from the
+//! same module.
 //!
 //! This module reads the clock to time the cases. It reads `/proc/cpuinfo`,
 //! `/proc/meminfo` and `/proc/self/status` to state the machine and the
@@ -17,14 +18,14 @@ use std::time::Instant;
 
 use reisko_cards::{Card, canonical_flops};
 use reisko_cfr::Discount;
-use reisko_postflop::{SolveOptions, Solver, Subgame};
-use reisko_ranges::HandRange;
+use reisko_postflop::reference::ReferenceSubgame;
+use reisko_postflop::{SolveOptions, Solver};
 use reisko_reader::PackReader;
 use reisko_store::{
     BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, PackInfo, PackWriter, Precision, ValueBlock,
     hands,
 };
-use reisko_tree::{BetTree, Position, Street, TreeConfig};
+use reisko_tree::{Position, Street};
 use serde::Serialize;
 
 use crate::SCHEMA;
@@ -35,17 +36,20 @@ use crate::generate::threads;
 use crate::packs::{line, percent};
 use crate::work::{flop_name, shown};
 
-/// The range of the big blind after a call of a button raise.
-const BIG_BLIND: &str = "22-99, A2s-A9s, K2s+, Q5s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, \
-                         A2o-AJo, K8o+, Q9o+, J9o+, T9o, 98o";
-
-/// The range of a button raise.
-const BUTTON: &str = "22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 53s+, A2o+, \
-                      K8o+, Q9o+, J9o+, T8o+, 98o";
-
-/// The pot and the chips behind of the reference subgames.
-const POT: u32 = 550;
-const STACK: u32 = 9_750;
+/// The cases with a subgame, in the order in which they run: the reference
+/// game first, then the subgames with the default tree.
+const SUBGAMES: [(BenchCase, ReferenceSubgame); 7] = [
+    (BenchCase::ReferenceRiver, ReferenceSubgame::River),
+    (BenchCase::ReferenceTurn, ReferenceSubgame::Turn),
+    (BenchCase::ReferenceFlop, ReferenceSubgame::Flop),
+    (
+        BenchCase::ReferenceFlopNoRaises,
+        ReferenceSubgame::FlopWithoutRaises,
+    ),
+    (BenchCase::River, ReferenceSubgame::DefaultTreeRiver),
+    (BenchCase::Turn, ReferenceSubgame::DefaultTreeTurn),
+    (BenchCase::Flop, ReferenceSubgame::DefaultTreeFlop),
+];
 
 /// The iterations that are timed when a case is not solved to the target.
 const TIMED_ITERATIONS: u64 = 2;
@@ -95,14 +99,19 @@ struct Machine {
     memory_bytes: Option<u64>,
 }
 
-/// One reference subgame.
+/// One subgame.
 #[derive(Debug, Serialize)]
 struct SubgameCase {
     case: &'static str,
     board: String,
     tree: &'static str,
     nodes: usize,
+    /// The pot at the start of the subgame and the chips that each player
+    /// has behind.
+    pot: u32,
+    stack: u32,
     hands: Hands,
+    weights: Weights,
     /// The memory of the stored values of a solve.
     memory_bytes: u64,
     /// Why the case was not run. `None` if it was.
@@ -125,6 +134,14 @@ struct SubgameCase {
 struct Hands {
     out_of_position: usize,
     in_position: usize,
+}
+
+/// The sum of the weights of the hands of each player on the board. A hand
+/// that the player always holds has the weight 1.
+#[derive(Debug, Serialize)]
+struct Weights {
+    out_of_position: f64,
+    in_position: f64,
 }
 
 /// A solve to the target.
@@ -154,42 +171,6 @@ struct LookupCase {
     values_microseconds: f64,
 }
 
-/// A reference subgame before it is set up.
-struct Reference {
-    case: BenchCase,
-    name: &'static str,
-    board: &'static str,
-    tree: &'static str,
-    config: TreeConfig,
-}
-
-/// Returns the reference subgames.
-fn references() -> [Reference; 3] {
-    [
-        Reference {
-            case: BenchCase::River,
-            name: "river",
-            board: "Ks 7d 4c 3h 2s",
-            tree: "default: two bet sizes, two raise sizes, all-in, three raises",
-            config: TreeConfig::new(Street::River, POT, STACK),
-        },
-        Reference {
-            case: BenchCase::Turn,
-            name: "turn",
-            board: "Ks 7d 4c 3h",
-            tree: "default: two bet sizes, two raise sizes, all-in, three raises",
-            config: TreeConfig::new(Street::Turn, POT, STACK),
-        },
-        Reference {
-            case: BenchCase::Flop,
-            name: "flop",
-            board: "Ks 7d 4c",
-            tree: "two bet sizes and all-in, no raises",
-            config: TreeConfig::new(Street::Flop, POT, STACK).with_max_raises(0),
-        },
-    ]
-}
-
 /// Runs the cases that were asked for.
 pub(crate) fn bench(args: &BenchArgs) -> Result<BenchOutput, CliError> {
     let wanted = |case: BenchCase| args.cases.is_empty() || args.cases.contains(&case);
@@ -204,9 +185,9 @@ pub(crate) fn bench(args: &BenchArgs) -> Result<BenchOutput, CliError> {
         None
     };
     let mut subgames = Vec::new();
-    for reference in references() {
-        if wanted(reference.case) {
-            subgames.push(subgame_case(&reference, args, threads)?);
+    for (case, reference) in SUBGAMES {
+        if wanted(case) {
+            subgames.push(subgame_case(reference, args, threads)?);
         }
     }
     let lookup = match &directory {
@@ -227,40 +208,38 @@ pub(crate) fn bench(args: &BenchArgs) -> Result<BenchOutput, CliError> {
     })
 }
 
-/// Returns the error of a reference that cannot be set up. That would be a
-/// mistake in this module.
-fn broken(error: &dyn std::fmt::Display) -> CliError {
-    CliError::Store(format!("a reference subgame cannot be set up: {error}"))
-}
-
-/// Sets up a reference subgame and solves or times it.
+/// Sets up a subgame and solves or times it.
 ///
-/// The river is always solved to the target. The turn and the flop are
-/// solved to the target unless the run is quick. A quick run times a few
-/// iterations and one check of the exploitability instead. A subgame that
-/// needs more than the memory limit is not run.
+/// A river is always solved to the target. A turn and a flop are solved to
+/// the target unless the run is quick. A quick run times a few iterations
+/// and one check of the exploitability instead. A subgame that needs more
+/// than the memory limit is not run.
 fn subgame_case(
-    reference: &Reference,
+    reference: ReferenceSubgame,
     args: &BenchArgs,
     threads: usize,
 ) -> Result<SubgameCase, CliError> {
-    let board = Card::parse_list(reference.board).map_err(|error| broken(&error))?;
-    let range = |notation: &str| -> Result<Vec<([Card; 2], f64)>, CliError> {
-        let range: HandRange = notation.parse().map_err(|error| broken(&error))?;
-        Ok(range.iter().collect())
-    };
-    let tree = BetTree::build(&reference.config).map_err(|error| broken(&error))?;
-    let nodes = tree.len();
-    let subgame = Subgame::new(&board, &range(BIG_BLIND)?, &range(BUTTON)?, tree)
-        .map_err(|error| broken(&error))?;
+    // A subgame that cannot be set up would be a mistake in the module of
+    // the reference game.
+    let subgame = reference
+        .subgame()
+        .map_err(|error| CliError::Store(error.to_string()))?;
+    let config = subgame.tree().config();
+    let weight = |position: Position| subgame.weights(position).iter().sum::<f64>();
     let mut case = SubgameCase {
-        case: reference.name,
-        board: board.iter().map(ToString::to_string).collect(),
-        tree: reference.tree,
-        nodes,
+        case: reference.name(),
+        board: subgame.board().iter().map(ToString::to_string).collect(),
+        tree: reference.tree(),
+        nodes: subgame.tree().len(),
+        pot: config.starting_pot(),
+        stack: config.effective_stack(),
         hands: Hands {
             out_of_position: subgame.hands(Position::OutOfPosition).len(),
             in_position: subgame.hands(Position::InPosition).len(),
+        },
+        weights: Weights {
+            out_of_position: weight(Position::OutOfPosition),
+            in_position: weight(Position::InPosition),
         },
         memory_bytes: subgame.memory_bytes(),
         skipped: None,
@@ -277,7 +256,7 @@ fn subgame_case(
         return Ok(case);
     }
     let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(threads);
-    if args.quick && reference.case != BenchCase::River {
+    if args.quick && reference.street() != Street::River {
         let start = Instant::now();
         solver.run(TIMED_ITERATIONS);
         let run = start.elapsed().as_secs_f64();
@@ -287,7 +266,7 @@ fn subgame_case(
         case.seconds_per_check = Some(start.elapsed().as_secs_f64());
         case.seconds_per_iteration = Some(run / count(TIMED_ITERATIONS));
     } else {
-        let options = SolveOptions::new();
+        let options = SolveOptions::new().with_target(args.target);
         let start = Instant::now();
         let reached = solver.solve(&options);
         let seconds = start.elapsed().as_secs_f64();
@@ -569,6 +548,66 @@ fn time_text(time: f64) -> String {
     format!("{value:.decimals$}")
 }
 
+impl SubgameCase {
+    /// Writes the case as text.
+    fn write(&self, text: &mut String) {
+        line(
+            text,
+            format_args!(
+                "{}: board {}, pot {} and {} behind, {} and {} hands, {} nodes, {} of stored \
+                 values",
+                self.case,
+                self.board,
+                self.pot,
+                self.stack,
+                self.hands.out_of_position,
+                self.hands.in_position,
+                self.nodes,
+                bytes_text(self.memory_bytes)
+            ),
+        );
+        if let Some(reason) = &self.skipped {
+            line(text, format_args!("  not run: {reason}"));
+        }
+        if let Some(solve) = &self.solve {
+            line(
+                text,
+                format_args!(
+                    "  solved to {} of the pot in {} iterations and {} s, {} s per \
+                     iteration with its checks{}",
+                    percent(solve.exploitability_share),
+                    solve.iterations,
+                    time_text(solve.seconds),
+                    time_text(solve.seconds_per_iteration),
+                    if solve.converged {
+                        ""
+                    } else {
+                        "; the target was not reached"
+                    }
+                ),
+            );
+        }
+        if let (Some(iteration), Some(check)) = (self.seconds_per_iteration, self.seconds_per_check)
+        {
+            line(
+                text,
+                format_args!(
+                    "  {} s per iteration and {} s per check of the exploitability, from \
+                     {TIMED_ITERATIONS} iterations",
+                    time_text(iteration),
+                    time_text(check)
+                ),
+            );
+        }
+        if let Some(peak) = self.peak_memory_bytes {
+            line(
+                text,
+                format_args!("  peak memory of the process so far: {}", bytes_text(peak)),
+            );
+        }
+    }
+}
+
 impl BenchOutput {
     /// Writes the result as text.
     pub(crate) fn text(&self) -> String {
@@ -594,58 +633,7 @@ impl BenchOutput {
             ),
         );
         for case in &self.subgames {
-            line(
-                &mut text,
-                format_args!(
-                    "{}: board {}, {} and {} hands, {} nodes, {} of stored values",
-                    case.case,
-                    case.board,
-                    case.hands.out_of_position,
-                    case.hands.in_position,
-                    case.nodes,
-                    bytes_text(case.memory_bytes)
-                ),
-            );
-            if let Some(reason) = &case.skipped {
-                line(&mut text, format_args!("  not run: {reason}"));
-            }
-            if let Some(solve) = &case.solve {
-                line(
-                    &mut text,
-                    format_args!(
-                        "  solved to {} of the pot in {} iterations and {} s, {} s per \
-                         iteration with its checks{}",
-                        percent(solve.exploitability_share),
-                        solve.iterations,
-                        time_text(solve.seconds),
-                        time_text(solve.seconds_per_iteration),
-                        if solve.converged {
-                            ""
-                        } else {
-                            "; the target was not reached"
-                        }
-                    ),
-                );
-            }
-            if let (Some(iteration), Some(check)) =
-                (case.seconds_per_iteration, case.seconds_per_check)
-            {
-                line(
-                    &mut text,
-                    format_args!(
-                        "  {} s per iteration and {} s per check of the exploitability, from \
-                         {TIMED_ITERATIONS} iterations",
-                        time_text(iteration),
-                        time_text(check)
-                    ),
-                );
-            }
-            if let Some(peak) = case.peak_memory_bytes {
-                line(
-                    &mut text,
-                    format_args!("  peak memory of the process so far: {}", bytes_text(peak)),
-                );
-            }
+            case.write(&mut text);
         }
         if let Some(lookup) = &self.lookup {
             line(
@@ -735,28 +723,21 @@ mod tests {
     }
 
     #[test]
-    fn the_references_are_those_of_the_benchmarks() {
-        // The ranges and the chips of the criterion benchmark of the
-        // postflop solver, which the documentation of the benchmarks
-        // describes.
-        let targets = include_str!("../../reisko-postflop/benches/targets.rs");
-        let joined = |text: &str| text.split_whitespace().collect::<String>();
-        let source = joined(&targets.replace("\\\n", ""));
-        for range in [BIG_BLIND, BUTTON] {
-            assert!(source.contains(&joined(range)), "{range}");
+    fn every_subgame_of_the_reference_module_is_a_case() {
+        use clap::ValueEnum as _;
+
+        // The cases run in the order of the module, and the name of a case
+        // on the command line is the name of its subgame.
+        let subgames: Vec<ReferenceSubgame> =
+            SUBGAMES.iter().map(|(_, subgame)| *subgame).collect();
+        assert_eq!(subgames, ReferenceSubgame::ALL);
+        for (case, subgame) in SUBGAMES {
+            let value = case.to_possible_value().unwrap();
+            assert_eq!(value.get_name(), subgame.name());
         }
-        assert!(targets.contains("const POT: u32 = 550;"));
-        assert!(targets.contains("const STACK: u32 = 9_750;"));
-        let boards: Vec<&str> = references()
-            .iter()
-            .map(|reference| reference.board)
-            .collect();
-        for board in &boards {
-            assert!(targets.contains(&format!("\"{board}\"")), "{board}");
-        }
-        assert!(targets.contains("TreeConfig::new(Street::Flop, POT, STACK).with_max_raises(0)"));
-        for range in [BIG_BLIND, BUTTON] {
-            assert!(range.parse::<HandRange>().is_ok());
-        }
+        // The lookups are the only case without a subgame.
+        let cases = BenchCase::value_variants();
+        assert_eq!(cases.len(), SUBGAMES.len() + 1);
+        assert_eq!(cases.last(), Some(&BenchCase::Lookup));
     }
 }

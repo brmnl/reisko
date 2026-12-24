@@ -559,9 +559,9 @@ The job is read and checked as described above. Then:
   at the start and after every tenth iteration. How many iterations a
   target needs is not known before a solve, so the time is a range for the
   assumed `LOW` and `HIGH`, capped at the iteration limit of the job, and
-  the time at the iteration limit. The default range is what the
-  [benchmark subgames](BENCHMARKS.md) needed for a target of 0.3 percent of
-  the pot. Give other numbers for another target. The flops are assumed to
+  the time at the iteration limit. The default range is what the flop and
+  the turn subgame with the default tree of [the benchmarks](BENCHMARKS.md)
+  needed for a target of 0.3 percent of the pot. Give other numbers for another target. The flops are assumed to
   be solved one after another. The field `time.method` of the result says
   all this in words with the numbers that were used.
 
@@ -1739,42 +1739,58 @@ Measures speed and memory on this machine.
 # Less than a minute.
 reisko bench --quick
 
-# The river and the turn, solved to the target on one thread.
-reisko bench --case river --case turn --threads 1
+# The river and the turn of the reference game, solved to the target of a
+# live solve on one thread.
+reisko bench --case reference-river --case reference-turn --target 0.005 --threads 1
 
-# All cases, with room for the flop.
+# All cases, with room for the flops without raises.
 reisko bench --memory-limit 4GiB --json
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `--quick` | off | Time a few iterations of the turn and the flop instead of solving them. |
-| `--case <CASE>` | all | A case to run: `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
+| `--case <CASE>` | all | A case to run: `reference-river`, `reference-turn`, `reference-flop`, `reference-flop-no-raises`, `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a subgame. |
+| `--target <SHARE>` | 0.003 | Target exploitability of a solve as a share of the pot. |
 | `--memory-limit <SIZE>` | 1GiB | Largest memory of the solve of a subgame, as for `solve postflop`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
-The cases are the reference subgames of [the benchmarks](BENCHMARKS.md) and
-lookups in a pack:
+The cases are the subgames of [the benchmarks](BENCHMARKS.md) and lookups
+in a pack. The subgames are one hand of a single-raised pot between the
+button and the big blind at 100 big blinds, with a big blind of 100 chips.
+
+The cases that start with `reference-` are the
+[reference game](BENCHMARKS.md#the-reference-game) that the speed targets
+refer to. Its tree is the default tree with one raise per street instead of
+three. The cases `river`, `turn` and `flop` have the default tree. They were
+measured before the reference game was defined, and they keep their names.
 
 | Case | What runs |
 |---|---|
-| `river` | The big blind against the button on `Ks 7d 4c 3h 2s` with the default tree: a pot of 550 chips and 9,750 behind. |
-| `turn` | The same ranges on `Ks 7d 4c 3h` with the default tree. |
-| `flop` | The same ranges on `Ks 7d 4c` with two bet sizes and the all-in, without raises. |
+| `reference-river` | The big blind against the button on `Ks 7d 4c 3h 2s` with the reference tree: a pot of 550 chips and 9,750 behind, and the ranges of the flop. |
+| `reference-turn` | The turn of a live solve on `Ks 7d 4c 3h` with the reference tree. On the flop the big blind checked, the button bet 182 chips and the big blind called: a pot of 914 chips and 9,568 behind, and the ranges with which both players reach the turn. |
+| `reference-flop` | The ranges of the flop on `Ks 7d 4c` with the reference tree. The big blind checks first. It needs 15.4 GB. |
+| `reference-flop-no-raises` | The same flop with two bet sizes and the all-in, without raises. It needs 1.5 GB. |
+| `river` | The ranges and the pot of `reference-river` with the default tree. |
+| `turn` | The ranges and the pot of the flop on `Ks 7d 4c 3h` with the default tree. |
+| `flop` | The ranges of the flop on `Ks 7d 4c` with two bet sizes and the all-in, without raises. The big blind can bet first. It needs 3 GB. |
 | `lookup` | A pack with made-up numbers for 60 flops is written to a new directory in the temporary directory of the system, opened, and read with 20,000 lookups of frequencies and of values, or 2,000 in a quick run. The pack and the directory are removed. |
 
-A subgame is solved to the target of 0.3 percent of the pot, and the result
-gives the iterations, the time and the time per iteration with its checks
-of the exploitability. With `--quick` only the river is solved. For the
-turn and the flop two iterations and one check are timed instead, and the
-result gives the time of one iteration and of one check.
+A subgame is solved to `--target`, and the result gives the iterations,
+the time and the time per iteration with its checks of the exploitability.
+The default target is 0.3 percent of the pot, the default for stored data.
+A live solve has a default of 0.5 percent, which is `--target 0.005`. With
+`--quick` only the two rivers are solved. For the turns and the flops two
+iterations and one check are timed instead, and the result gives the time
+of one iteration and of one check.
 
 The memory of a solve is computed before it starts. A subgame that needs
 more than `--memory-limit` is not run, and the result says what it needs.
-The flop needs about 3 GB, so it does not run with the default limit. The
-turn takes minutes and the flop longer when they are solved to the target.
-See [the benchmarks](BENCHMARKS.md) for the times on one machine.
+The three flops need more than the default limit, so they do not run with
+it. Solved to the target, the turn of the reference game takes tens of
+seconds, the turn with the default tree and the flops without raises take
+minutes. See [the benchmarks](BENCHMARKS.md) for the times on one machine.
 
 The pack of the lookups goes into a directory that the run creates:
 `reisko-bench-<number>-<counter>`, with the number of the process. A name
@@ -1805,20 +1821,30 @@ with three significant digits, and the JSON has the full numbers.
 ```text
 machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
 reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
-river: board Ks7d4c3h2s, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
-  solved to 0.294 percent of the pot in 310 iterations and 1.02 s, 0.00330 s per iteration with its checks
-  peak memory of the process so far: 8.5 MiB
-turn: board Ks7d4c3h, 429 and 518 hands, 1716 nodes, 255.3 MiB of stored values
-  1.02 s per iteration and 1.10 s per check of the exploitability, from 2 iterations
-  peak memory of the process so far: 265.7 MiB
-flop: board Ks7d4c, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
+reference-river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 57 nodes, 0.2 MiB of stored values
+  solved to 0.293 percent of the pot in 240 iterations and 0.461 s, 0.00192 s per iteration with its checks
+  peak memory of the process so far: 5.0 MiB
+reference-turn: board Ks7d4c3h, pot 914 and 9568 behind, 412 and 518 hands, 270 nodes, 39.9 MiB of stored values
+  0.268 s per iteration and 0.157 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 46.9 MiB
+reference-flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 2106 nodes, 14.35 GiB of stored values
+  not run: the solve needs 15405382840 bytes, above the memory limit of 1073741824 bytes
+reference-flop-no-raises: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 234 nodes, 1.40 GiB of stored values
+  not run: the solve needs 1498135976 bytes, above the memory limit of 1073741824 bytes
+river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
+  solved to 0.294 percent of the pot in 310 iterations and 1.56 s, 0.00504 s per iteration with its checks
+  peak memory of the process so far: 46.9 MiB
+turn: board Ks7d4c3h, pot 550 and 9750 behind, 429 and 518 hands, 1716 nodes, 255.4 MiB of stored values
+  1.24 s per iteration and 0.947 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 281.3 MiB
+flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
   not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
-lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 1540 microseconds
-  208 microseconds per lookup of frequencies and 209 of values, from 2000 lookups each
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 146 microseconds
+  26.8 microseconds per lookup of frequencies and 26.9 of values, from 2000 lookups each
 ```
 
-This run was a development build on a machine that did other work. It is
-here for the form of the output, not for its numbers.
+This run was on a machine that did much other work. It is here for the form
+of the output, not for its numbers.
 
 ## Result format
 
@@ -2768,7 +2794,10 @@ The kind is `decision_report`. The kind `report` is that of the
       "board": "Ks7d4c3h2s",
       "tree": "default: two bet sizes, two raise sizes, all-in, three raises",
       "nodes": 207,
+      "pot": 550,
+      "stack": 9750,
       "hands": { "out_of_position": 422, "in_position": 511 },
+      "weights": { "out_of_position": 422.0, "in_position": 511.0 },
       "memory_bytes": 768792,
       "skipped": null,
       "seconds_per_iteration": null,
@@ -2804,11 +2833,15 @@ The numbers of the example are shortened.
 | `quick`, `threads`, `memory_limit` | The arguments of the run. |
 | `machine.processor`, `machine.memory_bytes` | The name of the processor and the memory of the machine. `null` where the system does not say. |
 | `machine.logical_processors` | The number of logical processors that the process can use. A core with two threads counts as two. |
-| `subgames[]` | The reference subgames that were asked for, in the order river, turn, flop. |
-| `subgames[].board`, `tree`, `nodes`, `hands` | The subgame: its board, its betting tree in words, the nodes of the tree and the hands of each player on the board. |
+| `subgames[]` | The subgames that were asked for, in the order of the table of cases of [`reisko bench`](#reisko-bench): the reference game first. |
+| `subgames[].case` | The name of the case: `reference-river`, `reference-turn`, `reference-flop`, `reference-flop-no-raises`, `river`, `turn` or `flop`. |
+| `subgames[].board`, `tree`, `nodes` | The subgame: its board, its betting tree in words and the nodes of the tree. |
+| `subgames[].pot`, `stack` | The pot at the start of the subgame and the chips that each player has behind. |
+| `subgames[].hands` | The hands of each player on the board. |
+| `subgames[].weights` | The sum of the weights of the hands of each player. A hand that the player always holds has the weight 1, so the sum equals the number of hands unless the ranges are weighted, as in `reference-turn`. |
 | `subgames[].memory_bytes` | The memory of the stored values of a solve. |
 | `subgames[].skipped` | Why the subgame was not run. `null` if it was. |
 | `subgames[].seconds_per_iteration`, `seconds_per_check` | The time of one iteration and of one check of the exploitability, from two timed iterations. `null` if the subgame was solved to the target or not run. |
-| `subgames[].solve` | The solve to the target: the target, the iterations, whether the target was reached, the exploitability, the time, and the time per iteration with the checks. `null` if the subgame was only timed or not run. |
+| `subgames[].solve` | The solve to the target: the target of `--target`, the iterations, whether the target was reached, the exploitability, the time, and the time per iteration with the checks. `null` if the subgame was only timed or not run. |
 | `subgames[].peak_memory_bytes` | The largest memory that the process held up to the end of the case. `null` where the system does not say, and for a subgame that was not run. |
 | `lookup` | The lookups in a pack: the size of the pack, its flops and blocks, the number of lookups of each kind, the time to open the pack, and the mean time of a lookup of frequencies and of values, in microseconds. `null` if the case was not asked for. |

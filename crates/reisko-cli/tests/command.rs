@@ -27,10 +27,11 @@ const SPLIT: [&str; 4] = [
 const MERGE: [&str; 4] = ["--out <PACK>", "--date <DATE>", "--overwrite", "--pretty"];
 
 /// The options of `bench` as the help lists them.
-const BENCH: [&str; 6] = [
+const BENCH: [&str; 7] = [
     "--quick",
     "--case <CASE>",
     "--threads <COUNT>",
+    "--target <SHARE>",
     "--memory-limit <SIZE>",
     "--json",
     "--pretty",
