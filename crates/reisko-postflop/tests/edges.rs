@@ -141,6 +141,32 @@ fn a_hand_that_fits_one_hand_of_a_tiny_weight_keeps_its_value() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_showdown_against_one_hand_of_a_tiny_weight_is_exact() -> TestResult {
+    // No bets: every hand is worth its share of the pot of 100 at the
+    // showdown. Ace-king of hearts can only meet nine-eight, which it
+    // beats, so it is worth the pot, however rare nine-eight is.
+    let config = TreeConfig::new(Street::River, 100, 1_000)
+        .with_sizes(&BetSizes::none())
+        .with_all_in(false);
+    for weight in [1.0, 1e-9, 1e-11, 1e-13, 1e-15, 3e-16, 1e-16, 1e-30, 1e-200] {
+        let subgame = Subgame::new(
+            &cards("Ts 7d 4c 3h 2s"),
+            &range(&[("Ah Kh", 1.0), ("Qc Qs", 1.0)]),
+            &range(&[("Ah Qd", 1.0), ("9c 8c", weight)]),
+            BetTree::build(&config)?,
+        )?;
+        let solver = Solver::new(subgame, Discount::dcfr());
+        let values = solver.hand_values(OOP);
+        assert!((values[0] - 100.0).abs() < 1e-9, "{weight}: {values:?}");
+        let again = solver.hand_values_at(0, &[], OOP).ok_or("the root")?;
+        assert!((again[0] - 100.0).abs() < 1e-9, "{weight}: {again:?}");
+        // The queens beat both hands of the other player.
+        assert!((values[1] - 100.0).abs() < 1e-9, "{weight}: {values:?}");
+    }
+    Ok(())
+}
+
 /// Returns the node that an action of a decision node leads to.
 fn child(subgame: &Subgame, node: NodeId, action: usize) -> Option<NodeId> {
     match subgame.tree().nodes().get(node)?.kind() {
