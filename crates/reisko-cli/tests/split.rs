@@ -745,3 +745,33 @@ fn merge_does_not_replace_a_report_without_a_flag() -> TestResult {
     assert_ne!(fs::read(&report)?, b"an earlier report");
     Ok(())
 }
+
+#[test]
+fn merge_with_overwrite_leaves_no_report_of_the_replaced_pack() -> TestResult {
+    let directory = directory("merge-stale-report")?;
+    let packs = part_packs(&directory)?;
+    let out = directory.join("merged.pack");
+    let report = with_suffix(&out, ".report.json");
+
+    // A first merge writes a pack with its report.
+    result(&merge(&[&packs[0], &packs[1]], &out, "")?)?;
+    assert!(report.exists());
+
+    // The parts lose their reports, and the job is merged again with
+    // another date. No report can be written. The report of the replaced
+    // pack states the earlier date, so it does not stay.
+    for pack in &packs {
+        fs::remove_file(with_suffix(pack, ".report.json"))?;
+    }
+    let output = result(&merge(
+        &[&packs[0], &packs[1]],
+        &out,
+        "--overwrite --date 2027-01-01",
+    )?)?;
+    assert_eq!(output["report"], Value::Null);
+    assert!(!report.exists());
+    // The pack passes the checks that need no solve.
+    let run = reisko_on("verify", &[&out], &[], "--sample 0")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    Ok(())
+}
