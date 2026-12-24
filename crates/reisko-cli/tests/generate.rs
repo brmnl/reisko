@@ -807,18 +807,16 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
     let work = with_suffix(&pack, ".work");
     result(&generate(TINY, &pack, "--max-flops 1")?)?;
 
-    // A state file whose job file is not a plain name is refused. Its text
-    // would go into the manifest of the pack.
+    // A state file whose job file is not the name of a file is refused.
+    // Its text would go into the manifest of the pack.
     let state_file = work.join("state.json");
     let state: Value = serde_json::from_str(&fs::read_to_string(&state_file)?)?;
     assert_eq!(state["job_file"], json!("tiny.json"));
     for name in [
         String::new(),
         String::from("../tiny.json"),
-        String::from(".tiny.json"),
-        String::from("a job.json"),
         String::from("tiny\n.json"),
-        "x".repeat(65),
+        "x".repeat(256),
     ] {
         let mut changed = state.clone();
         changed["job_file"] = json!(name);
@@ -832,22 +830,34 @@ fn the_name_of_the_job_file_is_checked() -> TestResult {
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
         assert!(!pack.exists());
     }
-    // A name of 64 characters is the longest.
+    // A name of 255 characters is the longest. It goes into the manifest.
+    let longest = format!("{}.json", "x".repeat(250));
     let mut changed = state.clone();
-    changed["job_file"] = json!(format!("{}.json", "x".repeat(59)));
+    changed["job_file"] = json!(longest);
     fs::write(&state_file, serde_json::to_string(&changed)?)?;
-    result(&resume(&work, "--max-flops 1")?)?;
+    result(&resume(&work, "")?)?;
+    assert_eq!(PackReader::open(&pack)?.manifest().info().job(), longest);
 
-    // `generate` refuses a job file with such a name before it starts.
-    let spaced = directory.join("a job.json");
-    fs::copy(TINY, &spaced)?;
-    let other = directory.join("spaced.pack");
-    let run = generate(&spaced.to_string_lossy(), &other, "")?;
+    // `generate` takes a job file with a space or a leading period in its
+    // name, and refuses one with a control character before it starts.
+    for name in ["a job.json", ".hidden.json"] {
+        let job = directory.join(name);
+        fs::copy(TINY, &job)?;
+        let other = directory.join(format!("{name}.pack"));
+        result(&generate(&job.to_string_lossy(), &other, "")?)?;
+        assert_eq!(PackReader::open(&other)?.manifest().info().job(), name);
+    }
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let other = directory.join("tabbed.pack");
+    let run = generate(&tabbed.to_string_lossy(), &other, "")?;
     refused(
         &run,
         1,
-        "the name of the job file must have 1 to 64 letters, digits, hyphens",
+        "a\\tjob.json: the name of the job file must have 1 to 255 characters, none of them a \
+         control character or a path separator; rename the job file",
     );
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
     assert!(!other.exists());
     assert!(!with_suffix(&other, ".work").exists());
     Ok(())

@@ -393,7 +393,7 @@ reisko resume packs/button.pack.work --max-flops 100
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file. Its name has 1 to 64 letters, digits, hyphens, underscores and periods and does not start with a period, because the manifest of the pack records it. |
+| `<JOB>` | required | The job file. Its name has 1 to 255 characters, none of them a control character or a path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
@@ -560,7 +560,7 @@ an encoding that this version does not read. A flop that was being solved
 when a run stopped starts again.
 
 The name of the job file in `state.json` goes into the manifest of the
-pack. A state file whose name is not a plain file name, by the rule for
+pack. A state file whose name is not the name of a file, by the rule for
 the job file of `generate`, is refused.
 
 A job is finished by the same version of the tool that started it. A work
@@ -594,7 +594,10 @@ reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pac
 
 A part is a job file: the job with every default filled in and some of its
 flops, and nothing else changed. Its file has the name of the job file with
-the number of the part, such as `button.part-1-of-4.json`. The flops are
+the number of the part, such as `button.part-1-of-4.json`. The name of the
+job file and the names of its parts follow the rule for the job file of
+`generate`. `split` checks them before it writes anything, so a part that
+it writes is never refused for its name. The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.
