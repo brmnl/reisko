@@ -174,18 +174,40 @@ impl Worth {
                 // What the class does not get goes to the others. A class
                 // that gets more than the pot wins chips that the others
                 // had behind, so the rest is then negative. No stack falls
-                // below zero.
+                // below zero and no chips are created: a seat loses at
+                // most what it has behind, and what it cannot pay is
+                // carried by the other seats, and at last by the class.
+                // A class that gets less than nothing loses chips from
+                // behind, at most all of them.
+                let get = get.max(-base[taker]);
                 let rest = pot - get;
-                let mut finals = base.clone();
-                finals[taker] = (finals[taker] + get).max(0.0);
-                for (other, &seat) in takers.iter().enumerate() {
-                    if other != index {
-                        let part = if others > 0.0 {
+                let parts: Vec<f64> = (0..takers.len())
+                    .map(|other| {
+                        if other == index {
+                            0.0
+                        } else if others > 0.0 {
                             means[other] / others
                         } else {
                             1.0 / count
-                        };
-                        finals[seat] = (finals[seat] + rest * part).max(0.0);
+                        }
+                    })
+                    .collect();
+                let mut finals = base.clone();
+                if rest >= 0.0 {
+                    finals[taker] += get;
+                    for (&seat, part) in takers.iter().zip(&parts) {
+                        finals[seat] += rest * part;
+                    }
+                } else {
+                    let behind: Vec<f64> = takers
+                        .iter()
+                        .enumerate()
+                        .map(|(other, &seat)| if other == index { 0.0 } else { base[seat] })
+                        .collect();
+                    let (losses, unpaid) = losses(-rest, &behind, &parts);
+                    finals[taker] += get - unpaid;
+                    for (&seat, loss) in takers.iter().zip(&losses) {
+                        finals[seat] -= loss;
                     }
                 }
                 *value = self.of(&finals)?[taker];
@@ -205,9 +227,99 @@ impl Worth {
     }
 }
 
+/// Splits a loss among seats in proportion to `parts`, where no seat loses
+/// more than it has `behind`. What a seat cannot pay is split among the
+/// seats that still can. Returns the loss of every seat and the part of
+/// the loss that nobody can pay.
+fn losses(loss: f64, behind: &[f64], parts: &[f64]) -> (Vec<f64>, f64) {
+    let mut losses = vec![0.0; behind.len()];
+    let mut open: Vec<usize> = (0..behind.len())
+        .filter(|&seat| behind[seat] > 0.0)
+        .collect();
+    let mut left = loss;
+    while left > 0.0 && !open.is_empty() {
+        let weight: f64 = open.iter().map(|&seat| parts[seat]).sum();
+        let share = |seat: usize| {
+            if weight > 0.0 {
+                parts[seat] / weight
+            } else {
+                1.0 / f64::from(u8::try_from(open.len()).unwrap_or(u8::MAX))
+            }
+        };
+        // The seats that cannot pay their share pay what they have.
+        let broke: Vec<usize> = open
+            .iter()
+            .copied()
+            .filter(|&seat| left * share(seat) >= behind[seat] - losses[seat])
+            .collect();
+        if broke.is_empty() {
+            for &seat in &open {
+                losses[seat] += left * share(seat);
+            }
+            left = 0.0;
+        } else {
+            for &seat in &broke {
+                left -= behind[seat] - losses[seat];
+                losses[seat] = behind[seat];
+            }
+            open.retain(|seat| !broke.contains(seat));
+        }
+    }
+    (losses, left.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loss_is_split_without_a_seat_paying_more_than_it_has() {
+        // Enough chips everywhere: the parts decide.
+        assert_eq!(
+            losses(3.0, &[10.0, 10.0], &[0.25, 0.75]),
+            (vec![0.75, 2.25], 0.0)
+        );
+        // The second seat has 2 and would pay 2.5: it pays 2, and the
+        // first pays the rest.
+        let (split, unpaid) = losses(3.0, &[9.0, 2.0], &[1.0, 5.0]);
+        assert_eq!((split, unpaid), (vec![1.0, 2.0], 0.0));
+        // Nobody can pay all of it.
+        assert_eq!(losses(9.0, &[1.0, 2.0], &[0.5, 0.5]), (vec![1.0, 2.0], 6.0));
+        // A seat without chips and a seat with a part of 0.
+        assert_eq!(
+            losses(2.0, &[0.0, 5.0, 5.0], &[0.5, 0.5, 0.0]),
+            (vec![0.0, 2.0, 0.0], 0.0)
+        );
+        assert_eq!(losses(2.0, &[4.0, 4.0], &[0.0, 0.0]), (vec![1.0, 1.0], 0.0));
+        assert_eq!(losses(0.0, &[4.0], &[1.0]), (vec![0.0], 0.0));
+    }
+
+    #[test]
+    fn a_flop_creates_no_chips_when_a_class_wins_more_than_the_pot() {
+        // One prize of 160 for 16 chips: a chip is worth 10. Three seats
+        // with 10, 3 and 3 chips paid 1 each. A class of the first seat
+        // gets 6 from a pot of 3, so the others lose 3 from what they have
+        // behind. By their averages of 2.5 and 0.5 the second would lose
+        // 2.5 of its 2 chips: it loses 2, and the third loses 1.
+        let worth = Worth::new(&[10, 3, 3], &tournament(&[], &[160.0])).unwrap();
+        let mut first = vec![0.0; CLASSES];
+        first[0] = 6.0;
+        let held: Vec<f64> = (0..CLASSES)
+            .map(|class| if class == 0 { 1.0 } else { 0.0 })
+            .collect();
+        let ones = vec![1.0; CLASSES];
+        let (values, _) = worth
+            .flop(
+                &[1.0, 1.0, 1.0],
+                &[0, 1, 2],
+                &[first, vec![2.5; CLASSES], vec![0.5; CLASSES]],
+                &[&held, &ones, &ones],
+                |taker, class| taker == 0 && class == 0,
+            )
+            .unwrap();
+        // The seat ends with 15 chips of 16, five more than at the start.
+        assert!((values[0][0] - 50.0).abs() < 1e-9, "{}", values[0][0]);
+    }
 
     fn tournament(others: &[f64], payouts: &[f64]) -> StackValue {
         StackValue::Icm {
