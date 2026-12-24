@@ -37,8 +37,12 @@
 //!   numbers in a pack.
 //! - [`reader`]: lookups in a pack: how a hand plays at a decision on a flop,
 //!   and what its actions are worth.
-//! - [`study`]: study functions on a pack: the evaluation of a decision and
-//!   the view of a range.
+//! - [`study`]: study functions on a pack: the evaluation of a decision, the
+//!   view of a range, reports across flops, a sampler of spots for drills,
+//!   and live solves of the turn and the river, also against a declared
+//!   strategy.
+//! - [`player`]: a player that chooses actions from stored and solved
+//!   strategies, with a seed and style profiles, for training tools.
 //!
 //! The file `docs/GLOSSARY.md` of the repository explains the terms.
 //!
@@ -97,6 +101,8 @@ pub use reisko_cfr as cfr;
 pub use reisko_eval as eval;
 #[doc(inline)]
 pub use reisko_job as job;
+#[doc(inline)]
+pub use reisko_player as player;
 #[doc(inline)]
 pub use reisko_postflop as postflop;
 #[doc(inline)]

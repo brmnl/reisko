@@ -25,6 +25,7 @@ reisko-cards = { workspace = true, features = ["shuffle"] }
 reisko-cfr = { workspace = true }
 reisko-eval = { workspace = true }
 reisko-job = { workspace = true }
+reisko-player = { workspace = true }
 reisko-postflop = { workspace = true }
 reisko-preflop = { workspace = true }
 reisko-pushfold = { workspace = true }

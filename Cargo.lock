@@ -429,6 +429,7 @@ dependencies = [
  "reisko-cfr",
  "reisko-eval",
  "reisko-job",
+ "reisko-player",
  "reisko-postflop",
  "reisko-preflop",
  "reisko-pushfold",
