@@ -56,11 +56,15 @@ pub(crate) fn path(name: &str) -> PathBuf {
 }
 
 /// Writes a file so that a reader never sees a part of it: the bytes go to
-/// a file of this process first, which then takes the place of the file.
-/// A test runner may run every test in a process of its own, and all of
-/// them write the same pack.
+/// a file of this call first, which then takes the place of the file.
+/// A test runner may run every test in a process of its own, or the tests
+/// of a file as threads of one process, and several of them write the same
+/// pack. So the name of the first file holds the number of the process and
+/// a count of the calls in it.
 pub(crate) fn write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let own = path.with_extension(format!("{}.tmp", std::process::id()));
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let own = path.with_extension(format!("{}-{call}.tmp", std::process::id()));
     std::fs::write(&own, bytes)?;
     std::fs::rename(&own, path)
 }
