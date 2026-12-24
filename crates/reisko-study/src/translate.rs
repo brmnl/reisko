@@ -1,5 +1,7 @@
 //! Translation of a bet that is not in the tree to a size of the tree.
 
+use reisko_tree::{Action, Position};
+
 /// How a bet maps to the sizes of a tree: the two sizes around it and the
 /// probability of the smaller one.
 ///
@@ -47,7 +49,9 @@ impl Mapping {
     /// smaller size if both are equally likely.
     #[must_use]
     pub fn favored(&self) -> usize {
-        if self.smaller_probability >= 0.5 {
+        // Rounding may leave the probability a hair below one half at a
+        // bet where the two sizes are equally likely.
+        if self.smaller_probability >= 0.5 - 1e-12 {
             self.smaller
         } else {
             self.larger
@@ -100,6 +104,52 @@ pub fn pseudo_harmonic(pot: u32, sizes: &[u32], bet: u32) -> Option<Mapping> {
                 smaller_probability: lower.clamp(0.0, 1.0),
             })
         }
+    }
+}
+
+/// Returns `true` if a played action can be taken at a decision where the
+/// bet to match is `facing`: the chips that the other player has put in on
+/// the street, or 0 if there is no bet.
+///
+/// A bet needs chips and no bet to face. A raise states the chips of the
+/// player on the street after it, as in a betting tree. It needs a bet to
+/// face and more chips than that bet: a raise to the bet or less is a
+/// call or less. An all-in needs chips. A fold, a check and a call can
+/// always be asked for, and stand only for themselves.
+#[must_use]
+pub const fn can_be_played(played: Action, facing: u32) -> bool {
+    match played {
+        Action::Fold | Action::Check | Action::Call => true,
+        Action::Bet(chips) => chips > 0 && facing == 0,
+        Action::Raise(chips) => facing > 0 && chips > facing,
+        Action::AllIn(chips) => chips > 0,
+    }
+}
+
+/// Returns the bet that a player has to match at a node of a betting tree,
+/// as chips of the other player on the street, or 0 if there is no bet.
+///
+/// `street_start` holds the chips that each player had put in when the
+/// street of the node began, counted from the start of the tree: 0 for the
+/// first street of a tree.
+#[must_use]
+pub const fn bet_to_match(node: &reisko_tree::Node, player: Position, street_start: u32) -> u32 {
+    let other = node.invested(player.opponent());
+    if other > node.invested(player) {
+        other.saturating_sub(street_start)
+    } else {
+        0
+    }
+}
+
+/// Returns `true` if an action of a tree is the played action under
+/// another name: a bet or a raise of all chips is the all-in.
+#[must_use]
+pub const fn same_chips(played: Action, of_tree: Action) -> bool {
+    match (played, of_tree) {
+        (Action::AllIn(first), Action::Bet(second) | Action::Raise(second))
+        | (Action::Bet(first) | Action::Raise(first), Action::AllIn(second)) => first == second,
+        _ => false,
     }
 }
 
@@ -171,5 +221,42 @@ mod tests {
         };
         assert!(at(51) > at(60) && at(60) > at(90) && at(90) > at(99));
         assert!(at(51) < 1.0 && at(99) > 0.0);
+    }
+
+    #[test]
+    fn only_legal_sizes_can_be_played() {
+        // A bet needs chips and no bet to face.
+        assert!(can_be_played(Action::Bet(50), 0));
+        assert!(!can_be_played(Action::Bet(0), 0));
+        assert!(!can_be_played(Action::Bet(50), 33));
+        // A raise needs a bet to face and more chips on the street than
+        // that bet, whatever the player has put in before.
+        assert!(can_be_played(Action::Raise(100), 33));
+        assert!(!can_be_played(Action::Raise(33), 33));
+        assert!(!can_be_played(Action::Raise(20), 33));
+        assert!(!can_be_played(Action::Raise(100), 0));
+        assert!(can_be_played(Action::Raise(117), 116));
+        assert!(!can_be_played(Action::Raise(116), 116));
+        assert!(!can_be_played(Action::Raise(84), 116));
+        assert!(can_be_played(Action::AllIn(400), 0) && can_be_played(Action::AllIn(400), 33));
+        assert!(!can_be_played(Action::AllIn(0), 0));
+        assert!(can_be_played(Action::Fold, 0) && can_be_played(Action::Call, 0));
+        // Only the all-in has another name.
+        assert!(same_chips(Action::Bet(400), Action::AllIn(400)));
+        assert!(same_chips(Action::AllIn(400), Action::Raise(400)));
+        assert!(!same_chips(Action::Raise(100), Action::Bet(100)));
+        assert!(!same_chips(Action::Bet(400), Action::AllIn(300)));
+        assert!(!same_chips(Action::Bet(100), Action::Bet(100)));
+    }
+
+    #[test]
+    fn a_bet_at_the_point_of_equal_probability_becomes_the_smaller_size() {
+        // Between a third of the pot and the pot the point is three fifths
+        // of the pot. Rounding puts the probability a hair below one half.
+        for (pot, sizes, bet) in [(300, [100, 300], 180), (700, [350, 700], 500)] {
+            let mapping = pseudo_harmonic(pot, &sizes, bet).unwrap();
+            assert!((mapping.smaller_probability() - 0.5).abs() < 1e-12);
+            assert_eq!(mapping.favored(), 0, "{pot} {bet}");
+        }
     }
 }

@@ -384,6 +384,11 @@ impl Library {
             })
             .collect();
         let mut hands = Vec::with_capacity(held.len());
+        // No hand of the range fits the flop: the view is empty, if the
+        // pack holds the flop at all.
+        if held.is_empty() && !self.holds(flop)? {
+            return Ok(Viewed::NotCovered(NotCovered::Flop));
+        }
         if let Some((_, _, _, any)) = held.first() {
             // Every block is read once: those of the earlier decisions of
             // the player on the line, and the two of this decision.

@@ -412,3 +412,104 @@ fn a_pack_without_a_job_is_refused() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_size_that_cannot_be_played_is_not_translated() -> TestResult {
+    let (_, library) = open()?;
+    let flop = king_high()?;
+    let aces = cards(["Ah", "Ad"])?;
+    let queens = cards(["Qh", "Qd"])?;
+    // A size that cannot be played is not translated: a bet of no chips,
+    // a raise where there is no bet, a bet into a bet, and a raise that is
+    // not more than the call of 33.
+    for (line, selected) in [
+        (&[][..], Bet(0)),
+        (&[][..], Raise(100)),
+        (&[Bet(33)][..], Bet(60)),
+        (&[Bet(33)][..], Raise(33)),
+        (&[Bet(33)][..], Raise(20)),
+    ] {
+        let hand = if line.is_empty() { aces } else { queens };
+        let spot = Spot::new(flop, hand)
+            .after(line)
+            .selecting(selected)
+            .with_off_tree(OffTree::Translate);
+        assert_eq!(
+            library.evaluate(&spot)?,
+            Evaluated::NotCovered(NotCovered::Selected),
+            "{selected:?}"
+        );
+    }
+    // The same in a line.
+    let spot = Spot::new(flop, queens)
+        .after(&[Raise(100)])
+        .with_off_tree(OffTree::Translate);
+    assert_eq!(
+        library.evaluate(&spot)?,
+        Evaluated::NotCovered(NotCovered::Line(0))
+    );
+    // A raise above the call is translated: the tree has the raise to 199.
+    let spot = Spot::new(flop, queens)
+        .after(&[Bet(33)])
+        .selecting(Raise(34))
+        .with_off_tree(OffTree::Translate);
+    assert_eq!(
+        covered(&library, &spot)?.translations()[0].used(),
+        Raise(199)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_raise_is_compared_with_the_bet_it_faces_not_with_the_call() -> TestResult {
+    // A tree with two raises. The player out of position bets 33 and is
+    // raised to 199: 166 more to call, and a bet of 199 to match. A raise
+    // states the chips of the player on the street after it.
+    let job = common::JOB
+        .replace("\"max_raises\": 1", "\"max_raises\": 2")
+        .replace("\"stack\": 400", "\"stack\": 1000")
+        .replace("\"Ks 7d 4c\", \"8h 8d 3c\"", "\"Ks 7d 4c\"");
+    let written = common::written_from("evaluate-raises", &job)?;
+    let library = Library::new(PackReader::open(&written.path)?)?;
+    let flop = king_high()?;
+    let aces = cards(["Ah", "Ad"])?;
+    let line = [Bet(33), Raise(199)];
+    let point = library.decision(&line).ok_or("a decision")?;
+    assert_eq!((point.to_call(), point.facing()), (166, 199));
+    // A raise by the pot would be most of the chips that are left, so the
+    // tree has the all-in in its place.
+    assert_eq!(point.actions(), [Fold, Call, AllIn(1_000)]);
+
+    // A raise to the bet is a call, and a raise to less is less than a
+    // call, also where it is more than the 166 chips of the call.
+    for total in [199, 198, 167, 166, 100, 34] {
+        let spot = Spot::new(flop, aces)
+            .after(&line)
+            .selecting(Raise(total))
+            .with_off_tree(OffTree::Translate);
+        assert_eq!(
+            library.evaluate(&spot)?,
+            Evaluated::NotCovered(NotCovered::Selected),
+            "{total}"
+        );
+    }
+    // One chip more is a raise, and is translated to the size of the tree.
+    let spot = Spot::new(flop, aces)
+        .after(&line)
+        .selecting(Raise(200))
+        .with_off_tree(OffTree::Translate);
+    assert_eq!(
+        covered(&library, &spot)?.translations()[0].used(),
+        AllIn(1_000)
+    );
+    // The same in a line: a raise to the bet does not stand for a raise.
+    let queens = cards(["Qh", "Qd"])?;
+    let spot = Spot::new(flop, queens)
+        .after(&[Bet(33), Raise(199), Raise(199)])
+        .with_off_tree(OffTree::Translate);
+    assert_eq!(
+        library.evaluate(&spot)?,
+        Evaluated::NotCovered(NotCovered::Line(2))
+    );
+    Ok(())
+}

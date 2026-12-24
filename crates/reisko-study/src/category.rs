@@ -1,18 +1,20 @@
 use reisko_cards::{Card, Rank};
 use reisko_eval::{Category, HandValue, evaluate};
 
-/// The kind of a pair that a hand has made with a board. The names refer
-/// to the flop, and they apply to a board of four or five cards alike.
+/// The kind of a pair that a hand has made with a board. The names are
+/// those used on a flop. On a board of four or five cards they refer to
+/// the cards of that board: after an ace on the turn, a pair of kings is
+/// no longer the top pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PairKind {
-    /// A pair below the second-highest card of the flop.
+    /// A pair below the second-highest card of the board.
     Low,
-    /// A pair of the second-highest card of the flop, or a pocket pair
-    /// between the two highest cards of the flop.
+    /// A pair of the second-highest card of the board, or a pocket pair
+    /// between the two highest cards of the board.
     Middle,
-    /// A pair of the highest card of the flop.
+    /// A pair of the highest card of the board.
     Top,
-    /// A pocket pair above the highest card of the flop.
+    /// A pocket pair above the highest card of the board.
     Over,
 }
 

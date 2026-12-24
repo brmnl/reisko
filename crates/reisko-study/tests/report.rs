@@ -252,6 +252,9 @@ fn the_sampler_is_reproducible_and_follows_the_filter() -> TestResult {
         assert_eq!(library.sample(&filter, 10, 1)?, Vec::new(), "{filter:?}");
     }
     assert_eq!(library.sample(&everything, 0, 1)?, Vec::new());
+    // A count far above what a filter accepts is no problem.
+    let nothing = SpotFilter::new().with_monotone(true);
+    assert_eq!(library.sample(&nothing, usize::MAX, 1)?, Vec::new());
     // The other settings of the flop type accept both flops.
     let both = SpotFilter::new().with_monotone(false).with_connected(false);
     assert_eq!(library.sample(&both, 20, 1)?.len(), 20);

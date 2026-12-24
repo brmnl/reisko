@@ -1,6 +1,6 @@
 use reisko_cards::Card;
 use reisko_cfr::Discount;
-use reisko_postflop::{SolveOptions, SolveReport, Solver, Subgame};
+use reisko_postflop::{PostflopError, SolveOptions, SolveReport, Solver, Subgame};
 use reisko_reader::{HandPlace, Lookup, ReaderError};
 use reisko_store::{BlockKind, FrequencyBlock};
 use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position};
@@ -12,6 +12,7 @@ use crate::evaluate::{
 };
 use crate::library::{DecisionPoint, Library, StudyError};
 use crate::range_view::{HandRow, RangeView, Viewed};
+use crate::translate::bet_to_match;
 
 /// The limits of a live solve.
 ///
@@ -210,7 +211,9 @@ impl TurnSolve {
         let mut translations = Vec::new();
         let lines = (&spot.turn_line[..], spot.river, &spot.river_line[..]);
         Ok(match self.locate(lines, spot.off_tree, &mut translations) {
-            Ok((node, dealt)) => self.decision(spot, node, &dealt, translations),
+            Ok((node, dealt, street_start)) => {
+                self.decision(spot, node, (&dealt, street_start), translations)
+            }
             Err(reason) => Evaluated::NotCovered(reason),
         })
     }
@@ -224,10 +227,12 @@ impl TurnSolve {
         (turn_line, river, river_line): (&[Action], Option<Card>, &[Action]),
         off_tree: OffTree,
         translations: &mut Vec<Translation>,
-    ) -> Result<(NodeId, Vec<Card>), NotCovered> {
+    ) -> Result<(NodeId, Vec<Card>, u32), NotCovered> {
         let tree = self.solver.subgame().tree();
         let mut node: NodeId = 0;
         let mut dealt: Vec<Card> = Vec::new();
+        // What each player had put in when the street began.
+        let mut street_start = 0;
         let steps = turn_line.iter().map(|action| (action, false));
         let steps = steps.chain(river_line.iter().map(|action| (action, true)));
         let mut place = 0;
@@ -242,10 +247,13 @@ impl TurnSolve {
                         return Err(NotCovered::Line(place));
                     }
                     dealt.push(river);
+                    street_start = tree_node.invested(Position::OutOfPosition);
                     node = *child;
                 }
                 NodeKind::Decision {
-                    actions, children, ..
+                    player,
+                    actions,
+                    children,
                 } => {
                     let Some((&played, on_river)) = pending.next() else {
                         // The decision that was asked for. A river card
@@ -253,13 +261,17 @@ impl TurnSolve {
                         if river.is_some() && dealt.is_empty() {
                             return Err(NotCovered::Line(place));
                         }
-                        return Ok((node, dealt));
+                        return Ok((node, dealt, street_start));
                     };
                     if on_river == dealt.is_empty() {
                         return Err(NotCovered::Line(place));
                     }
-                    let (index, translated) = resolve(actions, tree_node.pot(), played, off_tree)
-                        .ok_or(NotCovered::Line(place))?;
+                    let chips = (
+                        tree_node.pot(),
+                        bet_to_match(tree_node, *player, street_start),
+                    );
+                    let (index, translated) =
+                        resolve(actions, chips, played, off_tree).ok_or(NotCovered::Line(place))?;
                     if translated {
                         translations.push(Translation {
                             place: Some(place),
@@ -307,7 +319,7 @@ impl TurnSolve {
             river.map(|(card, _)| card),
             river.map_or(&[][..], |(_, line)| line),
         );
-        let (node, dealt) = match self.locate(lines, OffTree::NotCovered, &mut Vec::new()) {
+        let (node, dealt, _) = match self.locate(lines, OffTree::NotCovered, &mut Vec::new()) {
             Ok(found) => found,
             Err(reason) => return Ok(Viewed::NotCovered(reason)),
         };
@@ -351,7 +363,7 @@ impl TurnSolve {
         &self,
         spot: &LaterSpot,
         node: NodeId,
-        dealt: &[Card],
+        (dealt, street_start): (&[Card], u32),
         translations: Vec<Translation>,
     ) -> Evaluated {
         let subgame = self.solver.subgame();
@@ -377,10 +389,12 @@ impl TurnSolve {
         ) else {
             return Evaluated::NotCovered(NotCovered::Ended);
         };
+        let tree_node = subgame.tree().node(node);
         let place = Place {
             node,
             player,
-            pot: subgame.tree().node(node).map_or(0, reisko_tree::Node::pot),
+            pot: tree_node.map_or(0, reisko_tree::Node::pot),
+            facing: tree_node.map_or(0, |tree_node| bet_to_match(tree_node, player, street_start)),
         };
         let asked = Asked {
             selected: spot.selected,
@@ -497,7 +511,15 @@ impl Library {
             Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
         };
         let tree = BetTree::build(&config)?;
-        let subgame = Subgame::new(&board, &ranges[0], &ranges[1], tree)?;
+        let subgame = match Subgame::new(&board, &ranges[0], &ranges[1], tree) {
+            Ok(subgame) => subgame,
+            // Every hand of one player shares a card with every hand of the
+            // other: no deal comes to the turn.
+            Err(PostflopError::NoCompatibleHands) => {
+                return Ok(TurnSolved::NotCovered(NotCovered::Unreached));
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut solver =
             Solver::with_memory_limit(subgame, Discount::dcfr(), options.memory_limit)?;
         let report = solver.solve_until(&options.solve, stop);

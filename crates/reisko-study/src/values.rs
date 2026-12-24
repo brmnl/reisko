@@ -34,6 +34,25 @@ struct Rows {
 }
 
 impl Library {
+    /// Returns `true` if the pack holds a flop. The flop is given with its
+    /// actual cards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::Reader`] if the cards of the flop are not all
+    /// different or the pack cannot be read.
+    pub fn holds(&self, flop: [Card; 3]) -> Result<bool, StudyError> {
+        // Any hand that the flop does not block leads to the blocks of the
+        // flop.
+        let mut free = Card::all().filter(|card| !flop.contains(card));
+        let (Some(first), Some(second)) = (free.next(), free.next()) else {
+            return Ok(false);
+        };
+        let place = HandPlace::locate(flop, [first, second])?;
+        let key = place.key(0, BlockKind::FREQUENCIES)?;
+        Ok(!matches!(self.reader().block(&key)?, Lookup::NotCovered))
+    }
+
     /// Reads the frequencies and the values of a decision for every hand
     /// of the range of the player who acts that fits the flop.
     fn rows(
@@ -49,7 +68,13 @@ impl Library {
             .filter_map(|(hand, weight)| Some((hand, weight, HandPlace::locate(flop, hand).ok()?)))
             .collect();
         let Some((_, _, any)) = held.first() else {
-            return Ok(Ok(Rows { hands: Vec::new() }));
+            // No hand of the range fits the flop. The flop is still
+            // covered only if the pack holds it.
+            return Ok(if self.holds(flop)? {
+                Ok(Rows { hands: Vec::new() })
+            } else {
+                Err(NotCovered::Flop)
+            });
         };
         let node = u32::try_from(point.node()).unwrap_or(u32::MAX);
         let mut blocks = Vec::with_capacity(2);
@@ -180,13 +205,25 @@ impl Library {
             };
             let count = f64::from(stands_for);
             held += count;
-            for (position, values) in [Position::OutOfPosition, Position::InPosition]
+            for (position, own) in [Position::OutOfPosition, Position::InPosition]
                 .into_iter()
                 .zip(&values)
             {
                 let range = self.job().range(position);
-                for &(hand, value) in values {
-                    let weight = count * range.weight(hand);
+                let other = self.job().range(position.opponent());
+                // The hands of the other player on this flop.
+                let others = &values[position.opponent().index()];
+                for &(hand, value) in own {
+                    // The value of a hand is a mean over the hands of the
+                    // other player that it does not block. A hand counts
+                    // with the weight of these hands, so that the mean
+                    // over flops is again a mean over deals.
+                    let fitting: f64 = others
+                        .iter()
+                        .filter(|(held, _)| !held.iter().any(|card| hand.contains(card)))
+                        .map(|(held, _)| other.weight(*held))
+                        .sum();
+                    let weight = count * range.weight(hand) * fitting;
                     let slot = &mut sums[position.index()][class_index(HandClass::of(hand))];
                     slot.0 += weight * value;
                     slot.1 += weight;
@@ -216,9 +253,12 @@ impl Library {
 /// # What the values are
 ///
 /// The value of a hand class is the mean of the values of its hands at the
-/// start of the flop, over the flops of the pack. A flop counts with the
-/// number of actual flops that it stands for, and a hand with its weight
-/// in the range of the job.
+/// start of the flop, over the deals of the pack: a hand on a flop counts
+/// with the number of actual flops that the flop stands for, with its
+/// weight in the range of the job, and with the weight of the hands of the
+/// other player that fit it and the flop. So a flop that leaves the other
+/// player few hands counts less, as it comes up less often against that
+/// range.
 ///
 /// The values belong to the ranges of the job. An edge with other ranges
 /// gets the same values, although the play after the flop would differ.
@@ -232,7 +272,8 @@ impl Library {
 ///   tolerance of that of the job gets the stored values, scaled to the
 ///   pot of the edge. The tolerance is 2 percent unless it is changed.
 /// - A hand class that the pack has no value for, because the range of
-///   the job does not hold it, gets the value of the fallback source.
+///   the job does not hold it, gets the value of the fallback source. The
+///   fallback is asked only if the edge holds such a class.
 /// - The result is labeled as solved if every hand class with a weight in
 ///   the ranges of the edge has a stored value, and as a model otherwise.
 /// - Any other edge, and every edge if the pack holds a smaller share of
@@ -321,29 +362,46 @@ impl PositionValues for LibraryValues<'_> {
             return self.fallback.values(edge);
         }
         let scale = edge.pot() / self.pot;
-        let missing = self.classes.iter().flatten().any(Option::is_none);
-        let other = if missing {
+        // The fallback is asked only if a hand class that the edge holds
+        // has no stored value.
+        let needed = self
+            .classes
+            .iter()
+            .zip(edge.ranges())
+            .any(|(stored, range)| {
+                stored
+                    .iter()
+                    .zip(*range)
+                    .any(|(stored, weight)| stored.is_none() && *weight > 0.0)
+            });
+        let other = if needed {
             Some(self.fallback.values(edge)?)
         } else {
             None
         };
-        let mut kind = ValueKind::Solved;
+        let kind = if needed {
+            ValueKind::Model
+        } else {
+            ValueKind::Solved
+        };
         let mut values = Vec::with_capacity(2);
         for (player, stored) in self.classes.iter().enumerate() {
-            let range = edge.ranges()[player];
             let filled = other.as_ref().and_then(|other| other.player(player));
-            let mut own = Vec::with_capacity(CLASSES);
-            for (class, stored) in stored.iter().enumerate() {
-                if let Some(value) = stored {
-                    own.push(value * scale);
-                } else {
-                    if range[class] > 0.0 {
-                        kind = ValueKind::Model;
-                    }
-                    own.push(filled.map_or(0.0, |filled| filled[class]));
-                }
-            }
-            values.push(own);
+            // A class without a stored value and without a weight in the
+            // edge is not asked for. It gets the value of the fallback if
+            // there is one, and 0 otherwise.
+            values.push(
+                stored
+                    .iter()
+                    .enumerate()
+                    .map(|(class, stored)| {
+                        stored.map_or_else(
+                            || filled.map_or(0.0, |filled| filled[class]),
+                            |value| value * scale,
+                        )
+                    })
+                    .collect(),
+            );
         }
         Ok(EdgeValues::new(kind, values))
     }

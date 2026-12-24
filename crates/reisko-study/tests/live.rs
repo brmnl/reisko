@@ -514,3 +514,33 @@ fn the_range_at_a_later_decision_is_that_of_the_live_solver() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_turn_that_no_deal_reaches_is_not_covered() -> TestResult {
+    // Both players hold aces only. With an ace on the turn, three aces are
+    // left, and every two of them share a card with every other two.
+    let job = common::JOB
+        .replace("KK+, AKs, 76s", "AA")
+        .replace("QQ-JJ, AQs, 98s", "AA")
+        .replace("\"Ks 7d 4c\", \"8h 8d 3c\"", "\"Kc 7d 2h\"");
+    let written = written_from("live-aces", &job)?;
+    let library = Library::new(PackReader::open(&written.path)?)?;
+    let flop = cards(["Kc", "7d", "2h"])?;
+    let result = library.solve_turn(flop, &[Check, Check], "As".parse()?, &quick(), |_| false)?;
+    assert!(matches!(
+        result,
+        TurnSolved::NotCovered(NotCovered::Unreached)
+    ));
+    // Another turn card leaves deals, and the turn is solved.
+    let result = library.solve_turn(flop, &[Check, Check], "5s".parse()?, &quick(), |_| false)?;
+    assert!(result.covered().is_some());
+    // A flop of three aces is not in the pack. No hand of the ranges fits
+    // it, and it is still not covered.
+    let aces = cards(["As", "Ah", "Ad"])?;
+    assert_eq!(
+        library.range_view(aces, &[])?,
+        Viewed::NotCovered(NotCovered::Flop)
+    );
+    assert!(!library.holds(aces)?);
+    Ok(())
+}

@@ -5,7 +5,7 @@ use reisko_preflop::{Decision, PreflopAction};
 use reisko_ranges::HandClass;
 use reisko_study::{
     ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
-    TurnSolve, pseudo_harmonic,
+    TurnSolve, bet_to_match, can_be_played, pseudo_harmonic, same_chips,
 };
 use reisko_tree::{Action, NodeKind};
 use reisko_values::class_index;
@@ -236,8 +236,13 @@ impl Player {
                 .decision(&followed)
                 .ok_or(NotCovered::AfterTheFlop)?;
             let drawn = self.draw(deal, place);
-            let (used, was_mapped) = Player::stand_in(point.actions(), point.pot(), played, drawn)
-                .ok_or(NotCovered::Line(place))?;
+            let (used, was_mapped) = Player::stand_in(
+                point.actions(),
+                (point.pot(), point.facing()),
+                played,
+                drawn,
+            )
+            .ok_or(NotCovered::Line(place))?;
             if was_mapped {
                 mapped.push(Mapped {
                     place,
@@ -354,7 +359,7 @@ impl Player {
         let frequencies = self.profile.apply_preflop(&actions, &reference);
         // The places before the flop come after those of the flop, the
         // turn and the river.
-        let drawn = self.draw(deal, (1 << 17) + node);
+        let drawn = self.draw(deal, node.wrapping_add(1 << 17));
         Some(PreflopChoice {
             index: pick(&frequencies, drawn),
             actions,
@@ -369,17 +374,21 @@ impl Player {
     /// it, with the given number from 0 to 1.
     fn stand_in(
         actions: &[Action],
-        pot: u32,
+        (pot, facing): (u32, u32),
         played: Action,
         drawn: f64,
     ) -> Option<(Action, bool)> {
-        let chips = sized(played);
-        // The action itself, or the same chips under another name: a bet
-        // of all chips is the all-in.
-        let same = actions
+        if let Some(index) = actions.iter().position(|action| *action == played) {
+            return Some((actions[index], false));
+        }
+        // An action that cannot be taken here stands for nothing.
+        let chips = sized(played).filter(|_| can_be_played(played, facing))?;
+        // The same chips under another name: a bet of all chips is the
+        // all-in.
+        if let Some(index) = actions
             .iter()
-            .position(|action| *action == played || (chips.is_some() && sized(*action) == chips));
-        if let Some(index) = same {
+            .position(|action| same_chips(played, *action))
+        {
             return Some((actions[index], false));
         }
         let sizes: Vec<(Action, u32)> = actions
@@ -387,7 +396,7 @@ impl Player {
             .filter_map(|action| Some((*action, sized(*action)?)))
             .collect();
         let amounts: Vec<u32> = sizes.iter().map(|(_, amount)| *amount).collect();
-        let mapping = pseudo_harmonic(pot, &amounts, chips?)?;
+        let mapping = pseudo_harmonic(pot, &amounts, chips)?;
         let index = if drawn < mapping.smaller_probability() {
             mapping.smaller()
         } else {
@@ -428,6 +437,7 @@ impl Player {
         let mut followed = [Vec::new(), Vec::new()];
         let mut mapped = Vec::new();
         let mut node = Some(0);
+        let mut street_start = 0;
         for (place, (&played, street)) in turn_line
             .iter()
             .map(|action| (action, 0))
@@ -435,27 +445,33 @@ impl Player {
             .enumerate()
         {
             // The river starts behind the node at which its card is dealt.
-            if let Some(NodeKind::Chance { child }) = node
-                .and_then(|id| tree.node(id))
-                .map(reisko_tree::Node::kind)
+            // Both players have put in the same chips there.
+            if let Some(dealing) = node.and_then(|id| tree.node(id))
+                && let NodeKind::Chance { child } = dealing.kind()
                 && street == 1
             {
+                street_start = dealing.invested(reisko_tree::Position::OutOfPosition);
                 node = Some(*child);
             }
             let decision = node
                 .and_then(|id| tree.node(id))
                 .and_then(|found| match found.kind() {
                     NodeKind::Decision {
-                        actions, children, ..
-                    } => Some((found.pot(), actions, children)),
+                        player,
+                        actions,
+                        children,
+                    } => {
+                        let facing = bet_to_match(found, *player, street_start);
+                        Some(((found.pot(), facing), actions, children))
+                    }
                     _ => None,
                 });
             // An action where the tree has no decision, or an action that
             // nothing stands for, is passed on as it is. The evaluation
             // below then says why the spot is not covered.
-            let stand_in = decision.and_then(|(pot, actions, children)| {
-                let drawn = self.draw(deal, first + place);
-                let (used, was_mapped) = Player::stand_in(actions, pot, played, drawn)?;
+            let stand_in = decision.and_then(|(chips, actions, children)| {
+                let drawn = self.draw(deal, place.wrapping_add(first));
+                let (used, was_mapped) = Player::stand_in(actions, chips, played, drawn)?;
                 let index = actions.iter().position(|action| *action == used)?;
                 Some((used, was_mapped, children[index]))
             });
@@ -486,7 +502,8 @@ impl Player {
             Evaluated::NotCovered(reason) => return Ok(Played::NotCovered(reason)),
         };
         let category = HandCategory::on_board(&board, hand);
-        let drawn = self.draw(deal, first + turn_line.len() + river_line.len());
+        let place_after = turn_line.len().wrapping_add(river_line.len());
+        let drawn = self.draw(deal, place_after.wrapping_add(first));
         let line = turn_actions.into_iter().chain(river_actions).collect();
         Ok(Played::Chosen(self.choose(
             &evaluation,
