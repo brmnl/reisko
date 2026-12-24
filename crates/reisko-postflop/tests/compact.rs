@@ -294,3 +294,97 @@ fn the_other_features_work_with_compact_storage() {
     let report = re_solved.solve(&SolveOptions::new().with_target(0.001));
     assert!(report.converged());
 }
+
+/// A river subgame with every hand in both ranges, each with the given
+/// weight, and two bet sizes.
+fn weighted(
+    first: f64,
+    second: f64,
+    storage: Storage,
+) -> Result<Solver, Box<dyn std::error::Error>> {
+    let with = |weight: f64| -> Vec<WeightedHand> {
+        notation("random")
+            .into_iter()
+            .map(|(hand, _)| (hand, weight))
+            .collect()
+    };
+    let config = TreeConfig::new(Street::River, 100, 200)
+        .with_sizes(&BetSizes::new(&[0.5, 1.0], &[1.0]))
+        .with_max_raises(1);
+    let subgame = Subgame::new(
+        &cards("Ks 7d 4c 3h 2s"),
+        &with(first),
+        &with(second),
+        BetTree::build(&config)?,
+    )?
+    .with_storage(storage);
+    Ok(Solver::new(subgame, Discount::dcfr()))
+}
+
+#[test]
+fn a_solve_does_not_depend_on_the_scale_of_the_ranges() -> Result<(), Box<dyn std::error::Error>> {
+    let iterations = 60;
+    for storage in [Storage::Compact, Storage::Full] {
+        let mut plain = weighted(1.0, 1.0, storage)?;
+        plain.run(iterations);
+        let expected = strategies(&plain);
+        let exploitability = plain.exploitability_share();
+        // A solve of 60 iterations is within one percent of the pot. With
+        // stored numbers outside the range of compact storage it would be
+        // above ten percent.
+        assert!(exploitability < 0.01, "{storage:?}: {exploitability}");
+
+        // A power of two changes no bit of a strategy or a value, however
+        // small or large, and for one range or both.
+        let small = (0.5_f64).powi(40);
+        let large = (2.0_f64).powi(30);
+        for (first, second) in [(small, small), (large, large), (small, 1.0), (1.0, large)] {
+            let mut scaled = weighted(first, second, storage)?;
+            scaled.run(iterations);
+            assert_eq!(
+                strategies(&scaled),
+                expected,
+                "{storage:?} {first} {second}"
+            );
+            assert_eq!(scaled.values(), plain.values());
+            assert_eq!(scaled.hand_values(OOP), plain.hand_values(OOP));
+            assert_eq!(
+                scaled.exploitability_share().to_bits(),
+                exploitability.to_bits()
+            );
+            // The reach is in the scale of the range that was given.
+            for (position, factor) in [(OOP, first), (IP, second)] {
+                assert_eq!(
+                    scaled.subgame().weights(position)[0].to_bits(),
+                    factor.to_bits()
+                );
+                let reach = scaled.reach_at(0, &[], position).ok_or("the reach")?;
+                let of_plain = plain.reach_at(0, &[], position).ok_or("the reach")?;
+                for (scaled, plain) in reach.iter().zip(&of_plain) {
+                    assert_eq!(scaled.to_bits(), (plain * factor).to_bits());
+                }
+            }
+        }
+
+        // Another factor rounds the weights differently, so bits may
+        // differ. The solve is as accurate as with weights of 1.
+        for (first, second) in [
+            (1e-9, 1e-9),
+            (1e-11, 1e-11),
+            (1e-9, 1.0),
+            (100.0, 100.0),
+            (3e6, 1e-6),
+        ] {
+            let mut scaled = weighted(first, second, storage)?;
+            scaled.run(iterations);
+            let found = scaled.exploitability_share();
+            assert!(
+                found < 2.0 * exploitability + 1e-4,
+                "{storage:?} {first} {second}: {found} against {exploitability}"
+            );
+            let value = scaled.values()[0];
+            assert!((value - plain.values()[0]).abs() < 1.0, "{value}");
+        }
+    }
+    Ok(())
+}

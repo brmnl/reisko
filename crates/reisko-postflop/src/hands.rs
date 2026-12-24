@@ -13,8 +13,20 @@ pub(crate) struct Hands {
     /// The hands in canonical order, highest first. Each hand has its card
     /// with the higher identifier first.
     pub(crate) cards: Vec<[Card; 2]>,
-    /// The weight of each hand in the range, above 0.
+    /// The weight of each hand as the solver uses it: the weight in the
+    /// range times `scale`, above 0. The largest one is above one half and
+    /// at most 1.
     pub(crate) weights: Vec<f64>,
+    /// The weight of each hand in the range as it was given, above 0.
+    pub(crate) given: Vec<f64>,
+    /// The power of two that the given weights are multiplied with.
+    ///
+    /// Strategies and values do not depend on the scale of the weights of
+    /// a range, and a power of two changes no bit of them. The numbers
+    /// that a solve stores do depend on it, and compact storage has a
+    /// fixed range. With weights near 1 the stored numbers stay in that
+    /// range whatever the scale of the range that was given.
+    pub(crate) scale: f64,
     /// The identifiers of the two cards of each hand.
     pub(crate) ids: Vec<[usize; 2]>,
     /// The bits of the two cards of each hand.
@@ -72,10 +84,21 @@ impl Hands {
             }
         }
         card_start.push(with_card.len());
+        let given: Vec<f64> = kept.iter().map(|&(_, weight)| weight).collect();
+        let largest = given.iter().copied().fold(0.0, f64::max);
+        let mut scale = 1.0;
+        while largest * scale > 1.0 {
+            scale *= 0.5;
+        }
+        while largest * scale <= 0.5 {
+            scale *= 2.0;
+        }
         Ok(Hands {
             card_start,
             with_card,
-            weights: kept.iter().map(|&(_, weight)| weight).collect(),
+            weights: given.iter().map(|weight| weight * scale).collect(),
+            given,
+            scale,
             ids: cards
                 .iter()
                 .map(|hand| [usize::from(hand[0].id()), usize::from(hand[1].id())])

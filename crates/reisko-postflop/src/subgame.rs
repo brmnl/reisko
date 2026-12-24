@@ -413,7 +413,7 @@ impl Subgame {
     /// [`Subgame::hands`].
     #[must_use]
     pub fn weights(&self, position: Position) -> &[f64] {
-        &self.hands[position.index()].weights
+        &self.hands[position.index()].given
     }
 
     /// Returns the pot at the start of the subgame in chips.
