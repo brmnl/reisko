@@ -1,6 +1,10 @@
-use reisko_cards::Card;
+use std::cmp::Ordering;
+
+use reisko_cards::{Card, SuitPermutation};
 use reisko_postflop::{PostflopError, Subgame};
 use reisko_tree::{Action, NodeId, NodeKind};
+
+use crate::canonical::{compare_listed, renamed_hand};
 
 /// A strategy that a player is declared to follow at one decision of the
 /// turn or the river: a node lock.
@@ -16,6 +20,11 @@ use reisko_tree::{Action, NodeId, NodeKind};
 /// the river card and the actions since the start of the river. A lock on
 /// the river holds for that river card only. Of two locks for the same
 /// decision, the later one in the list counts.
+///
+/// The river card and the listed hands are the actual cards, like the flop
+/// and the turn card of the solve. The solve renames them together with
+/// its board. See the section on the order of the suits of
+/// [`TurnSolve`](crate::TurnSolve).
 ///
 /// # Examples
 ///
@@ -112,6 +121,43 @@ impl Lock {
     #[must_use]
     pub fn others(&self) -> &[f64] {
         &self.others
+    }
+
+    /// Returns the lock with the suits of its river card and of its listed
+    /// hands renamed. Each hand has its higher card first, and the hands
+    /// are in ascending order. Entries for the same hand keep their order,
+    /// because the last one counts.
+    pub(crate) fn renamed(&self, permutation: SuitPermutation) -> Lock {
+        let mut hands: Vec<([Card; 2], Vec<f64>)> = self
+            .hands
+            .iter()
+            .map(|(hand, own)| (renamed_hand(permutation, *hand), own.clone()))
+            .collect();
+        // The sort is stable.
+        hands.sort_by_key(|(hand, _)| *hand);
+        Lock {
+            turn_line: self.turn_line.clone(),
+            river: self.river.map(|card| permutation.apply(card)),
+            river_line: self.river_line.clone(),
+            hands,
+            others: self.others.clone(),
+        }
+    }
+
+    /// Compares two renamings of one lock, as [`Lock::renamed`] returns
+    /// them: by the river card, and then by the listed hands with their
+    /// frequencies. The lines and the frequencies of the other hands have
+    /// no cards, so they are the same in both.
+    pub(crate) fn compare(&self, other: &Lock) -> Ordering {
+        self.river.cmp(&other.river).then_with(|| {
+            compare_listed(&self.hands, &other.hands, |own, their| {
+                own.iter()
+                    .zip(their)
+                    .map(|(own, their)| own.total_cmp(their))
+                    .find(|order| order.is_ne())
+                    .unwrap_or_else(|| own.len().cmp(&their.len()))
+            })
+        })
     }
 
     /// Returns the strategy of the lock for the solver: a probability for

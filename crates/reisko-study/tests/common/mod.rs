@@ -48,6 +48,50 @@ pub(crate) struct Written {
     pub(crate) hand_values: BTreeMap<[Card; 3], [Valued; 2]>,
 }
 
+/// Returns cards with their suits renamed.
+pub(crate) fn renamed<const N: usize>(
+    permutation: reisko_cards::SuitPermutation,
+    cards: [Card; N],
+) -> [Card; N] {
+    cards.map(|card| permutation.apply(card))
+}
+
+/// Returns locks with the suits of their cards renamed: the river card
+/// and the listed hands.
+pub(crate) fn renamed_locks(
+    permutation: reisko_cards::SuitPermutation,
+    locks: &[reisko_study::Lock],
+) -> Vec<reisko_study::Lock> {
+    locks
+        .iter()
+        .map(|lock| {
+            let listed: Vec<([Card; 2], Vec<f64>)> = lock
+                .hands()
+                .iter()
+                .map(|(hand, own)| (renamed(permutation, *hand), own.clone()))
+                .collect();
+            let turned = reisko_study::Lock::exact(lock.turn_line(), &listed, lock.others());
+            match lock.river() {
+                Some(river) => turned.on_river(permutation.apply(river), lock.river_line()),
+                None => turned,
+            }
+        })
+        .collect()
+}
+
+/// A job with a bet of half the pot on the flop, the turn and the river,
+/// for the tests of live solves with decisions on the river.
+pub(crate) fn job_with_river_bets() -> Result<String, String> {
+    let no_bets = "\"river\": {\n        \"out_of_position\": { \"bets\": [], \"raises\": [] },\n        \"in_position\": { \"bets\": [], \"raises\": [] }";
+    if !JOB_WITH_TURN_BETS.contains(no_bets) {
+        return Err(String::from("the job has another form"));
+    }
+    Ok(JOB_WITH_TURN_BETS.replace(
+        no_bets,
+        &no_bets.replace("[], \"raises\"", "[0.5], \"raises\""),
+    ))
+}
+
 /// Returns the precision for a number of bits of a job.
 pub(crate) const fn precision(bits: u8) -> Precision {
     if bits == 8 {
