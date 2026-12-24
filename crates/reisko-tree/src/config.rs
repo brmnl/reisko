@@ -10,7 +10,9 @@ const MAX_SIZE: f64 = 100.0;
 /// first matches the bet to face and then adds `f` times the pot as it is
 /// after that call. Amounts are rounded to whole chips, and half a chip is
 /// rounded up: 0.7 of a pot of 45 is 31.5 and gives 32, like 0.1 of it is
-/// 4.5 and gives 5.
+/// 4.5 and gives 5. A size with up to six decimals is multiplied as a
+/// decimal number, so the result is that of the decimal product for every
+/// pot.
 ///
 /// # Examples
 ///
@@ -141,15 +143,15 @@ impl Rake {
     /// Returns the rake in chips for a pot: the rate times the pot, rounded
     /// down, and at most the cap. `saw_flop` says whether a flop was dealt.
     ///
-    /// A rate such as 0.0725 has no exact binary form, so the product for
-    /// a pot of 400 comes out a hair below 29. A product that close to a
-    /// whole number counts as that number: the rake is 29, not 28.
+    /// A rate with up to six decimals is multiplied as a decimal number:
+    /// 7.25 percent of 400 is 29, although the same product of binary
+    /// floats comes out a hair below it.
     #[must_use]
     pub fn amount(&self, pot: u32, saw_flop: bool) -> u32 {
         if self.no_flop_no_drop && !saw_flop {
             return 0;
         }
-        to_chips(on_or_above(self.rate * f64::from(pot)).floor()).min(self.cap)
+        Product::new(self.rate, pot).floored().min(self.cap)
     }
 }
 
@@ -175,17 +177,74 @@ pub(crate) fn to_chips(value: f64) -> u32 {
     }
 }
 
-/// Returns a product of a share and a chip count, moved up by four times
-/// the distance between two neighboring numbers.
+/// A share times a chip count, computed as a decimal number where the
+/// share is one.
 ///
-/// Shares such as 0.67 or 0.7 have no exact binary form. Their product
-/// with a chip count can come out one such distance below a whole or a
-/// half number that it equals in decimal. The move makes rounding and
-/// comparing treat it as that number. It is too small to carry a product
-/// over a boundary that it is not on: with a pot of 3,500,003 a share of
-/// 0.333333 stays a millionth of a chip below a half.
-pub(crate) fn on_or_above(product: f64) -> f64 {
-    product * (1.0 + 4.0 * f64::EPSILON)
+/// Shares such as 0.67 or 0.7 have no exact binary form, so their product
+/// with a chip count can come out a hair off the number that it equals in
+/// decimal, and be rounded or compared the wrong way. A share that is a
+/// whole number of millionths is therefore multiplied as a whole number,
+/// and the product is exact for every chip count. Any other share, such as
+/// a third written with sixteen digits, is multiplied as a float.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Product {
+    /// The product in millionths of a chip.
+    Millionths(u128),
+    /// The product as a float.
+    Float(f64),
+}
+
+/// The number of millionths in one.
+const MILLION: u128 = 1_000_000;
+
+impl Product {
+    /// Multiplies a share with a chip count.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the number was checked to be whole, not negative and below 10^18"
+    )]
+    pub(crate) fn new(share: f64, chips: u32) -> Product {
+        let scaled = share * 1e6;
+        let whole = scaled.round();
+        // The share times a million is a whole number up to the rounding
+        // of the multiplication.
+        let is_decimal = whole.is_finite()
+            && (0.0..=1e18).contains(&whole)
+            && (scaled - whole).abs() <= whole * 4.0 * f64::EPSILON;
+        if is_decimal {
+            Product::Millionths(whole as u128 * u128::from(chips))
+        } else {
+            Product::Float(share * f64::from(chips))
+        }
+    }
+
+    /// Returns the product rounded to whole chips. Half a chip is rounded
+    /// up.
+    pub(crate) fn rounded(self) -> u32 {
+        match self {
+            Product::Millionths(product) => {
+                u32::try_from((product + MILLION / 2) / MILLION).unwrap_or(u32::MAX)
+            }
+            Product::Float(product) => to_chips(product.round()),
+        }
+    }
+
+    /// Returns the product rounded down to whole chips.
+    pub(crate) fn floored(self) -> u32 {
+        match self {
+            Product::Millionths(product) => u32::try_from(product / MILLION).unwrap_or(u32::MAX),
+            Product::Float(product) => to_chips(product.floor()),
+        }
+    }
+
+    /// Returns `true` if a chip count is at least the product.
+    pub(crate) fn is_reached_by(self, chips: u32) -> bool {
+        match self {
+            Product::Millionths(product) => u128::from(chips) * MILLION >= product,
+            Product::Float(product) => f64::from(chips) >= product,
+        }
+    }
 }
 
 /// The description of a heads-up betting tree after the flop.

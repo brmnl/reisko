@@ -103,3 +103,70 @@ fn an_amount_near_a_boundary_is_not_moved_onto_it() {
     let rake = Rake::new(0.033_333, u32::MAX, false).unwrap();
     assert_eq!(rake.amount(40_300_003, true), 1_343_319);
 }
+
+#[test]
+fn a_decimal_share_is_exact_for_the_largest_pots() {
+    // 2.333333 of 500,500,003 is 1,167,833,173.499999: rounded down.
+    let config = river(500_500_003, 1_890_000_000, &[2.333_333]).with_all_in_threshold(1.0);
+    assert_eq!(root(&config), [Action::Check, Action::Bet(1_167_833_173)]);
+    // 0.999999 of 1,200,000,001 and 0.333333 of 3,600,000,003 are both
+    // 1,199,998,800.999999.
+    let rake = Rake::new(0.999_999, u32::MAX, false).unwrap();
+    assert_eq!(rake.amount(1_200_000_001, true), 1_199_998_800);
+    let rake = Rake::new(0.333_333, u32::MAX, false).unwrap();
+    assert_eq!(rake.amount(3_600_000_003, true), 1_199_998_800);
+    // A bet of 1,132,000,568 with 1,698,000,003 behind and a threshold of
+    // 0.666667, which is 1,132,000,568.000001 chips.
+    let config = river(141_500_071, 1_698_000_003, &[8.0]).with_all_in_threshold(0.666_667);
+    assert_eq!(root(&config), [Action::Check, Action::Bet(1_132_000_568)]);
+}
+
+#[test]
+fn decimal_shares_agree_with_whole_number_arithmetic() {
+    // Shares with one to six decimals and chip counts up to the largest,
+    // from a fixed sequence of numbers. The expected results are computed
+    // with whole numbers.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % below
+    };
+    for case in 0..20_000 {
+        let decimals = 1 + u32::try_from(next(6)).unwrap();
+        let unit = 10_u64.pow(decimals);
+        // Rake: a rate up to 1 of any pot, rounded down.
+        let parts = next(unit + 1);
+        let pot = u32::try_from(next(u64::from(u32::MAX) + 1)).unwrap();
+        let share =
+            f64::from(u32::try_from(parts).unwrap()) / f64::from(u32::try_from(unit).unwrap());
+        let rake = Rake::new(share, u32::MAX, false).unwrap();
+        let expected = u128::from(parts) * u128::from(pot) / u128::from(unit);
+        assert_eq!(
+            u128::from(rake.amount(pot, true)),
+            expected,
+            "{share} of {pot}"
+        );
+
+        // A bet: a size up to 3 pots, rounded with half a chip up. The
+        // tree is built for a part of the cases.
+        if case % 10 == 0 {
+            let size = 1 + next(3 * unit);
+            let pot = 1 + u32::try_from(next(1_000_000_000)).unwrap();
+            let stack = 1_600_000_000;
+            let share =
+                f64::from(u32::try_from(size).unwrap()) / f64::from(u32::try_from(unit).unwrap());
+            let exact = (2 * u128::from(size) * u128::from(pot) + u128::from(unit))
+                / (2 * u128::from(unit));
+            let amount = u32::try_from(exact.max(1)).unwrap();
+            let expected = if amount >= stack {
+                Action::AllIn(stack)
+            } else {
+                Action::Bet(amount)
+            };
+            let config = river(pot, stack, &[share]).with_all_in_threshold(1.0);
+            assert_eq!(root(&config), [Action::Check, expected], "{share} of {pot}");
+        }
+    }
+}
