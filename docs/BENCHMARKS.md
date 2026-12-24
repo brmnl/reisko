@@ -109,6 +109,43 @@ subgame above with the default tree:
 Compact storage trades time for memory. It is meant for subgames that do
 not fit into memory otherwise.
 
+## A job on all flops
+
+The library tool was run end to end on a job with all 1,755 flops. The job
+is the file `crates/reisko-cli/tests/data/jobs/all-flops.json`. It is far
+smaller than a job for study: each player has 22 hands, the flop has one
+bet size and the all-in, and the turn and the river have no bets. The run
+shows that the tool works at the full number of flops. It does not show
+that a library with full ranges and a full tree can be built on this
+machine. See [what the gaps mean](#what-the-gaps-mean).
+
+```sh
+cargo build --release -p reisko-cli
+target/release/reisko generate crates/reisko-cli/tests/data/jobs/all-flops.json --out all.pack
+target/release/reisko verify all.pack --sample 25
+```
+
+Measured on 2026-12-24 on the machine above with 4 threads, while it ran
+other work with a load average of about 10:
+
+| | Result |
+|---|---|
+| Flops solved | 1,755 of 1,755, all to the target of 0.3 percent of the pot |
+| Exploitability | worst flop 0.300 percent of the pot, mean 0.241 percent |
+| Iterations per flop | 20 to 200, median 70, mean 66 |
+| Time of `generate` | 76 minutes |
+| Pack | 87,780,947 bytes with 21,060 blocks |
+| Pack size that `estimate` stated before the run | 87,776,417 bytes |
+| `verify` with 25 flops solved again | valid, every flop as stored |
+
+The time is an upper bound for this machine, because of the other work.
+`estimate` stated about 5 to 10 hours for the job. It assumes 190 to 370
+iterations per flop by default, which fits the wide ranges of the reference
+subgames. This job needed 66 on average. The time per iteration that
+`estimate` measured fits the run: with 66 iterations it gives about 80
+minutes. Give `--iterations` to `estimate` when the iterations of a job are
+known from a few of its flops.
+
 ## Preflop solver
 
 The PRD sets no targets for the preflop solver. The numbers are from the
