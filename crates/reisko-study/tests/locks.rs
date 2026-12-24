@@ -255,6 +255,110 @@ fn a_lock_on_the_river_is_for_its_river_card() -> TestResult {
 }
 
 #[test]
+fn a_lock_on_a_river_bet_holds_for_its_card_only() -> TestResult {
+    // The same job with a bet of half the pot on the river.
+    let no_bets = "\"river\": {\n        \"out_of_position\": { \"bets\": [], \"raises\": [] },\n        \"in_position\": { \"bets\": [], \"raises\": [] }";
+    assert!(JOB_WITH_TURN_BETS.contains(no_bets));
+    let job = JOB_WITH_TURN_BETS.replace(
+        no_bets,
+        &no_bets.replace("[], \"raises\"", "[0.5], \"raises\""),
+    );
+    let written = written_from("locks-river-bets", &job)?;
+    let library = Library::new(PackReader::open(&written.path)?)?;
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let turn: Card = "2h".parse()?;
+    // After two checks on the turn, the player in position calls every
+    // bet on the river nine of spades, and only there. Two locks name the
+    // decision: the later one counts. A listed hand with the river card
+    // cannot be held there, and its entry is ignored.
+    let river: Card = "9s".parse()?;
+    let with_river = cards(["9s", "8s"])?;
+    let first = Lock::spread(&[Check, Check], &[1.0, 0.0]).on_river(river, &[Bet(50)]);
+    let second = Lock::exact(
+        &[Check, Check],
+        &[(with_river, vec![0.2, 0.2])],
+        &[0.0, 1.0],
+    )
+    .on_river(river, &[Bet(50)]);
+    let locks = [first, second];
+    let solve = library
+        .solve_turn_locked(flop, &[Check, Check], turn, &locks, &options(60), |_| false)?
+        .covered()
+        .ok_or("covered")?;
+    assert_eq!(solve.locks(), 2);
+
+    // Without the lock, the hands of this player fold to a bet on a nine:
+    // the other player bets the better hand only. So the other nine shows
+    // that the lock is for its card.
+    let other: Card = "9d".parse()?;
+    let mut compared = 0;
+    for (hand, weight) in solve.hands(IP) {
+        if weight <= 0.0 || hand.contains(&river) || hand.contains(&other) {
+            continue;
+        }
+        let facing = |card: Card| {
+            LaterSpot::new(hand)
+                .after(&[Check, Check])
+                .on_river(card, &[Bet(50)])
+        };
+        let locked = covered(&solve, &facing(river))?;
+        assert_eq!(locked.actions()[1].action(), Call);
+        assert!(
+            (locked.actions()[1].frequency() - 1.0).abs() < 1e-6,
+            "{hand:?}"
+        );
+        let free = covered(&solve, &facing(other))?;
+        assert!(free.actions()[1].frequency() < 0.5, "{hand:?}");
+        assert!(solve.solver().is_locked(locked.node(), &[river]));
+        assert!(!solve.solver().is_locked(free.node(), &[other]));
+        compared += 1;
+    }
+    assert!(compared >= 8, "{compared}");
+    // A bet on the nine of spades is always called: it wins a pot of 200
+    // with the share of the hand at a showdown against the hands that the
+    // other player has there, and costs 50. On the other nine the same
+    // bet mostly wins the pot of 100.
+    let bluff = cards(["7h", "6h"])?;
+    let first_in = |card: Card| {
+        LaterSpot::new(bluff)
+            .after(&[Check, Check])
+            .on_river(card, &[])
+    };
+    let called = covered(&solve, &first_in(river))?;
+    let reach = solve
+        .solver()
+        .reach_at(called.node(), &[river], IP)
+        .ok_or("the reach")?;
+    let callers: Vec<([Card; 2], f64)> = solve
+        .solver()
+        .subgame()
+        .hands(IP)
+        .iter()
+        .copied()
+        .zip(reach)
+        .filter(|(hand, weight)| *weight > 0.0 && !hand.contains(&river))
+        .collect();
+    let board = [flop[0], flop[1], flop[2], turn, river];
+    let share = equity(
+        &[vec![(bluff, 1.0)], callers],
+        &board,
+        &[],
+        &EquityOptions::new(),
+    )?
+    .players()[0]
+        .equity();
+    let bet = called.actions()[1];
+    assert_eq!(bet.action(), Bet(50));
+    assert!(
+        (bet.value() - (200.0 * share - 50.0)).abs() < 1e-6,
+        "{} {share}",
+        bet.value()
+    );
+    assert!(covered(&solve, &first_in(other))?.actions()[1].value() > bet.value() + 20.0);
+    Ok(())
+}
+
+#[test]
 fn a_lock_is_for_the_actual_cards_on_a_board_with_like_suits() -> TestResult {
     // On a flop with a pair in hearts and diamonds and a turn card of
     // another suit, hearts and diamonds are alike, and a solve without

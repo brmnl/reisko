@@ -183,8 +183,9 @@ impl TurnSolve {
         &self.report
     }
 
-    /// Returns the number of decisions that were fixed to a declared
-    /// strategy. It is 0 for [`Library::solve_turn`].
+    /// Returns the number of locks that the solve was given. It is 0 for
+    /// [`Library::solve_turn`]. Two locks for the same decision count
+    /// twice, and the later one decides.
     #[must_use]
     pub const fn locks(&self) -> usize {
         self.locks
@@ -595,7 +596,7 @@ impl Library {
                     lock: index,
                     reason,
                 })?;
-            let strategy = lock.strategy(solver.subgame(), node)?;
+            let strategy = lock.strategy(solver.subgame(), node, &dealt)?;
             solver.lock(node, &dealt, &strategy)?;
         }
         let report = solver.solve_until(&options.solve, stop);
