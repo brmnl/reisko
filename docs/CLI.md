@@ -1313,7 +1313,7 @@ An iteration file is a JSON object:
 | `preflop.target` | `0.001` | The target of a preflop solve in big blinds, 0 to 1000. |
 | `preflop.max_iterations` | `5000` | The largest number of iterations of a preflop solve, 1 to 10000000. |
 | `model.position_edge`, `model.rake`, `model.rake_cap` | `0`, `0`, none | The settings of the model, as `--position-edge`, `--rake` and `--rake-cap` of `solve preflop`. The model does not read the rake of the template. |
-| `postflop.rake`, `postflop.tree`, `postflop.solve`, `postflop.pack` | the defaults of a job | The template of the jobs: these fields of a [job file](#job-files), as they are written there. |
+| `postflop.rake`, `postflop.tree`, `postflop.solve`, `postflop.pack` | the defaults of a job | The template of the jobs: these fields of a [job file](#job-files), as they are written there. The iteration reads the values at the start of the flop only, so it does not need `pack.turn_values`, which is off by default. |
 | `flops` | required | `"all"`, a list of flops as in a job file, or `{ "sample": <1 to 1755>, "seed": <number> }` with a seed of 0 by default. |
 | `lines` | `"all"` | The lines to solve: `"all"`, or a list of up to 16 lines as `solve preflop --line` writes them, such as `"raise:250,call"`. |
 | `min_reach` | `0` | A line is solved only if both seats take it in at least this share of the deals, 0 to 1. |
