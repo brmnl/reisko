@@ -4,10 +4,10 @@ use reisko_cards::{Card, canonical_flop};
 use reisko_cfr::Discount;
 use reisko_postflop::{PostflopError, Solver};
 use reisko_store::{
-    BlockError, BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, PackError, Precision, ValueBlock,
-    hand_index,
+    BlockError, BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, PackError, Precision, TURN_CARDS,
+    TURN_VALUE_COLUMNS, ValueBlock, hand_index, turn_index,
 };
-use reisko_tree::{Action, NodeId, NodeKind, Street};
+use reisko_tree::{Action, NodeId, NodeKind, Position, Street};
 
 use crate::job::{Job, JobError};
 
@@ -135,6 +135,74 @@ impl DecisionTable {
     }
 }
 
+/// The values of the hands of both players at the start of the turn, after
+/// one line of the flop, as a block of kind
+/// [`BlockKind::TURN_VALUES`](reisko_store::BlockKind::TURN_VALUES) stores
+/// them.
+///
+/// The table has a row for each of the 1,176 hands of the flop, in the
+/// order of [`reisko_store::hand_index`], and
+/// [`TURN_VALUE_COLUMNS`](reisko_store::TURN_VALUE_COLUMNS) values per row:
+/// for the player out of position and then for the player in position, one
+/// value for each turn card in the order of [`reisko_store::turn_index`]. A
+/// hand outside the range of a player, and a hand that holds the turn card,
+/// has the value 0.
+///
+/// # Examples
+///
+/// ```
+/// use reisko_job::Job;
+/// use reisko_store::{HANDS_PER_FLOP, TURN_VALUE_COLUMNS};
+///
+/// let job = Job::parse(
+///     r#"{
+///         "schema": 1,
+///         "name": "example",
+///         "ranges": { "out_of_position": "KK+", "in_position": "QQ-JJ" },
+///         "pot": 100,
+///         "stack": 100,
+///         "tree": { "max_raises": 0, "all_in": false },
+///         "flops": ["Ks 7d 4c"],
+///         "solve": { "max_iterations": 10 },
+///         "pack": { "turn_values": true },
+///         "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+///     }"#,
+/// )?;
+/// let solved = job.solve_flop(job.flops()[0], 1)?;
+/// // One table for every line of the flop that leads to the turn.
+/// assert_eq!(solved.turn_values().len(), job.turn_nodes().len());
+/// let table = &solved.turn_values()[0];
+/// assert_eq!(table.values().len(), HANDS_PER_FLOP * TURN_VALUE_COLUMNS);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnValueTable {
+    node: u32,
+    values: Vec<f64>,
+}
+
+impl TurnValueTable {
+    /// Returns the number of the node at which the turn card is dealt. It
+    /// is the node of the key of the block.
+    #[must_use]
+    pub const fn node(&self) -> u32 {
+        self.node
+    }
+
+    /// Returns the values of all hands, hand by hand.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Returns the values of the hand at a position of the flop, or `None`
+    /// if the flop has no such position.
+    #[must_use]
+    pub fn hand_values(&self, position: usize) -> Option<&[f64]> {
+        row(&self.values, TURN_VALUE_COLUMNS, position)
+    }
+}
+
 /// Returns the numbers of one hand of a table.
 fn row(numbers: &[f64], actions: usize, position: usize) -> Option<&[f64]> {
     let start = position.checked_mul(actions)?;
@@ -147,6 +215,7 @@ fn row(numbers: &[f64], actions: usize, position: usize) -> Option<&[f64]> {
 pub struct SolvedFlop {
     flop: [Card; 3],
     tables: Vec<DecisionTable>,
+    turn_values: Vec<TurnValueTable>,
     iterations: u64,
     exploitability_share: f64,
     converged: bool,
@@ -167,6 +236,15 @@ impl SolvedFlop {
     #[must_use]
     pub fn tables(&self) -> &[DecisionTable] {
         &self.tables
+    }
+
+    /// Returns the values at the start of the turn, one table for every
+    /// line of the flop that leads to the turn, in the order of their
+    /// nodes. The list is empty unless the job asks for the values: see
+    /// [`Job::turn_values`].
+    #[must_use]
+    pub fn turn_values(&self) -> &[TurnValueTable] {
+        &self.turn_values
     }
 
     /// Returns the number of iterations that were run.
@@ -208,6 +286,12 @@ impl SolvedFlop {
             blocks.push((
                 Key::new(ids, table.node, BlockKind::VALUES)?,
                 ValueBlock::encode(&table.values, actions, self.value_precision)?,
+            ));
+        }
+        for table in &self.turn_values {
+            blocks.push((
+                Key::new(ids, table.node, BlockKind::TURN_VALUES)?,
+                ValueBlock::encode(&table.values, TURN_VALUE_COLUMNS, self.value_precision)?,
             ));
         }
         Ok(blocks)
@@ -303,6 +387,11 @@ impl Job {
         Ok(SolvedFlop {
             flop,
             tables: tables(&solver, flop)?,
+            turn_values: if self.turn_values() {
+                turn_tables(self, &solver, flop)?
+            } else {
+                Vec::new()
+            },
             iterations: report.iterations(),
             exploitability_share,
             converged: report.converged(),
@@ -344,6 +433,69 @@ fn tables(solver: &Solver, flop: [Card; 3]) -> Result<Vec<DecisionTable>, FlopEr
             node: u32::try_from(id).map_err(|_| FlopError::TooManyNodes)?,
             actions: strategy.actions().to_vec(),
             frequencies,
+            values,
+        });
+    }
+    Ok(tables)
+}
+
+/// Returns the values at the start of the turn after every line of the flop
+/// that leads there: for both players, for every turn card and every hand of
+/// the range, the best response value against the strategy of the other
+/// player, with the chips that the player put in on the flop counted back in.
+/// This is the value that a safe re-solve of the turn gives a hand for ending
+/// the game.
+fn turn_tables(
+    job: &Job,
+    solver: &Solver,
+    flop: [Card; 3],
+) -> Result<Vec<TurnValueTable>, FlopError> {
+    let ids = flop.map(Card::id);
+    let subgame = solver.subgame();
+    let nodes = subgame.tree().nodes();
+    let mut tables = Vec::new();
+    for dealt_at in job.turn_nodes() {
+        let missing = || FlopError::MissingStrategy(dealt_at);
+        let NodeKind::Chance { child } = nodes.get(dealt_at).ok_or_else(missing)?.kind() else {
+            return Err(missing());
+        };
+        let start = nodes.get(*child).ok_or_else(missing)?;
+        let mut values = vec![0.0; HANDS_PER_FLOP * TURN_VALUE_COLUMNS];
+        for (side, player) in [Position::OutOfPosition, Position::InPosition]
+            .into_iter()
+            .enumerate()
+        {
+            let before = f64::from(start.invested(player));
+            let places: Vec<usize> = subgame
+                .hands(player)
+                .iter()
+                .map(|cards| hand_index(ids, cards.map(Card::id)).ok_or(FlopError::HandOnFlop))
+                .collect::<Result<_, _>>()?;
+            for turn in (0..52).filter_map(Card::from_id) {
+                let Some(column) = turn_index(ids, turn.id()) else {
+                    continue;
+                };
+                let found = solver
+                    .best_response_hand_values_at(*child, &[turn], player)
+                    .ok_or_else(missing)?;
+                for ((cards, place), value) in subgame.hands(player).iter().zip(&places).zip(found)
+                {
+                    if cards.contains(&turn) {
+                        continue;
+                    }
+                    let value = value + before;
+                    if !value.is_finite() {
+                        return Err(FlopError::Value {
+                            node: dealt_at,
+                            hand: *cards,
+                        });
+                    }
+                    values[place * TURN_VALUE_COLUMNS + side * TURN_CARDS + column] = value;
+                }
+            }
+        }
+        tables.push(TurnValueTable {
+            node: u32::try_from(dealt_at).map_err(|_| FlopError::TooManyNodes)?,
             values,
         });
     }

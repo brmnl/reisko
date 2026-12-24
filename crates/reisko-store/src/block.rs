@@ -104,6 +104,45 @@ pub fn hand_index(flop: [u8; 3], hand: [u8; 2]) -> Option<usize> {
     Some(low * (2 * cards - low - 1) / 2 + (high - low - 1))
 }
 
+/// The number of cards that can come on the turn of a flop.
+pub const TURN_CARDS: usize = 49;
+
+/// The number of values per hand in a block of kind
+/// [`BlockKind::TURN_VALUES`](crate::BlockKind::TURN_VALUES): one for each
+/// of the two players and each turn card.
+pub const TURN_VALUE_COLUMNS: usize = 2 * TURN_CARDS;
+
+/// Returns the place of a turn card among the 49 cards that are not on a
+/// flop, in the order of the card identifiers.
+///
+/// Returns `None` if a card identifier is 52 or more, if the cards of the
+/// flop are not all different, or if the turn card is on the flop.
+///
+/// # Examples
+///
+/// ```
+/// use reisko_store::{TURN_CARDS, turn_index};
+///
+/// // On the flop with the cards 0, 1 and 2, the first turn card is 3.
+/// let flop = [0, 1, 2];
+/// assert_eq!(turn_index(flop, 3), Some(0));
+/// assert_eq!(turn_index(flop, 51), Some(TURN_CARDS - 1));
+/// assert_eq!(turn_index(flop, 2), None);
+/// // A card of the flop below the turn card is not counted.
+/// assert_eq!(turn_index([0, 10, 20], 15), Some(13));
+/// ```
+#[must_use]
+pub fn turn_index(flop: [u8; 3], turn: u8) -> Option<usize> {
+    let [first, second, third] = flop;
+    let distinct = first != second && first != third && second != third;
+    if !distinct || flop.contains(&turn) || flop.iter().any(|&card| card >= CARDS) || turn >= CARDS
+    {
+        return None;
+    }
+    let before = flop.iter().filter(|&&card| card < turn).count();
+    Some(usize::from(turn) - before)
+}
+
 /// Returns the hands of a flop in the order of a block. See [`hand_index`].
 ///
 /// Each hand has its lower card identifier first. Returns `None` if the
@@ -511,6 +550,23 @@ mod tests {
             // Sorted by the first card, then the second.
             assert!(hands.windows(2).all(|pair| pair[0] < pair[1]));
         }
+    }
+
+    #[test]
+    fn every_turn_card_has_its_place() {
+        for flop in [[0, 1, 2], [0, 21, 46], [49, 50, 51], [40, 10, 30]] {
+            // The 49 cards that are not on the flop, in their order.
+            let places: Vec<usize> = (0..52).filter_map(|card| turn_index(flop, card)).collect();
+            assert_eq!(places, (0..TURN_CARDS).collect::<Vec<_>>(), "{flop:?}");
+            for card in flop {
+                assert_eq!(turn_index(flop, card), None, "{flop:?} {card}");
+            }
+        }
+        // A card or a flop that does not exist.
+        assert_eq!(turn_index([0, 1, 2], 52), None);
+        assert_eq!(turn_index([0, 1, 52], 5), None);
+        assert_eq!(turn_index([0, 0, 2], 5), None);
+        assert_eq!(TURN_VALUE_COLUMNS, 98);
     }
 
     #[test]

@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(block) = FrequencyBlock::parse(block) {
                 let _ = block.decode();
             }
-        } else if key.kind() == BlockKind::VALUES {
+        } else if key.kind() == BlockKind::VALUES || key.kind() == BlockKind::TURN_VALUES {
             if let Ok(block) = ValueBlock::parse(block) {
                 let _ = block.decode();
             }

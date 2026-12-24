@@ -5,7 +5,9 @@ use std::fmt;
 use reisko_cards::{Card, canonical_flop, canonical_flops};
 use reisko_postflop::{PostflopError, SolveOptions, Storage, Subgame};
 use reisko_ranges::{HandClass, HandRange};
-use reisko_tree::{BetSizes, BetTree, NodeKind, Position, Rake, Street, TreeConfig, TreeError};
+use reisko_tree::{
+    BetSizes, BetTree, NodeId, NodeKind, Position, Rake, Street, TreeConfig, TreeError,
+};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -295,13 +297,17 @@ impl Default for SolveSpec {
 struct PackSpec {
     frequency_bits: u8,
     value_bits: u8,
+    turn_values: bool,
 }
 
+/// The defaults are 16 bits for both kinds of numbers, and a pack without
+/// the values for a safe re-solve of the turn.
 impl Default for PackSpec {
     fn default() -> PackSpec {
         PackSpec {
             frequency_bits: 16,
             value_bits: 16,
+            turn_values: false,
         }
     }
 }
@@ -571,6 +577,33 @@ impl Job {
     #[must_use]
     pub const fn value_bits(&self) -> u8 {
         self.spec.pack.value_bits
+    }
+
+    /// Returns `true` if the pack of the job carries the values that a safe
+    /// re-solve of the turn needs: for every line of the flop that leads to
+    /// the turn, the best response value of every hand of both players for
+    /// every turn card. They are stored with the bits of [`Job::value_bits`]
+    /// and make a pack several times larger. The default is `false`.
+    #[must_use]
+    pub const fn turn_values(&self) -> bool {
+        self.spec.pack.turn_values
+    }
+
+    /// Returns the nodes of the betting tree at which the turn card is
+    /// dealt: the ends of the lines of the flop that lead to the turn, in
+    /// the order of their numbers. A pack with the values for a safe
+    /// re-solve holds one block for each of them.
+    #[must_use]
+    pub fn turn_nodes(&self) -> Vec<NodeId> {
+        let nodes = self.tree().nodes();
+        (0..nodes.len())
+            .filter(|&id| match nodes[id].kind() {
+                NodeKind::Chance { child } => nodes
+                    .get(*child)
+                    .is_some_and(|next| next.street() == Street::Turn),
+                _ => false,
+            })
+            .collect()
     }
 
     /// Returns the license of the data.

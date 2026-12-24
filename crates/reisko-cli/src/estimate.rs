@@ -15,7 +15,7 @@ use reisko_cli::Job;
 use reisko_postflop::{Solver, Subgame};
 use reisko_store::{
     ALIGNMENT, ENTRY_LEN, FrequencyBlock, HANDS_PER_FLOP, HEADER_LEN, Manifest, PackInfo,
-    ValueBlock,
+    TURN_VALUE_COLUMNS, ValueBlock,
 };
 use reisko_tree::{NodeKind, Position, Street};
 use serde::Serialize;
@@ -125,6 +125,16 @@ struct Storage {
     bytes_per_flop: u64,
     manifest_bytes: u64,
     pack_bytes: u64,
+    /// Whether the job asks for the values for a safe re-solve of the turn.
+    /// The numbers above include them if it does.
+    turn_values: bool,
+    /// The blocks and the bytes that these values take for one flop, or
+    /// would take.
+    turn_value_blocks_per_flop: usize,
+    turn_value_bytes_per_flop: u64,
+    /// The size of the pack without these values and with them.
+    pack_bytes_without_turn_values: u64,
+    pack_bytes_with_turn_values: u64,
 }
 
 /// The time of the job on this machine.
@@ -439,17 +449,39 @@ fn storage(job: &Job, file: &str) -> Result<Storage, CliError> {
         .map_err(|error| store(&error))?;
     let manifest_bytes = u64::try_from(manifest.len()).unwrap_or(u64::MAX);
 
+    // One block for every line of the flop that leads to the turn, with a
+    // value for each hand, turn card and player.
+    let turn_blocks = job.turn_nodes().len();
+    let turn_block = ValueBlock::encode(
+        &vec![0.0; HANDS_PER_FLOP * TURN_VALUE_COLUMNS],
+        TURN_VALUE_COLUMNS,
+        value,
+    )
+    .map_err(|error| store(&error))?;
+    let turn_per_flop = u64::try_from(turn_blocks)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(aligned(turn_block.len()).saturating_add(aligned(ENTRY_LEN)));
+
     let flops = u64::try_from(job.flops().len()).unwrap_or(u64::MAX);
-    let pack_bytes = aligned(HEADER_LEN)
-        .saturating_add(flops.saturating_mul(per_flop))
-        .saturating_add(manifest_bytes);
+    let size = |per_flop: u64| {
+        aligned(HEADER_LEN)
+            .saturating_add(flops.saturating_mul(per_flop))
+            .saturating_add(manifest_bytes)
+    };
+    let (without, with) = (size(per_flop), size(per_flop.saturating_add(turn_per_flop)));
+    let stored = job.turn_values();
     Ok(Storage {
         frequency_bits: job.frequency_bits(),
         value_bits: job.value_bits(),
-        blocks_per_flop: blocks,
-        bytes_per_flop: per_flop,
+        blocks_per_flop: blocks.saturating_add(if stored { turn_blocks } else { 0 }),
+        bytes_per_flop: per_flop.saturating_add(if stored { turn_per_flop } else { 0 }),
         manifest_bytes,
-        pack_bytes,
+        pack_bytes: if stored { with } else { without },
+        turn_values: stored,
+        turn_value_blocks_per_flop: turn_blocks,
+        turn_value_bytes_per_flop: turn_per_flop,
+        pack_bytes_without_turn_values: without,
+        pack_bytes_with_turn_values: with,
     })
 }
 

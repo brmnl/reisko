@@ -135,7 +135,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 ### Storage
 
 - Data is organized in **packs**: one pack per situation, immutable, with its own manifest. New situations are added as new packs next to existing ones; nothing is regenerated. A library is a set of packs plus an index.
-- Stores flop decisions only; turn and river are re-solved live (§9). This keeps a library for all heads-up situations at one stack depth to a few GB.
+- Stores flop decisions only; turn and river are re-solved live (§9). This keeps a library for all heads-up situations at one stack depth to a few GB. A job can ask for the values that a safe re-solve needs as well. They are off by default, because they make a pack ten times larger and more (decision record 0020).
 - Per decision point and hand: the action frequencies and action values, quantized (8 or 16 bits with documented error bounds) and compressed, using suit isomorphism.
 - Indexed for direct lookup of a single decision point without reading a whole file; read with positioned reads of the block that a lookup needs, safe for many threads reading at once. Files are not mapped into memory, because that needs `unsafe` code (decision record 0017).
 - Every pack carries a manifest: format version, solver version, all settings (tree, rake, stacks, target accuracy), the reached exploitability per flop, the generation date, content hashes, and the data's license and origin (who generated it, with which job file). Packs are immutable; a new run is a new version, so results computed from an older version stay reproducible.
@@ -146,7 +146,8 @@ The project fills a gap: the free solvers available today are either copyleft (w
 ## 9. Live subgame solving
 
 - Re-solves the turn-and-river subgame from a stored flop solution: the stored strategy defines both players' ranges at the turn, and the small remaining game is solved on demand.
-- Re-solving is safe: it uses a published safe subgame-solving method (the opponent's values from the full solution act as constraints), so a re-solved turn or river cannot be exploited more than the stored flop strategy allows. What the packs must store for this, and its storage cost, is measured early (build step 5) and fixes the storage format.
+- Re-solving is safe when the pack carries the values for it: it then uses a published safe subgame-solving method (the opponent's values from the full solution act as constraints), so a re-solved turn or river cannot be exploited more than the stored flop strategy allows, up to a slack of twice the target of the re-solve times the pot of the turn, and the error of the stored numbers. With a loose target the re-solve can be more exploitable than the stored solution (decision record 0020 has measured numbers). The values are a setting of the job that is off by default, and the manifest states whether a pack carries them (decision records 0011 and 0020). Without them the turn is solved from the ranges alone, without this guarantee.
+- Every answer of a live solve states its kind: a safe re-solve, a solve from ranges, or a solve with locked decisions.
 - Strict budgets: a time limit, a memory limit and an iteration limit per solve; cancellation; one thread by default.
 - Results are reproducible and cacheable: a solve is identified by the library version, the line taken and the cards.
 - Also solves a heads-up flop subgame on demand for situations a library does not contain, within its budgets, for applications that accept a slower answer.
@@ -261,7 +262,7 @@ The targets for postflop subgames refer to a reference game and to reference har
 | Preflop solver | The preflop and postflop iteration converges and reports its exploitability within the model; labels show which leaves were solved and which modeled |
 | Library tool | A job can be stopped and resumed with the same result; split and merged parts equal a single run; `verify` rejects corrupted and inaccurate packs |
 | Storage | Lookups return the stored values within the documented quantization error; packs stay immutable and readable by every later reader version |
-| Live solving | Re-solves respect the time and memory budgets, can be canceled, are reproducible, and the safe method's guarantee is tested |
+| Live solving | Re-solves respect the time and memory budgets, can be canceled, are reproducible, state whether they are safe, and the safe method's guarantee is tested |
 | Evaluation API | Values, frequencies and EV loss match the solver's output; off-tree actions are handled as configured and labeled |
 | Study API, player | Sampling is reproducible with a seed; reports equal the sum of their flops; the strategy player's action frequencies match the reference within sampling error |
 | Simplified strategies | Each reports its accuracy loss against the full solution |

@@ -88,9 +88,13 @@
 //! set of blocks has exactly one layout, and blocks cannot overlap.
 //!
 //! The container does not look into a block. The kind says what the bytes
-//! mean: see [`FrequencyBlock`] and [`ValueBlock`] for the two kinds of
-//! this version, and [`hand_index`] for the order of the hands in them. A
-//! reader skips blocks of a kind or an encoding that it does not know.
+//! mean: see [`BlockKind`] for the three kinds of this version,
+//! [`FrequencyBlock`] and [`ValueBlock`] for their bytes, and
+//! [`hand_index`] for the order of the hands in them. The third kind,
+//! [`BlockKind::TURN_VALUES`], holds the values of the hands at the start
+//! of the turn for a safe re-solve. A pack has these blocks only if its
+//! job asks for them. A reader skips blocks of a kind or an encoding that
+//! it does not know.
 //!
 //! A block has at most [`MAX_BLOCK_LEN`] bytes, which is 1 MiB.
 //!
@@ -170,7 +174,10 @@ mod manifest;
 mod pack;
 mod quantize;
 
-pub use block::{BlockError, FrequencyBlock, HANDS_PER_FLOP, ValueBlock, hand_index, hands};
+pub use block::{
+    BlockError, FrequencyBlock, HANDS_PER_FLOP, TURN_CARDS, TURN_VALUE_COLUMNS, ValueBlock,
+    hand_index, hands, turn_index,
+};
 pub use crc::crc32;
 pub use format::{
     ALIGNMENT, BlockKind, ENTRY_LEN, Encoding, FORMAT_VERSION, HEADER_LEN, Header, IndexCheck,

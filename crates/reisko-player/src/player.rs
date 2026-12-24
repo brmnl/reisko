@@ -4,8 +4,8 @@ use reisko_cards::Card;
 use reisko_preflop::{Decision, PreflopAction};
 use reisko_ranges::HandClass;
 use reisko_study::{
-    ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
-    TurnSolve, bet_to_match, can_be_played, pseudo_harmonic, same_chips,
+    ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, ReferenceKind, Spot,
+    StudyError, TurnSolve, bet_to_match, can_be_played, pseudo_harmonic, same_chips,
 };
 use reisko_tree::{Action, NodeKind};
 use reisko_values::class_index;
@@ -49,6 +49,7 @@ pub struct Choice {
     actions: Vec<Action>,
     frequencies: Vec<f64>,
     reference: Vec<f64>,
+    reference_kind: ReferenceKind,
     line: Vec<Action>,
     mapped: Vec<Mapped>,
 }
@@ -83,6 +84,15 @@ impl Choice {
     #[must_use]
     pub fn reference(&self) -> &[f64] {
         &self.reference
+    }
+
+    /// Returns the kind of the reference: the stored solution for a
+    /// decision of the flop, and for a decision of the turn or the river
+    /// the kind of the live solve, which is a safe re-solve or a solve
+    /// from the ranges. See `reisko_study::TurnSolve`.
+    #[must_use]
+    pub const fn reference_kind(&self) -> ReferenceKind {
+        self.reference_kind
     }
 
     /// Returns the line in the actions of the tree, after the mapping of
@@ -323,6 +333,7 @@ impl Player {
             actions,
             frequencies,
             reference,
+            reference_kind: evaluation.reference().kind(),
             line,
             mapped,
         }

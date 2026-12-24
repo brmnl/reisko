@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use reisko_cards::Card;
 use reisko_player::{Played, Player, Profile};
 use reisko_reader::PackReader;
-use reisko_study::{Evaluated, Library, NotCovered, Spot, pseudo_harmonic};
+use reisko_study::{Evaluated, Library, NotCovered, ReferenceKind, Spot, pseudo_harmonic};
 use reisko_tree::Action;
 
 use Action::{AllIn, Bet, Call, Check, Fold, Raise};
@@ -87,6 +87,8 @@ fn the_player_draws_actions_with_the_stored_frequencies() -> TestResult {
         // The reference profile draws from the stored frequencies.
         assert_eq!(choice.frequencies(), &frequencies[..]);
         assert_eq!(choice.reference(), &frequencies[..]);
+        // A decision of the flop is that of the stored solution.
+        assert_eq!(choice.reference_kind(), ReferenceKind::Stored);
         assert_eq!(choice.line(), &line[..]);
         assert_eq!(choice.mapped(), []);
         assert_eq!(choice.action(), choice.actions()[choice.index()]);

@@ -44,7 +44,9 @@ use std::time::Duration;
 
 use reisko_cards::Card;
 use reisko_cli::{Job, MAX_JOB_BYTES};
-use reisko_store::{HANDS_PER_FLOP, Key, Manifest, Pack, PackInfo, PackWriter, crc32};
+use reisko_store::{
+    HANDS_PER_FLOP, Key, Manifest, Pack, PackInfo, PackWriter, TURN_VALUE_COLUMNS, crc32,
+};
 use reisko_tree::{NodeKind, Street};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -645,7 +647,18 @@ pub(crate) fn blocks_per_flop(job: &Job) -> usize {
     let decisions = job.tree().nodes().iter().filter(|node| {
         node.street() == Street::Flop && matches!(node.kind(), NodeKind::Decision { .. })
     });
-    2 * decisions.count()
+    2 * decisions.count() + turn_value_blocks(job)
+}
+
+/// Returns the number of blocks with the values at the start of the turn
+/// that a flop of a job has: one for every line of the flop that leads to
+/// the turn, or none if the job does not ask for these values.
+pub(crate) fn turn_value_blocks(job: &Job) -> usize {
+    if job.turn_values() {
+        job.turn_nodes().len()
+    } else {
+        0
+    }
 }
 
 /// Returns the largest part of a flop of a job in bytes that is read. The
@@ -664,8 +677,16 @@ pub(crate) fn part_limit(job: &Job) -> u64 {
             _ => 0,
         })
         .sum();
-    let numbers = u64::try_from(actions.saturating_mul(HANDS_PER_FLOP)).unwrap_or(u64::MAX);
-    numbers.saturating_mul(8).saturating_add(1 << 20)
+    // A block with the values at the start of the turn holds 98 numbers of
+    // at most two bytes for each hand. The limit is twice that too.
+    let columns = turn_value_blocks(job).saturating_mul(TURN_VALUE_COLUMNS / 2);
+    let numbers = actions
+        .saturating_add(columns)
+        .saturating_mul(HANDS_PER_FLOP);
+    u64::try_from(numbers)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(8)
+        .saturating_add(1 << 20)
 }
 
 /// What a work directory records besides the job.
@@ -1653,6 +1674,20 @@ mod directory_tests {
         // The tiny job has four decisions of two actions on the flop.
         assert_eq!(blocks_per_flop(&job), 8);
         assert_eq!(part_limit(&job), 8 * 1_176 * 8 + (1 << 20));
+        // With the values at the start of the turn, a flop has one more
+        // block for each of its three lines to the turn, with 98 numbers
+        // for a hand. The limit is twice their bytes again.
+        let text = include_str!("../tests/data/jobs/tiny.json");
+        let valued = text.replace(
+            "\"value_bits\": 16 }",
+            "\"value_bits\": 16, \"turn_values\": true }",
+        );
+        let valued = Job::parse(&valued).unwrap();
+        assert!(valued.turn_values());
+        assert_eq!(turn_value_blocks(&job), 0);
+        assert_eq!(turn_value_blocks(&valued), 3);
+        assert_eq!(blocks_per_flop(&valued), 11);
+        assert_eq!(part_limit(&valued), (8 + 3 * 49) * 1_176 * 8 + (1 << 20));
     }
 
     #[test]

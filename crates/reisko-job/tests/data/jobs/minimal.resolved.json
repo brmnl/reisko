@@ -97,7 +97,8 @@
   },
   "pack": {
     "frequency_bits": 16,
-    "value_bits": 16
+    "value_bits": 16,
+    "turn_values": false
   },
   "data": {
     "license": "CC-BY-4.0",

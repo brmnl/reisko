@@ -36,11 +36,13 @@
 //! - [`store`]: the pack format, its writer and the quantization of the
 //!   numbers in a pack.
 //! - [`reader`]: lookups in a pack: how a hand plays at a decision on a flop,
-//!   and what its actions are worth.
+//!   what its actions are worth, and what the hand is worth at the start of
+//!   the turn if the pack holds these values.
 //! - [`study`]: study functions on a pack: the evaluation of a decision, the
 //!   view of a range, reports across flops, a sampler of spots for drills,
 //!   and live solves of the turn and the river, also against a declared
-//!   strategy.
+//!   strategy. A live solve is a safe re-solve if the pack holds the values
+//!   for it, and every result states whether it is one.
 //! - [`player`]: a player that chooses actions from stored and solved
 //!   strategies, with a seed and style profiles, for training tools.
 //!
