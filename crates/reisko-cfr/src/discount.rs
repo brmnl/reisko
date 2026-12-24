@@ -105,16 +105,27 @@ impl Discount {
     }
 
     /// Returns the factors to apply after the given iteration. Iterations are
-    /// counted from 1.
+    /// counted from 1, and a number below 1 counts as 1.
     ///
     /// The iteration is a float so that a solver can keep it without
     /// converting an integer on every call.
+    ///
+    /// # Reproducibility
+    ///
+    /// For exponents that are a whole number of halves from 0 to 32, which
+    /// covers all schemes that this type names, the factors come from
+    /// multiplications, divisions and square roots only. Every platform
+    /// rounds these the same way, so a solve gives the same bits on every
+    /// machine. Other exponents use the power function of the platform,
+    /// whose last bit can differ from one platform to another. A solve
+    /// amplifies such a difference over its iterations.
     #[must_use]
     pub fn factors(&self, iteration: f64) -> DiscountFactors {
+        let iteration = iteration.max(1.0);
         DiscountFactors {
             positive: regret_factor(iteration, self.alpha),
             negative: regret_factor(iteration, self.beta),
-            strategy: (iteration / (iteration + 1.0)).powf(self.gamma),
+            strategy: power(iteration / (iteration + 1.0), self.gamma),
         }
     }
 }
@@ -145,13 +156,35 @@ fn regret_factor(t: f64, exponent: f64) -> f64 {
     } else if exponent == f64::NEG_INFINITY {
         0.0
     } else {
-        let power = t.powf(exponent);
+        let power = power(t, exponent);
         if power.is_finite() {
             power / (power + 1.0)
         } else {
             1.0
         }
     }
+}
+
+/// Returns `base` to the power of `exponent`, for a base that is not
+/// negative.
+///
+/// An exponent that is a whole number of halves from 0 to 32 is computed
+/// with one square root and multiplications in a fixed order. These
+/// operations are rounded the same way on every platform. Any other
+/// exponent uses the power function of the platform.
+fn power(base: f64, exponent: f64) -> f64 {
+    let halves = exponent * 2.0;
+    if !(0.0..=64.0).contains(&halves) || halves.fract() != 0.0 {
+        return base.powf(exponent);
+    }
+    let whole = exponent.floor();
+    let mut result = if whole < exponent { base.sqrt() } else { 1.0 };
+    let mut left = whole;
+    while left >= 1.0 {
+        result *= base;
+        left -= 1.0;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -173,6 +206,48 @@ mod tests {
         assert!(close(positive, 8.0 / 9.0));
         assert!(close(negative, 0.5));
         assert!(close(strategy, 0.64));
+    }
+
+    #[test]
+    fn the_named_schemes_use_exact_operations_only() {
+        for step in 1..=4_000_u32 {
+            let t = f64::from(step);
+            // One square root and one multiplication, and a square.
+            assert_eq!(power(t, 1.5).to_bits(), (t.sqrt() * t).to_bits());
+            let share = t / (t + 1.0);
+            assert_eq!(power(share, 2.0).to_bits(), (share * share).to_bits());
+            assert_eq!(power(t, 1.0).to_bits(), t.to_bits());
+            assert_eq!(power(t, 0.0).to_bits(), 1.0_f64.to_bits());
+            assert_eq!(power(t, 0.5).to_bits(), t.sqrt().to_bits());
+            assert_eq!(power(t, 3.0).to_bits(), (t * t * t).to_bits());
+            // The result is the power, up to the last bits.
+            for exponent in [0.5, 1.5, 2.0, 2.5, 3.0, 7.5] {
+                let exact = power(t, exponent);
+                assert!(
+                    (exact / t.powf(exponent) - 1.0).abs() < 1e-14,
+                    "{t} {exponent}"
+                );
+            }
+            // Other exponents use the power function of the platform. Its
+            // last bit is not fixed: the same call can give another bit in
+            // another place of the same program, so only the size is
+            // compared.
+            for exponent in [1.4, 0.25, -1.0, 32.5] {
+                assert!((power(t, exponent) / t.powf(exponent) - 1.0).abs() < 1e-14);
+            }
+        }
+    }
+
+    #[test]
+    fn an_iteration_below_one_counts_as_the_first() {
+        let first = Discount::dcfr().factors(1.0);
+        assert_eq!(
+            (first.positive, first.negative, first.strategy),
+            (0.5, 0.5, 0.25)
+        );
+        for iteration in [0.0, -1.0, 0.5, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(Discount::dcfr().factors(iteration), first, "{iteration}");
+        }
     }
 
     #[test]
