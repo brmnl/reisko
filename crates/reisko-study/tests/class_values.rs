@@ -192,35 +192,9 @@ fn the_stated_error_is_the_error_of_a_sample() -> TestResult {
 
     // Many samples of the set. For every class of every sample: how far
     // the value is from the value of all flops, in stated standard errors.
-    let sample = FlopSample::new(DRAWN, POPULATION).ok_or("a sample")?;
-    let mut draws = Draws(161);
-    let mut distances = Vec::new();
-    for _ in 0..SAMPLES {
-        let picked = draws.sample(DRAWN, POPULATION);
-        let part = library("error-sample", &flops, &solved, &picked)?;
-        let found = part.class_values(sample)?;
-        assert_eq!(found.flops(), DRAWN);
-        for position in [Position::OutOfPosition, Position::InPosition] {
-            for (class, value, error) in stated(&found, position) {
-                let error = error.ok_or("an error")?;
-                let truth = exact.value(position, class).ok_or("the value")?;
-                assert!(error > 0.0, "{class}");
-                distances.push((value - truth) / error);
-            }
-            let largest = found.largest_error(position).ok_or("an error")?;
-            let mean = found.mean_error(position).ok_or("an error")?;
-            assert!(mean > 0.0 && mean <= largest);
-        }
-    }
+    let distances = distances(&flops, &solved, &exact, DRAWN, "error-sample")?;
     let count = f64::from(u32::try_from(distances.len())?);
     assert!(count >= 300.0, "{count}");
-    let within = |limit: f64| {
-        let inside = distances
-            .iter()
-            .filter(|distance| distance.abs() <= limit)
-            .count();
-        f64::from(u32::try_from(inside).unwrap_or(0)) / count
-    };
     let squares = distances
         .iter()
         .map(|distance| distance * distance)
@@ -236,6 +210,7 @@ fn the_stated_error_is_the_error_of_a_sample() -> TestResult {
     // mean of about one. An error that is too small or too large by a
     // third fails these bounds: without the correction for a sample
     // without replacement it is too large by half.
+    let within = |limit: f64| within(&distances, limit);
     assert!(
         (0.55..=0.72).contains(&within(1.0)),
         "within one error: {}",
@@ -246,6 +221,99 @@ fn the_stated_error_is_the_error_of_a_sample() -> TestResult {
     assert!((0.60..=0.85).contains(&median), "median: {median}");
     assert!((0.75..=1.60).contains(&squares), "mean square: {squares}");
     assert!(bias.abs() < 0.25, "mean distance: {bias}");
+    Ok(())
+}
+
+/// Returns the share of the distances within a number of standard errors.
+fn within(distances: &[f64], limit: f64) -> f64 {
+    let inside = distances
+        .iter()
+        .filter(|distance| distance.abs() <= limit)
+        .count();
+    f64::from(u32::try_from(inside).unwrap_or(0))
+        / f64::from(u32::try_from(distances.len()).unwrap_or(1))
+}
+
+/// Draws 40 samples of a size from the set and returns, for every class of
+/// every sample that states an error, how far its value is from the value
+/// of all flops, in stated standard errors.
+fn distances(
+    flops: &[[Card; 3]],
+    solved: &[(f64, Blocks)],
+    exact: &ClassValues,
+    drawn: usize,
+    name: &str,
+) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+    let sample = FlopSample::new(drawn, POPULATION).ok_or("a sample")?;
+    let mut source = Draws(161);
+    let mut distances = Vec::new();
+    for _ in 0..SAMPLES {
+        let picked = source.sample(drawn, POPULATION);
+        let part = library(name, flops, solved, &picked)?;
+        let found = part.class_values(sample)?;
+        assert_eq!(found.flops(), drawn);
+        for position in [Position::OutOfPosition, Position::InPosition] {
+            for (class, value, error) in stated(&found, position) {
+                let Some(error) = error else {
+                    // The class has hands on fewer than two flops.
+                    assert!(found.unstated(position).contains(&class));
+                    continue;
+                };
+                let truth = exact.value(position, class).ok_or("the value")?;
+                // An error of 0 is the error of a sample that holds every
+                // flop, and of no other one.
+                assert!(error > 0.0, "{class}");
+                distances.push((value - truth) / error);
+            }
+            if let Some(largest) = found.largest_error(position) {
+                let mean = found.mean_error(position).ok_or("an error")?;
+                assert!(mean > 0.0 && mean <= largest);
+            }
+        }
+    }
+    Ok(distances)
+}
+
+#[test]
+fn the_error_of_a_small_sample_is_too_small() -> TestResult {
+    // The shares of the class values within one, two and three stated
+    // errors of the value of all 45 flops, for 40 samples of each size. A
+    // normal error gives 68, 95 and 99.7 percent. From 10 flops on the
+    // stated error is of about the right size, and below it is too small:
+    // that is where `FlopSample::RELIABLE` draws its line.
+    let flops = population();
+    let solved = solve(&flops)?;
+    let all: Vec<usize> = (0..POPULATION).collect();
+    let whole = library("small-whole", &flops, &solved, &all)?;
+    let exact = whole.class_values(FlopSample::new(POPULATION, POPULATION).ok_or("a sample")?)?;
+    let mut table = Vec::new();
+    for drawn in [10, 5, 2] {
+        let distances = distances(&flops, &solved, &exact, drawn, "small-sample")?;
+        let shares = [1.0, 2.0, 3.0].map(|limit| (within(&distances, limit) * 100.0).round());
+        table.push((drawn, distances.len(), shares));
+    }
+    // What was measured: 66, 90 and 96 percent with 10 flops, 60, 82 and
+    // 92 percent with 5, and 38, 55 and 63 percent with 2. The test of the
+    // sample of 25 flops has 63, 93 and 99 percent. The pins leave three
+    // points to each side.
+    let pinned = [
+        (10, [66.0, 90.0, 96.0]),
+        (5, [60.0, 82.0, 92.0]),
+        (2, [38.0, 55.0, 63.0]),
+    ];
+    for ((drawn, count, shares), (expected, pins)) in table.iter().zip(pinned) {
+        assert_eq!((*drawn, *count), (expected, 320));
+        for (share, pin) in shares.iter().zip(pins) {
+            assert!((share - pin).abs() <= 3.0, "{drawn} flops: {shares:?}");
+        }
+    }
+    assert_eq!(FlopSample::RELIABLE, 10);
+    for (drawn, small) in [(25, false), (10, false), (9, true), (2, true), (1, true)] {
+        let sample = FlopSample::new(drawn, POPULATION).ok_or("a sample")?;
+        assert_eq!(sample.is_small(), small, "{drawn}");
+    }
+    // A sample that holds every flop is not small, whatever its size.
+    assert!(!FlopSample::new(3, 3).ok_or("a sample")?.is_small());
     Ok(())
 }
 
@@ -277,6 +345,27 @@ fn a_sample_is_read_as_what_it_is() -> TestResult {
     );
     let expected = f64::sqrt((1.0 - 0.8) * (4.0 / 3.0) / ((1.0 - 0.6) * (3.0 / 2.0)));
     assert!((of_four / of_three - expected).abs() < 1e-12);
+    // A class with hands on one flop of the sample only has a value and no
+    // error: the pack holds one flop of a sample of two. An error of 0
+    // would say that the value is that of all flops.
+    let lonely = library("shape-lonely", &flops, &solved, &[0])?;
+    let seen_once = lonely.class_values(FlopSample::new(2, 45).ok_or("a sample")?)?;
+    assert!(seen_once.value(position, aces).is_some());
+    assert_eq!(seen_once.standard_error(position, aces), None);
+    assert_eq!(seen_once.unstated(position).len(), 4);
+    assert!(seen_once.unstated(position).contains(&aces));
+    assert_eq!(seen_once.largest_error(position), None);
+    // With the second flop, the classes have an error, and none is 0.
+    let pair = library("shape-pair", &flops, &solved, &[0, 1])?;
+    let seen_twice = pair.class_values(FlopSample::new(2, 45).ok_or("a sample")?)?;
+    assert!(
+        seen_twice
+            .standard_error(position, aces)
+            .is_some_and(|error| error > 0.0)
+    );
+    assert_eq!(seen_twice.unstated(position), Vec::<HandClass>::new());
+    assert_eq!(three.unstated(position), Vec::<HandClass>::new());
+    assert_eq!(five.unstated(position), Vec::<HandClass>::new());
     // One flop of several has a value and no error.
     let one = library("shape-one", &flops, &solved, &[1])?;
     let alone = one.class_values(FlopSample::new(1, 5).ok_or("a sample")?)?;
@@ -284,6 +373,7 @@ fn a_sample_is_read_as_what_it_is() -> TestResult {
     assert_eq!(alone.standard_error(position, aces), None);
     assert_eq!(alone.largest_error(position), None);
     assert_eq!(alone.mean_error(position), None);
+    assert_eq!(alone.unstated(position).len(), 4);
     assert_eq!((alone.pot(), alone.stack()), (100.0, 150.0));
     assert_eq!(alone.sample().drawn(), 1);
     Ok(())
