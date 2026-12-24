@@ -58,6 +58,13 @@ fn locked(
     }
 }
 
+/// The hands of a player at the start of the turn, in the actual cards.
+/// The solver of a live solve lists them with their suits renamed.
+fn held(solve: &TurnSolve, position: Position) -> Vec<[Card; 2]> {
+    let hands = solve.solver().subgame().hands(position).iter();
+    hands.map(|hand| solve.hand_to_actual(*hand)).collect()
+}
+
 fn covered(solve: &TurnSolve, spot: &LaterSpot) -> Result<Evaluation, Box<dyn std::error::Error>> {
     match solve.evaluate(spot)? {
         Evaluated::Covered(evaluation) => Ok(evaluation),
@@ -74,7 +81,7 @@ fn against_a_player_who_always_folds_a_bet_wins_the_pot() -> TestResult {
     assert_eq!(solve.locks(), 1);
 
     // The locked decision shows the declared strategy for every hand.
-    let hands = solve.solver().subgame().hands(IP).to_vec();
+    let hands = held(&solve, IP);
     assert!(hands.len() >= 10);
     for &hand in &hands {
         let evaluation = covered(&solve, &LaterSpot::new(hand).after(&[Bet(50)]))?;
@@ -87,7 +94,7 @@ fn against_a_player_who_always_folds_a_bet_wins_the_pot() -> TestResult {
     }
 
     // A bet wins the pot of 100 with every hand, whatever the hand is.
-    let hands = solve.solver().subgame().hands(OOP).to_vec();
+    let hands = held(&solve, OOP);
     let mut bets = 0;
     for &hand in &hands {
         let evaluation = covered(&solve, &LaterSpot::new(hand))?;
@@ -117,8 +124,8 @@ fn against_a_player_who_always_calls_a_bet_is_worth_its_equity() -> TestResult {
     let library = library("locks-call")?;
     let lock = Lock::spread(&[Bet(50)], &[0.0, 1.0]);
     let solve = locked(&library, &[lock], 40)?;
-    let subgame = solve.solver().subgame();
-    let board = subgame.board().to_vec();
+    // The actual board. The solver has it with its suits renamed.
+    let board = solve.board().to_vec();
     // The other player calls with every hand that comes to the turn. The
     // river has no bets, so a bet of 50 into 100 wins a pot of 200 with
     // the equity of the hand, and costs 50.
@@ -159,12 +166,8 @@ fn a_locked_solve_is_the_solve_of_the_solver_with_the_same_lock() -> TestResult 
     // fold 30 percent of the time.
     let free = locked(&library, &[], 30)?;
     assert_eq!(free.locks(), 0);
-    let aces_or_queens: Vec<[Card; 2]> = free
-        .solver()
-        .subgame()
-        .hands(IP)
-        .iter()
-        .copied()
+    let aces_or_queens: Vec<[Card; 2]> = held(&free, IP)
+        .into_iter()
         .filter(|hand| hand[0].rank() == hand[1].rank())
         .take(3)
         .collect();
@@ -178,12 +181,20 @@ fn a_locked_solve_is_the_solve_of_the_solver_with_the_same_lock() -> TestResult 
     let solve = locked(&library, std::slice::from_ref(&lock), 30)?;
 
     // By hand with the solver: the same ranges and tree, no symmetry of
-    // suits, and the lock at the same node.
+    // suits, and the lock at the same node. The live solve runs in the
+    // canonical order of the suits, so the board is that of its solver,
+    // and the hands and the lock are renamed like it.
     let subgame = free.solver().subgame();
+    let renamed = |position: Position| -> Vec<([Card; 2], f64)> {
+        let hands = free.hands(position).into_iter();
+        hands
+            .map(|(hand, weight)| (free.hand_to_solved(hand), weight))
+            .collect()
+    };
     let own = Subgame::new(
         subgame.board(),
-        &free.hands(OOP),
-        &free.hands(IP),
+        &renamed(OOP),
+        &renamed(IP),
         BetTree::build(subgame.tree().config())?,
     )?
     .with_isomorphism(false);
@@ -191,7 +202,7 @@ fn a_locked_solve_is_the_solve_of_the_solver_with_the_same_lock() -> TestResult 
     let hands = own.hands(IP).to_vec();
     let mut strategy = vec![0.0; 2 * hands.len()];
     for (index, hand) in hands.iter().enumerate() {
-        let calls = if aces_or_queens.contains(hand) {
+        let calls = if aces_or_queens.contains(&solve.hand_to_actual(*hand)) {
             1.0
         } else {
             0.7
@@ -248,9 +259,13 @@ fn a_lock_on_the_river_is_for_its_river_card() -> TestResult {
     let hand = solve.hands(OOP)[0].0;
     let spot = LaterSpot::new(hand).after(&[Bet(50), Call]);
     let node = covered(&solve, &spot.clone().on_river(river, &[]))?.node();
-    assert!(solve.solver().is_locked(node, &[river]));
+    // The solver is asked with the renamed river card.
+    assert!(solve.solver().is_locked(node, &[solve.to_solved(river)]));
     let other: Card = "9d".parse()?;
-    assert!(!solve.solver().is_locked(node, &[other]));
+    assert!(!solve.solver().is_locked(node, &[solve.to_solved(other)]));
+    // The suit of the nine of spades has another name in the solver. The
+    // actual card is not locked there unless it is its own image.
+    assert_ne!(solve.to_solved(river), river);
     Ok(())
 }
 
@@ -309,8 +324,9 @@ fn a_lock_on_a_river_bet_holds_for_its_card_only() -> TestResult {
         );
         let free = covered(&solve, &facing(other))?;
         assert!(free.actions()[1].frequency() < 0.5, "{hand:?}");
-        assert!(solve.solver().is_locked(locked.node(), &[river]));
-        assert!(!solve.solver().is_locked(free.node(), &[other]));
+        let renamed = [solve.to_solved(river), solve.to_solved(other)];
+        assert!(solve.solver().is_locked(locked.node(), &renamed[..1]));
+        assert!(!solve.solver().is_locked(free.node(), &renamed[1..]));
         compared += 1;
     }
     assert!(compared >= 8, "{compared}");
@@ -327,14 +343,10 @@ fn a_lock_on_a_river_bet_holds_for_its_card_only() -> TestResult {
     let called = covered(&solve, &first_in(river))?;
     let reach = solve
         .solver()
-        .reach_at(called.node(), &[river], IP)
+        .reach_at(called.node(), &[solve.to_solved(river)], IP)
         .ok_or("the reach")?;
-    let callers: Vec<([Card; 2], f64)> = solve
-        .solver()
-        .subgame()
-        .hands(IP)
-        .iter()
-        .copied()
+    let callers: Vec<([Card; 2], f64)> = held(&solve, IP)
+        .into_iter()
         .zip(reach)
         .filter(|(hand, weight)| *weight > 0.0 && !hand.contains(&river))
         .collect();

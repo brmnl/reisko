@@ -428,8 +428,9 @@ impl Player {
         river: Option<(Card, &[Action])>,
         deal: u64,
     ) -> Result<Played, StudyError> {
-        let subgame = solve.solver().subgame();
-        let tree = subgame.tree();
+        // The betting tree has no cards, so it is the same for the actual
+        // cards and for the renamed cards of the solver.
+        let tree = solve.solver().subgame().tree();
         // The places of the turn and the river come after every place of a
         // flop, so that their draws differ from those of the flop.
         let first = 1 << 16;
@@ -492,7 +493,9 @@ impl Player {
         }
         let [turn_actions, river_actions] = followed;
         let mut spot = LaterSpot::new(hand).after(&turn_actions);
-        let mut board = subgame.board().to_vec();
+        // The actual board, for the category of the actual hand. The
+        // solver of a live solve has the board with its suits renamed.
+        let mut board = solve.board().to_vec();
         if let Some((card, _)) = river {
             spot = spot.on_river(card, &river_actions);
             board.push(card);

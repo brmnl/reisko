@@ -34,7 +34,9 @@
 //! Decisions of the turn and the river are evaluated against a live solve:
 //! [`Library::solve_turn`] solves the rest of the hand from the ranges that
 //! the stored strategy brings to the turn. See [`TurnSolve`] for what such
-//! a solve is and is not.
+//! a solve is and is not. A live solve runs in a canonical order of the
+//! suits, so a spot and the same spot with its suits renamed give the same
+//! bits.
 //!
 //! [`Library::solve_turn_locked`] does the same with decisions that are
 //! fixed to a declared strategy, a [`Lock`] each: node locking. The result
@@ -68,6 +70,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod canonical;
 mod category;
 mod evaluate;
 mod flop_type;

@@ -44,6 +44,17 @@ fn solved(
     }
 }
 
+/// The hands of a player in the order of the solver, in the actual cards.
+/// The solver of a live solve lists them with their suits renamed.
+fn held(solve: &TurnSolve, position: Position) -> Vec<[Card; 2]> {
+    let hands = solve.solver().subgame().hands(position).iter();
+    let actual: Vec<[Card; 2]> = hands.map(|hand| solve.hand_to_actual(*hand)).collect();
+    for (hand, solved) in actual.iter().zip(solve.solver().subgame().hands(position)) {
+        assert_eq!(solve.hand_to_solved(*hand), *solved);
+    }
+    actual
+}
+
 fn covered(solve: &TurnSolve, spot: &LaterSpot) -> Result<Evaluation, Box<dyn std::error::Error>> {
     match solve.evaluate(spot)? {
         Evaluated::Covered(evaluation) => Ok(evaluation),
@@ -61,9 +72,14 @@ fn the_ranges_at_the_turn_are_those_of_the_stored_strategy() -> TestResult {
     let turn: Card = "2h".parse()?;
     let solve = library.solve_turn(flop, &[Check, Check], turn, &quick(), |_| false)?;
     let solve = solve.covered().ok_or("the line is covered")?;
+    assert_eq!(solve.board(), [flop[0], flop[1], flop[2], turn]);
+    // The solver has the board in the canonical order of the suits: the
+    // renamed flop in ascending order, and the renamed turn card.
+    let mut renamed = flop.map(|card| solve.to_solved(card));
+    renamed.sort_unstable();
     assert_eq!(
         solve.solver().subgame().board(),
-        [flop[0], flop[1], flop[2], turn]
+        [renamed[0], renamed[1], renamed[2], solve.to_solved(turn)]
     );
     // Both players checked. A hand comes to the turn with how often it
     // checks: the player out of position at the start of the flop, node 0,
@@ -243,9 +259,14 @@ fn a_river_without_bets_is_worth_the_equity_in_the_pot() -> TestResult {
     let flop = king_high()?;
     let turn: Card = "2h".parse()?;
     let solve = turn_after_checks(&library)?;
+    // The solver has the cards in the canonical order of the suits. What
+    // it lists is renamed to the actual cards, and the river card that it
+    // is asked for is renamed for it.
     let solver = solve.solver();
-    let hands = solver.subgame().hands(Position::OutOfPosition).to_vec();
+    let hands = held(&solve, Position::OutOfPosition);
     let river: Card = "9s".parse()?;
+    assert_ne!(solve.to_solved(river), river);
+    assert_eq!(solve.to_actual(solve.to_solved(river)), river);
     // The river after two checks has no bets: a check is the only action,
     // and a hand is worth its exact equity in the pot of 100 against the
     // hands with which the other player comes there.
@@ -264,12 +285,13 @@ fn a_river_without_bets_is_worth_the_equity_in_the_pot() -> TestResult {
         };
         assert_eq!((only.action(), evaluation.pot()), (Check, 100));
         assert!((only.frequency() - 1.0).abs() < 1e-12);
-        let reach = solver.reach_at(evaluation.node(), &[river], Position::InPosition);
-        let other: Vec<([Card; 2], f64)> = solver
-            .subgame()
-            .hands(Position::InPosition)
-            .iter()
-            .copied()
+        let reach = solver.reach_at(
+            evaluation.node(),
+            &[solve.to_solved(river)],
+            Position::InPosition,
+        );
+        let other: Vec<([Card; 2], f64)> = held(&solve, Position::InPosition)
+            .into_iter()
             .zip(reach.ok_or("the reach")?)
             .filter(|(held, weight)| *weight > 0.0 && !held.contains(&river))
             .collect();
@@ -318,7 +340,9 @@ fn a_turn_with_bets_is_evaluated_against_the_live_solver() -> TestResult {
     // The start of the turn: a check or a bet of half the pot of 100.
     let strategy = solver.strategy_at(0, &[]).ok_or("a strategy")?;
     let values = solver.action_values_at(0, &[]).ok_or("values")?;
-    let hands = solver.subgame().hands(Position::OutOfPosition).to_vec();
+    // The hands of the solver have the renamed cards, and a spot has the
+    // actual cards.
+    let hands = held(&solve, Position::OutOfPosition);
     for (index, &hand) in hands.iter().enumerate() {
         let spot = LaterSpot::new(hand).selecting(Check).with_big_blind(20.0);
         let evaluation = covered(&solve, &spot)?;
@@ -393,7 +417,7 @@ fn a_turn_with_bets_is_evaluated_against_the_live_solver() -> TestResult {
         (Position::OutOfPosition, 200)
     );
     let worth = solver
-        .action_values_at(evaluation.node(), &[river])
+        .action_values_at(evaluation.node(), &[solve.to_solved(river)])
         .ok_or("values")?;
     let worth = worth.hand(0).ok_or("the hand")?;
     assert_eq!(
@@ -476,7 +500,11 @@ fn the_range_at_a_later_decision_is_that_of_the_live_solver() -> TestResult {
     );
     assert!(later.hands().iter().all(|row| !row.hand().contains(&river)));
     let reach = solver
-        .reach_at(later.node(), &[river], Position::OutOfPosition)
+        .reach_at(
+            later.node(),
+            &[solve.to_solved(river)],
+            Position::OutOfPosition,
+        )
         .ok_or("the reach")?;
     for row in later.hands() {
         let first = view

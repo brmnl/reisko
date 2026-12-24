@@ -5,13 +5,14 @@
 #[path = "../../reisko-study/tests/common/mod.rs"]
 mod common;
 
-use common::{JOB_WITH_TURN_BETS, TestResult, written_from};
-use reisko_cards::Card;
-use reisko_player::{Played, Player, Profile};
+use common::{JOB_WITH_TURN_BETS, TestResult, job_with_river_bets, renamed, written_from};
+use reisko_cards::{Card, SuitPermutation};
+use reisko_player::{Choice, Played, Player, Profile};
 use reisko_postflop::SolveOptions;
 use reisko_reader::PackReader;
 use reisko_study::{
-    Evaluated, Group, HandCategory, LaterSpot, Library, LiveOptions, NotCovered, TurnSolve,
+    Evaluated, Group, HandCategory, LaterSpot, Library, LiveOptions, NotCovered, StudyError,
+    TurnSolve,
 };
 use reisko_tree::{Action, Position};
 
@@ -43,11 +44,12 @@ fn turn() -> Result<TurnSolve, Box<dyn std::error::Error>> {
 #[test]
 fn the_player_follows_the_live_solve_on_the_turn_and_the_river() -> TestResult {
     let solve = turn()?;
-    let hands = solve
-        .solver()
-        .subgame()
+    // The hands in the actual cards.
+    let hands: Vec<[Card; 2]> = solve
         .hands(Position::OutOfPosition)
-        .to_vec();
+        .into_iter()
+        .map(|(hand, _)| hand)
+        .collect();
     // The hand whose strategy at the start of the turn is the most mixed.
     let mut mixed: Option<([Card; 2], Vec<f64>)> = None;
     for &hand in &hands {
@@ -132,7 +134,8 @@ fn the_player_follows_the_live_solve_on_the_turn_and_the_river() -> TestResult {
 #[test]
 fn a_profile_looks_at_the_board_of_the_decision() -> TestResult {
     let solve = turn()?;
-    let board = solve.solver().subgame().board().to_vec();
+    // The actual board. The solver has it with its suits renamed.
+    let board = solve.board().to_vec();
     let never_bluffs = Player::new(3).with_profile(Profile::new(1.0, 1.0, 0.0)?);
     let reference = Player::new(3);
     let mut without_a_made_hand = 0;
@@ -142,7 +145,7 @@ fn a_profile_looks_at_the_board_of_the_decision() -> TestResult {
         } else {
             &[Check]
         };
-        for &hand in solve.solver().subgame().hands(position) {
+        for (hand, _) in solve.hands(position) {
             let stored = reference
                 .act_later(&solve, hand, line, None, 9)?
                 .chosen()
@@ -217,5 +220,94 @@ fn spots_outside_the_live_solve_are_not_covered() -> TestResult {
             .act_later(&solve, aces, &[Check, Check], Some((aces[0], &[])), 0)
             .is_err()
     );
+    Ok(())
+}
+
+/// A place of a deal: the player who acts, the line of the turn as it was
+/// played, and the line of the river if the place is on the river.
+type Place = (Position, &'static [Action], Option<&'static [Action]>);
+
+#[test]
+fn the_player_draws_the_same_actions_for_a_renamed_deal() -> TestResult {
+    // A deal and the same deal with its suits renamed: the flop, the turn
+    // card, the hand and the river card. The live solve gives the same
+    // frequencies for both, so a player with the same seed draws the same
+    // action. The profile looks at what the hand has made on the actual
+    // board, which a renaming does not change.
+    //
+    // The job has a bet of half the pot on the river too, so that the
+    // solve has decisions on every river card.
+    let written = written_from("player-renamed", &job_with_river_bets()?)?;
+    let library = Library::new(PackReader::open(&written.path)?)?;
+    let options = LiveOptions::new()
+        .with_solve_options(SolveOptions::new().with_target(0.0).with_max_iterations(40));
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let turn: Card = "2h".parse()?;
+    let river: Card = "9s".parse()?;
+    // The places of the deal: the player, the line of the turn as it was
+    // played, and the river card with the line of the river. A bet of 70
+    // is a size that the tree does not have.
+    let places: [Place; 6] = [
+        (Position::OutOfPosition, &[], None),
+        (Position::InPosition, &[Check], None),
+        (Position::InPosition, &[Bet(70)], None),
+        (Position::OutOfPosition, &[Check, Bet(50)], None),
+        (Position::OutOfPosition, &[Bet(70), Call], Some(&[])),
+        (Position::InPosition, &[Check, Check], Some(&[Bet(50)])),
+    ];
+    let players = [
+        Player::new(21),
+        Player::new(21).with_profile(Profile::new(1.0, 1.0, 0.0)?),
+        Player::new(8).with_profile(Profile::aggressive()),
+    ];
+    let solve = |permutation: SuitPermutation| {
+        let flop = renamed(permutation, flop);
+        let turn = permutation.apply(turn);
+        library.solve_turn(flop, &[Check, Check], turn, &options, |_| false)
+    };
+    // Every choice of a solve of the deal with its suits renamed, in the
+    // order of the players, the places, the hands and four deals.
+    let first = solve(SuitPermutation::IDENTITY)?;
+    let first = first.covered().ok_or("the line is covered")?;
+    let played = |solve: &TurnSolve, permutation: SuitPermutation| {
+        let mut played = Vec::new();
+        for player in players {
+            for (position, turn_line, river_line) in places {
+                let on_river = river_line.map(|line| (permutation.apply(river), line));
+                for (hand, _) in first.hands(position) {
+                    // A hand with the river card cannot be held there.
+                    if river_line.is_some() && hand.contains(&river) {
+                        continue;
+                    }
+                    let hand = renamed(permutation, hand);
+                    for deal in 0..4 {
+                        played.push(player.act_later(solve, hand, turn_line, on_river, deal)?);
+                    }
+                }
+            }
+        }
+        Ok::<Vec<Played>, StudyError>(played)
+    };
+    let expected = played(&first, SuitPermutation::IDENTITY)?;
+    // The deals are covered, the players do not always take the same
+    // action, and a size was mapped.
+    let chosen: Vec<Choice> = expected
+        .iter()
+        .cloned()
+        .filter_map(Played::chosen)
+        .collect();
+    assert_eq!(chosen.len(), expected.len());
+    for action in [Check, Bet(50), Fold, Call] {
+        assert!(chosen.iter().any(|choice| choice.action() == action));
+    }
+    assert!(chosen.iter().any(|choice| !choice.mapped().is_empty()));
+    // The profiles change what the players do with some hands.
+    let adjusted = |choice: &Choice| choice.frequencies() != choice.reference();
+    assert!(chosen.iter().any(adjusted));
+    for permutation in SuitPermutation::ALL {
+        let second = solve(permutation)?.covered().ok_or("the line is covered")?;
+        assert_eq!(second.board(), renamed(permutation, first.board()));
+        assert!(played(&second, permutation)? == expected, "{permutation:?}");
+    }
     Ok(())
 }
