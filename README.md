@@ -30,8 +30,9 @@ Crates so far:
   job and returns the blocks of a pack for it.
 - `reisko-player`: a player that chooses actions with the frequencies of a
   stored strategy, with a seed, a mapping of bet sizes outside the tree and
-  style profiles. It plays the flop from a pack and the turn and the river
-  from a live solve.
+  style profiles. It plays the decisions before the flop from a solved
+  preflop tree, the flop from a pack and the turn and the river from a live
+  solve.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9

@@ -523,10 +523,13 @@ dependencies = [
  "reisko-cfr",
  "reisko-job",
  "reisko-postflop",
+ "reisko-preflop",
+ "reisko-ranges",
  "reisko-reader",
  "reisko-store",
  "reisko-study",
  "reisko-tree",
+ "reisko-values",
  "thiserror",
 ]
 

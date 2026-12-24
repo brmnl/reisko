@@ -27,9 +27,14 @@
 //!
 //! # What is covered
 //!
-//! The player plays the decisions of the flop that a pack holds. Elsewhere
-//! the result is [`Played::NotCovered`], with the reason of the study
-//! functions.
+//! - Before the flop: a decision of a solved preflop tree, with
+//!   [`Player::act_preflop`].
+//! - The flop: the decisions that a pack holds, with [`Player::act`].
+//! - The turn and the river: a live solve of the study crate, with
+//!   [`Player::act_later`].
+//!
+//! Elsewhere the result is [`Played::NotCovered`], with the reason of the
+//! study functions. Flops with three or more players are not covered.
 //!
 //! # Examples
 //!
@@ -55,5 +60,5 @@
 mod player;
 mod profile;
 
-pub use player::{Choice, Mapped, Played, Player};
+pub use player::{Choice, Mapped, Played, Player, PreflopChoice};
 pub use profile::{Profile, ProfileError};

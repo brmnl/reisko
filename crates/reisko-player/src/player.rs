@@ -1,11 +1,14 @@
 use rand::rngs::ChaCha8Rng;
 use rand::{RngExt, SeedableRng};
 use reisko_cards::Card;
+use reisko_preflop::{Decision, PreflopAction};
+use reisko_ranges::HandClass;
 use reisko_study::{
     ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
     TurnSolve, pseudo_harmonic,
 };
 use reisko_tree::{Action, NodeKind};
+use reisko_values::class_index;
 
 use crate::profile::Profile;
 
@@ -96,6 +99,50 @@ impl Choice {
     #[must_use]
     pub fn mapped(&self) -> &[Mapped] {
         &self.mapped
+    }
+}
+
+/// The action that a player chose before the flop, and what it was drawn
+/// from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreflopChoice {
+    index: usize,
+    actions: Vec<PreflopAction>,
+    frequencies: Vec<f64>,
+    reference: Vec<f64>,
+}
+
+impl PreflopChoice {
+    /// Returns the chosen action.
+    #[must_use]
+    pub fn action(&self) -> PreflopAction {
+        self.actions[self.index]
+    }
+
+    /// Returns the index of the chosen action in
+    /// [`PreflopChoice::actions`].
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns the actions of the decision.
+    #[must_use]
+    pub fn actions(&self) -> &[PreflopAction] {
+        &self.actions
+    }
+
+    /// Returns the frequencies that the action was drawn from: those of
+    /// the reference for the hand class after the profile.
+    #[must_use]
+    pub fn frequencies(&self) -> &[f64] {
+        &self.frequencies
+    }
+
+    /// Returns the frequencies of the reference for the hand class.
+    #[must_use]
+    pub fn reference(&self) -> &[f64] {
+        &self.reference
     }
 }
 
@@ -266,27 +313,54 @@ impl Player {
             || reference.clone(),
             |category| self.profile.apply(&actions, &reference, category),
         );
-        // The action whose share of the frequencies holds the drawn number.
-        let mut passed = 0.0;
-        let mut index = None;
-        for (candidate, frequency) in frequencies.iter().enumerate() {
-            if *frequency > 0.0 {
-                index = Some(candidate);
-                passed += frequency;
-                if drawn < passed {
-                    break;
-                }
-            }
-        }
-        // The frequencies sum to one, so an action is always found.
         Choice {
-            index: index.unwrap_or(0),
+            index: pick(&frequencies, drawn),
             actions,
             frequencies,
             reference,
             line,
             mapped,
         }
+    }
+
+    /// Chooses an action before the flop, from a decision of a solved
+    /// preflop tree.
+    ///
+    /// `decision` is the decision of the seat in the solution of a preflop
+    /// solver, `node` the number of its node in the tree, and `hand` the
+    /// cards of the seat. The action is drawn with the frequencies of the
+    /// hand class of the hand after the profile. `deal` is the number of
+    /// the hand that is being played, as in [`Player::act`]. The same
+    /// player, node, hand class and deal give the same action.
+    ///
+    /// Returns `None` if the two cards of the hand are the same card.
+    #[must_use]
+    pub fn act_preflop(
+        &self,
+        decision: &Decision,
+        node: usize,
+        hand: [Card; 2],
+        deal: u64,
+    ) -> Option<PreflopChoice> {
+        if hand[0] == hand[1] {
+            return None;
+        }
+        let class = class_index(HandClass::of(hand));
+        let actions = decision.actions().to_vec();
+        let reference: Vec<f64> = (0..actions.len())
+            .filter_map(|action| decision.frequencies(action))
+            .map(|frequencies| frequencies[class])
+            .collect();
+        let frequencies = self.profile.apply_preflop(&actions, &reference);
+        // The places before the flop come after those of the flop, the
+        // turn and the river.
+        let drawn = self.draw(deal, (1 << 17) + node);
+        Some(PreflopChoice {
+            index: pick(&frequencies, drawn),
+            actions,
+            frequencies,
+            reference,
+        })
     }
 
     /// Returns the action of the tree that stands for a played action at a
@@ -422,6 +496,24 @@ impl Player {
             mapped,
         )))
     }
+}
+
+/// Returns the index of the action whose share of the frequencies holds a
+/// number from 0 to 1. The frequencies sum to one, so an action with a
+/// positive frequency is always found.
+fn pick(frequencies: &[f64], drawn: f64) -> usize {
+    let mut passed = 0.0;
+    let mut index = 0;
+    for (candidate, frequency) in frequencies.iter().enumerate() {
+        if *frequency > 0.0 {
+            index = candidate;
+            passed += frequency;
+            if drawn < passed {
+                break;
+            }
+        }
+    }
+    index
 }
 
 /// Returns the chips of a bet, a raise or an all-in, or `None` for the
