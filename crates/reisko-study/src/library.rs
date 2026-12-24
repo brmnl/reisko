@@ -33,6 +33,14 @@ pub enum StudyError {
         /// The number of values that the pack holds for a hand.
         found: usize,
     },
+    /// The line of a lock does not lead to a decision of the live solve.
+    #[error("the lock {lock} does not name a decision of the turn or the river: {reason:?}")]
+    Lock {
+        /// The place of the lock in the list of locks, counted from 0.
+        lock: usize,
+        /// Why the line leads to no decision.
+        reason: crate::NotCovered,
+    },
 }
 
 /// A decision of the flop of a situation: a place in the betting tree that
