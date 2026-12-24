@@ -330,8 +330,7 @@ A job file is a JSON object:
     "target": 0.005,
     "max_iterations": 500,
     "storage": "compact",
-    "memory_limit": 8589934592,
-    "threads": 4
+    "memory_limit": 8589934592
   },
   "pack": { "frequency_bits": 8, "value_bits": 16 },
   "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
@@ -370,7 +369,6 @@ solves in seconds. The commands of the readme use it.
 | `solve.max_iterations` | `1000` | Largest number of iterations of a flop. |
 | `solve.storage` | `"full"` | How the solver stores its numbers: `"full"`, or `"compact"` with about 55 to 65 percent of the memory and more time per iteration. |
 | `solve.memory_limit` | `1073741824` | Largest memory of the solve of one flop in bytes. The default is 1 GiB. |
-| `solve.threads` | `1` | Number of threads that work on a flop, from 1 to 1,024. The commands use all cores or their `--threads` instead. The result of a solve does not depend on it. |
 | `pack.frequency_bits` | `16` | Bits of a stored action frequency: 8 or 16. |
 | `pack.value_bits` | `16` | Bits of a stored action value: 8 or 16. |
 | `data.license` | required | The license of the data of the pack. |
@@ -412,7 +410,7 @@ the field:
 error: jobs/button.json: ranges.in_position: cannot parse range token "AQx"
 error: jobs/button.json: flops[4]: the flop is the same as flops[1] after the suits are renamed: 2cKdAh
 error: jobs/button.json: solve.memory_limit: the flop 4c7dKh needs 9197776 bytes, above the limit of 9000000 bytes
-error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `storage`, `memory_limit`, `threads` at line 8 column 42
+error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `storage`, `memory_limit` at line 8 column 42
 ```
 
 These are rejected:
@@ -431,6 +429,18 @@ These are rejected:
   of more than 10,000,000 nodes;
 - a target below 0, a limit of 0 and a precision other than 8 or 16 bits;
 - a job whose largest flop needs more memory than `solve.memory_limit`.
+
+A job holds no number of threads. That number belongs to the machine that
+solves the job, and `--threads` of `generate`, `resume`, `estimate` and
+`verify` gives it. An earlier form of the job file had a field
+`solve.threads`. A file with it is refused like every file with an unknown
+field, and the message names `threads`: remove the field from the file. A
+pack that an earlier form of the tool wrote holds such a job in its
+manifest. The commands that read the job of a pack refuse it with the same
+message, so such a pack has to be generated again. The `schema` of a job
+file is still 1: no version was released with the field, and
+[decision record 0019](decisions/0019-format-numbers-count-from-the-first-release.md)
+says why the number does not rise for such a change.
 
 The memory of a flop is 8 bytes for every action, hand and board of every
 decision with the full storage. With the compact storage it is 4 bytes, plus
@@ -472,7 +482,7 @@ reisko estimate jobs/button.json --no-calibration
 | `--calibration-iterations <COUNT>` | 2 | Iterations that are timed on each measured flop, from 1 to 1,000. |
 | `--sample <COUNT>` | 2 | Flops of each flop type that are measured. |
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
-| `--threads <COUNT>` | all cores | Number of threads of the timed iterations. It replaces `solve.threads` of the job, as it does for `generate`, so the estimate is for the same number of threads. |
+| `--threads <COUNT>` | all cores | Number of threads of the timed iterations, from 1 to 1,024. Without it the command uses every logical processor that the process can use, as `generate` does, so the estimate is for the same number of threads. |
 | `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. The time is computed exactly for counts up to 2^53, and a larger count is rounded to the nearest number that a 64-bit floating-point number can hold. |
 | `--pretty` | off | Indent the JSON. |
 
@@ -530,7 +540,7 @@ reisko resume packs/button.pack.work --max-flops 100
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. It is not at or below the path of the pack or of its report, and neither of them lies inside it. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
-| `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. It replaces `solve.threads` of the job. |
+| `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. Without it the command uses every logical processor that the process can use. A job file holds no number of threads. |
 | `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. |
 | `--strict` | off | Fail and write no pack if a flop misses the target. |
 | `--overwrite` | off | Replace the pack and its report if they exist. |
@@ -673,7 +683,7 @@ tiny: 3 flops, 0 found in the work directory, 3 to solve with 2 threads
 [2/3] 3c8d8h: 0.079 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.1 s left
 [3/3] 2c9cTc: 0.035 percent of the pot after 10 iterations in 0.1 s; worst so far 0.104 percent; about 0.0 s left
 3 of 3 flops solved
-wrote packs/tiny.pack with 87321 bytes and packs/tiny.pack.report.json
+wrote packs/tiny.pack with 87309 bytes and packs/tiny.pack.report.json
 ```
 
 A line gives the exploitability that the flop reached, the worst
@@ -1112,7 +1122,7 @@ As text:
 
 ```text
 pack: packs/tiny.pack
-structure: 87321 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
+structure: 87309 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
 job: tiny
 report: packs/tiny.pack.report.json
 target: 0.500 percent of the pot; worst flop 0.104 percent, mean 0.073 percent; 0 above the target
@@ -1212,9 +1222,8 @@ manifest states an exploitability above the target of the job.
 `verify` to check a pack.
 
 Packs are of the same situation if their jobs are the same apart from the
-name, the description, the flops, the license and origin, the memory limit
-and the number of threads. A pack of another situation is refused with the
-field that differs.
+name, the description, the flops, the license and origin and the memory
+limit. A pack of another situation is refused with the field that differs.
 
 ```text
 pack: packs/tiny.pack
@@ -1979,8 +1988,8 @@ A result with every decision of a large tree is large: 169 frequencies and
     "value_bits": 16,
     "blocks_per_flop": 12,
     "bytes_per_flop": 66432,
-    "manifest_bytes": 1356,
-    "pack_bytes": 200748
+    "manifest_bytes": 1344,
+    "pack_bytes": 200736
   },
   "time": {
     "calibrated": true,
@@ -2039,7 +2048,7 @@ machine that does other work at the same time gives longer times.
   "work": null,
   "pack": "packs/tiny.pack",
   "report": "packs/tiny.pack.report.json",
-  "pack_bytes": 87321,
+  "pack_bytes": 87309,
   "threads": 2,
   "flops": {
     "count": 3,
@@ -2085,7 +2094,7 @@ The paths are written as they were given.
   "problem_count": 0,
   "problems": [],
   "structure": {
-    "bytes": 87321,
+    "bytes": 87309,
     "format_version": 1,
     "solver_version": "0.1.0",
     "generated": "2026-12-23",
@@ -2298,7 +2307,7 @@ A decision:
   "job": "tiny",
   "pack": "packs/tiny.pack",
   "report": "packs/tiny.pack.report.json",
-  "pack_bytes": 87321,
+  "pack_bytes": 87309,
   "parts": 2,
   "flops": 3,
   "solver_version": "0.1.0",

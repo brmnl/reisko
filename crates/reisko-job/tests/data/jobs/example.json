@@ -32,8 +32,7 @@
     "target": 0.005,
     "max_iterations": 500,
     "storage": "compact",
-    "memory_limit": 8589934592,
-    "threads": 4
+    "memory_limit": 8589934592
   },
   "pack": { "frequency_bits": 8, "value_bits": 16 },
   "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }

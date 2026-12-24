@@ -736,6 +736,39 @@ fn invalid_jobs_and_command_lines_are_rejected() -> TestResult {
         refused(&run, 1, message);
         assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
     }
+    // A job has no number of threads. A job file with the field of an
+    // earlier form is refused like every file with an unknown field, and
+    // the message names the field.
+    let old = directory.join("old.json");
+    let with_threads = TINY_TEXT.replace(
+        "\"max_iterations\": 200 }",
+        "\"max_iterations\": 200, \"threads\": 4 }",
+    );
+    assert_ne!(with_threads, TINY_TEXT);
+    fs::write(&old, with_threads)?;
+    let old = old.to_string_lossy().into_owned();
+    let unknown = "old.json: the job file cannot be read: unknown field `threads`, expected one \
+                   of `target`, `max_iterations`, `storage`, `memory_limit`";
+    let run = generate(&old, &pack, "")?;
+    refused(&run, 1, unknown);
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    for command in ["estimate", "split"] {
+        let parts = directory.join("parts").to_string_lossy().into_owned();
+        let more: &[&str] = if command == "split" {
+            &["--parts", "2", "--out-dir", &parts]
+        } else {
+            &[]
+        };
+        let all: Vec<&str> = [command, old.as_str()]
+            .iter()
+            .chain(more)
+            .copied()
+            .collect();
+        let run = reisko_args(&all)?;
+        refused(&run, 1, unknown);
+    }
+    fs::remove_file(&old)?;
+
     // So is a pack in a directory that does not exist.
     let nowhere = directory.join("nowhere").join("tiny.pack");
     let run = generate(TINY, &nowhere, "")?;
@@ -2588,5 +2621,47 @@ fn a_strict_resume_of_a_pack_in_place_says_that_the_pack_is_there() -> TestResul
     let output = result(&resume(&work, "")?)?;
     assert_eq!(output["flops"]["missed"], first["flops"]["missed"]);
     assert!(!work.exists());
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_of_a_job_with_a_number_of_threads_is_refused() -> TestResult {
+    let directory = directory("old-work")?;
+    let pack = directory.join("old.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(TINY, &pack, "--max-flops 1")?)?;
+
+    // The work directory of an earlier form of the job: its `job.json`
+    // holds a number of threads. A job is finished by the version that
+    // started it, so the directory is refused, and the message names the
+    // field.
+    let job_file = work.join("job.json");
+    let job = fs::read_to_string(&job_file)?;
+    let old = job.replace(
+        "\"memory_limit\": 1073741824",
+        "\"memory_limit\": 1073741824,\n    \"threads\": 1",
+    );
+    assert_ne!(old, job);
+    fs::write(&job_file, &old)?;
+    let before = files(&work)?;
+    let run = resume(&work, "")?;
+    refused(
+        &run,
+        1,
+        "job.json: the job file cannot be read: unknown field `threads`",
+    );
+    assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
+    // Nothing is solved and nothing is removed.
+    assert_eq!(files(&work)?, before);
+    assert_eq!(fs::read_to_string(&job_file)?, old);
+    assert!(!pack.exists());
+    // `generate` does not take the directory either.
+    let run = generate(TINY, &pack, "")?;
+    refused(
+        &run,
+        1,
+        "the path exists and is not a work directory of this version",
+    );
+    assert_eq!(files(&work)?, before);
     Ok(())
 }

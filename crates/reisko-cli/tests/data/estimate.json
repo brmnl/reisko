@@ -68,8 +68,7 @@
       "target": 0.003,
       "max_iterations": 200,
       "storage": "full",
-      "memory_limit": 1073741824,
-      "threads": 1
+      "memory_limit": 1073741824
     },
     "pack": {
       "frequency_bits": 16,
@@ -170,8 +169,8 @@
     "value_bits": 16,
     "blocks_per_flop": 12,
     "bytes_per_flop": 66432,
-    "manifest_bytes": 1373,
-    "pack_bytes": 200765
+    "manifest_bytes": 1361,
+    "pack_bytes": 200753
   },
   "time": {
     "calibrated": true,

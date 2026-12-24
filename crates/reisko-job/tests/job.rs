@@ -82,7 +82,6 @@ fn a_minimal_job_gets_the_documented_defaults() -> TestResult {
     assert_eq!(job.solve_options().max_iterations(), 1_000);
     assert_eq!(job.storage(), Storage::Full);
     assert_eq!(job.memory_limit(), 1 << 30);
-    assert_eq!(job.threads(), 1);
     assert_eq!((job.frequency_bits(), job.value_bits()), (16, 16));
     assert_eq!(job.license(), "CC-BY-4.0");
     assert_eq!(job.generated_by(), "Example Lab");
@@ -105,7 +104,6 @@ fn the_example_of_the_documentation_is_a_valid_job() -> TestResult {
     assert_eq!(job.flops(), expected);
     assert_eq!(job.storage(), Storage::Compact);
     assert_eq!(job.memory_limit(), 8 << 30);
-    assert_eq!(job.threads(), 4);
     assert_eq!((job.frequency_bits(), job.value_bits()), (8, 16));
     assert_eq!(job.solve_options().max_iterations(), 500);
     let config = job.tree().config();
@@ -475,18 +473,6 @@ fn invalid_flops_and_limits_are_rejected_with_their_field() -> TestResult {
             "needs at least 19163 bytes, above the limit of 19000 bytes",
         ),
         (
-            "/solve/threads",
-            json!(0),
-            "solve.threads",
-            "from 1 to 1024",
-        ),
-        (
-            "/solve/threads",
-            json!(1_025),
-            "solve.threads",
-            "from 1 to 1024",
-        ),
-        (
             "/pack/frequency_bits",
             json!(12),
             "pack.frequency_bits",
@@ -580,6 +566,9 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         ("/tree/sizes/flop/both", "unknown field `both`"),
         ("/tree/sizes/flop/in_position/bet", "unknown field `bet`"),
         ("/solve/time_limit", "unknown field `time_limit`"),
+        // A job has no number of threads. An earlier form of the job file
+        // had this field.
+        ("/solve/threads", "unknown field `threads`"),
         ("/pack/compression", "unknown field `compression`"),
         ("/data/author", "unknown field `author`"),
     ];

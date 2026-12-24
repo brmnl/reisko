@@ -36,7 +36,7 @@
 //!
 //! // The flop is held in its canonical form, and the defaults are filled in.
 //! assert!(job.to_json().contains("\"4c7dKh\""));
-//! assert_eq!(job.threads(), 1);
+//! assert_eq!(job.memory_limit(), 1 << 30);
 //!
 //! // The solve of the flop fits into the default memory limit of 1 GiB.
 //! job.check_memory()?;

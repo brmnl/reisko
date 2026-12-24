@@ -93,8 +93,7 @@
     "target": 0.003,
     "max_iterations": 1000,
     "storage": "full",
-    "memory_limit": 1073741824,
-    "threads": 1
+    "memory_limit": 1073741824
   },
   "pack": {
     "frequency_bits": 16,

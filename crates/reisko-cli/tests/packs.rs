@@ -1354,3 +1354,62 @@ fn a_message_quotes_a_bounded_part_of_a_report() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_pack_of_a_job_with_a_number_of_threads_is_refused_with_the_field() -> TestResult {
+    let fixture = Fixture::new("old-job")?;
+    // The job of the pack as the tool writes it now has no such field.
+    assert_eq!(fixture.info.settings()["solve"]["threads"], Value::Null);
+    assert_eq!(
+        fixture.info.settings()["solve"]["memory_limit"],
+        json!(1_u64 << 30)
+    );
+
+    // A pack as an earlier form of the tool wrote it: the job in its
+    // manifest holds a number of threads. Its bytes are a valid pack.
+    let mut settings = fixture.info.settings().clone();
+    settings["solve"]["threads"] = json!(1);
+    let old = fixture.info.exploitabilities().fold(
+        PackInfo::new(fixture.info.solver_version(), fixture.info.generated())
+            .with_settings(settings)
+            .with_license(fixture.info.license())
+            .with_origin(fixture.info.generated_by(), fixture.info.job()),
+        |info, (flop, share)| info.with_exploitability(flop, share),
+    );
+    let bytes = rebuilt(&fixture.bytes, &old, keep)?;
+    let path = fixture.write("old", &bytes, Some(&fixture.report))?;
+    Pack::parse(&bytes)?;
+
+    // The reader does not read the job, so it reads the pack as before.
+    let reader = PackReader::open(&path)?;
+    let flop = [
+        "Ks".parse::<Card>()?,
+        "7d".parse::<Card>()?,
+        "4c".parse::<Card>()?,
+    ];
+    let hand = ["Ah".parse::<Card>()?, "Ad".parse::<Card>()?];
+    assert!(reader.frequencies(flop, 0, hand)?.is_found());
+
+    // The commands that read the job of a pack refuse it. The message
+    // names the field, so it says what is old about the pack.
+    let not_a_job = "the settings of the manifest are not a job: the job file cannot be read: \
+                     unknown field `threads`";
+    let (run, value) = verify(&path, "--sample 0")?;
+    assert_eq!(run.status, Some(1));
+    let found = problems(&value)?;
+    assert_eq!(found[0].0, "manifest");
+    assert!(found[0].2.starts_with(not_a_job), "{found:?}");
+    for (command, arguments) in [
+        ("inspect", ""),
+        ("coverage", ""),
+        ("evaluate", "--flop Ks7d4c --hand AhAd"),
+        ("range", "--flop Ks7d4c"),
+    ] {
+        let run = reisko_on(command, &[&path], arguments)?;
+        assert_eq!(run.status, Some(1), "{command}: {run:?}");
+        assert_eq!(run.stdout, "", "{command}");
+        assert!(run.stderr.contains(not_a_job), "{command}: {run:?}");
+        assert_eq!(run.stderr.lines().count(), 1, "{command}: {run:?}");
+    }
+    Ok(())
+}
