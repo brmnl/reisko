@@ -144,6 +144,11 @@ impl Subgame {
     /// Sets up a subgame from a board, the range of the player out of
     /// position, the range of the player in position and a betting tree.
     ///
+    /// The scale of the weights of a range does not matter: a range and the
+    /// same range times any factor give the same strategies and values.
+    /// Inside one range, a weight that is more than about 300 orders of
+    /// magnitude below the largest one cannot be told from 0 and is lost.
+    ///
     /// # Errors
     ///
     /// Returns a [`PostflopError`] if the board does not have the number of
