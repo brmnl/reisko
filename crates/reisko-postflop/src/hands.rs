@@ -31,17 +31,25 @@ pub(crate) struct Hands {
     /// range whatever the scale of the range that was given.
     pub(crate) scale: [f64; 2],
     /// The identifiers of the two cards of each hand.
-    pub(crate) ids: Vec<[usize; 2]>,
+    pub(crate) ids: Vec<[u8; 2]>,
     /// The bits of the two cards of each hand.
     pub(crate) masks: Vec<u64>,
-    /// For each hand, the index of the same hand in the other player's list.
-    pub(crate) twin: Vec<Option<usize>>,
-    /// For each card, where its hands start in `with_card`, with the total
-    /// length as a last entry.
-    card_start: Vec<usize>,
-    /// The indices of the hands that contain each card, card by card.
-    with_card: Vec<u16>,
+    /// For each hand, the index of the same hand in the other player's
+    /// list, or [`NO_TWIN`] if the other player does not hold it.
+    pub(crate) twin: Vec<u16>,
+    /// For each hand and each of its two cards, the partial sum of the card
+    /// that the reach of the hand is added to. See [`Removal::new`].
+    parts: Vec<[u16; 2]>,
 }
+
+/// The twin of a hand that the other player does not hold. A range has at
+/// most 1,326 hands, so no hand has this index.
+pub(crate) const NO_TWIN: u16 = u16::MAX;
+
+/// The partial sums of the reach of the hands with one card: four that take
+/// turns, and one for the hands that are left when the others have taken
+/// the same number.
+const PARTS: usize = 5;
 
 impl Hands {
     /// Validates a range and removes the hands blocked by the board.
@@ -76,17 +84,23 @@ impl Hands {
         }
 
         let cards: Vec<[Card; 2]> = kept.iter().map(|&(hand, _)| hand).collect();
-        let mut card_start = Vec::with_capacity(Card::COUNT + 1);
-        let mut with_card = Vec::with_capacity(2 * cards.len());
+        // The hands with one card are numbered in their order. Groups of
+        // four take the first four partial sums of the card in turn, and
+        // the hands after the last full group take the fifth.
+        let mut parts = vec![[0; 2]; cards.len()];
         for card in Card::all() {
-            card_start.push(with_card.len());
-            for (index, hand) in cards.iter().enumerate() {
-                if hand.contains(&card) {
-                    with_card.push(short(index));
-                }
+            let holders = cards.iter().filter(|hand| hand.contains(&card)).count();
+            let grouped = holders - holders % 4;
+            let with_card = cards
+                .iter()
+                .zip(&mut parts)
+                .filter(|(hand, _)| hand.contains(&card));
+            for (place, (hand, parts)) in with_card.enumerate() {
+                let part = if place < grouped { place % 4 } else { 4 };
+                let slot = usize::from(hand[1] == card);
+                parts[slot] = short(PARTS * usize::from(card.id()) + part);
             }
         }
-        card_start.push(with_card.len());
         let given: Vec<f64> = kept.iter().map(|&(_, weight)| weight).collect();
         // The scale is found in two steps, each within the range of the
         // numbers: the smallest weights are further from 1 than one number
@@ -106,20 +120,19 @@ impl Hands {
             }
         }
         Ok(Hands {
-            card_start,
-            with_card,
+            parts,
             weights,
             given,
             scale,
             ids: cards
                 .iter()
-                .map(|hand| [usize::from(hand[0].id()), usize::from(hand[1].id())])
+                .map(|hand| [hand[0].id(), hand[1].id()])
                 .collect(),
             masks: cards
                 .iter()
                 .map(|hand| hand[0].mask() | hand[1].mask())
                 .collect(),
-            twin: vec![None; cards.len()],
+            twin: vec![NO_TWIN; cards.len()],
             cards,
         })
     }
@@ -163,7 +176,7 @@ impl Hands {
         self.twin = self
             .cards
             .iter()
-            .map(|hand| index.get(hand).copied())
+            .map(|hand| index.get(hand).map_or(NO_TWIN, |&twin| short(twin)))
             .collect();
     }
 }
@@ -198,6 +211,36 @@ impl Ranking {
     }
 }
 
+/// The largest number of hands of a range: the pairs of two cards of a
+/// deck.
+const MAX_HANDS: usize = Card::COUNT * (Card::COUNT - 1) / 2;
+
+/// A list of hands or of steps of a sweep that is kept in place, so that
+/// making it allocates nothing.
+struct Listed {
+    items: [u16; MAX_HANDS],
+    len: usize,
+}
+
+impl Listed {
+    /// Lists the indices that pass a test, in their order.
+    fn of(count: usize, test: impl Fn(usize) -> bool) -> Listed {
+        let mut listed = Listed {
+            items: [0; MAX_HANDS],
+            len: 0,
+        };
+        for index in (0..count.min(MAX_HANDS)).filter(|&index| test(index)) {
+            listed.items[listed.len] = short(index);
+            listed.len += 1;
+        }
+        listed
+    }
+
+    fn items(&self) -> &[u16] {
+        &self.items[..self.len]
+    }
+}
+
 /// Converts an index of a hand or of a place in a sweep to 16 bits. A range
 /// has at most 1,326 hands, so every such index fits.
 fn short(index: usize) -> u16 {
@@ -222,35 +265,25 @@ fn sum(values: &[f64]) -> f64 {
     (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
 }
 
-/// Returns the sum of the reach of the hands with the given indices, with
-/// four partial sums as in [`sum`].
-fn sum_of(reach: &[f64], hands: &[u16]) -> f64 {
-    let mut sums = [0.0; 4];
-    let (chunks, rest) = hands.as_chunks::<4>();
-    for chunk in chunks {
-        sums[0] += reach[usize::from(chunk[0])];
-        sums[1] += reach[usize::from(chunk[1])];
-        sums[2] += reach[usize::from(chunk[2])];
-        sums[3] += reach[usize::from(chunk[3])];
-    }
-    let rest: f64 = rest.iter().map(|&hand| reach[usize::from(hand)]).sum();
-    (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
-}
-
 /// Sums of the other player's reach that account for card removal.
 pub(crate) struct Removal<'a> {
     /// The sum over all hands.
     total: f64,
     /// The part of the total below which a difference is not trusted.
     floor: f64,
-    /// The sum over the hands that contain each card.
-    by_card: [f64; Card::COUNT],
+    /// The sum over the hands that contain each card. The list is longer
+    /// than the deck, so that a card reads its sum without a check.
+    by_card: [f64; CARD_SLOTS],
     /// The bits of the two cards of each hand of the other player.
     masks: &'a [u64],
     /// The hands of the other player with a reach above 0. The list is
     /// made when the first hand is counted one by one.
-    reaching: OnceCell<Vec<u16>>,
+    reaching: OnceCell<Listed>,
 }
+
+/// The length of a list with a number for every card: the next power of
+/// two above the number of cards.
+const CARD_SLOTS: usize = 64;
 
 /// The share of the total reach below which a difference of the sums is
 /// not trusted: most of the terms have canceled, and what is left can be
@@ -259,10 +292,19 @@ const NEARLY_CANCELED: f64 = 1e-9;
 
 impl Removal<'_> {
     /// Sums the reach of the other player's hands, in total and per card.
+    ///
+    /// The sum of a card is made of five partial sums, which are added up
+    /// in a fixed order. One pass over the hands adds the reach of each
+    /// hand to one partial sum of each of its two cards.
     pub(crate) fn new<'a>(other: &'a Hands, reach: &[f64]) -> Removal<'a> {
-        let mut by_card = [0.0; Card::COUNT];
-        for (sum, bounds) in by_card.iter_mut().zip(other.card_start.windows(2)) {
-            *sum = sum_of(reach, &other.with_card[bounds[0]..bounds[1]]);
+        let mut parts = [0.0; PARTS * Card::COUNT];
+        for (&reach, places) in reach.iter().zip(&other.parts) {
+            parts[usize::from(places[0])] += reach;
+            parts[usize::from(places[1])] += reach;
+        }
+        let mut by_card = [0.0; CARD_SLOTS];
+        for (sum, parts) in by_card.iter_mut().zip(parts.as_chunks::<PARTS>().0) {
+            *sum = (parts[0] + parts[1]) + (parts[2] + parts[3]) + parts[4];
         }
         let total = sum(reach);
         Removal {
@@ -291,13 +333,22 @@ impl Removal<'_> {
     /// other player does not come to, or comes to with few hands, costs
     /// little.
     pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[f64]) -> f64 {
-        let [a, b] = own.ids[index];
-        let twin = own.twin[index].map_or(0.0, |twin| reach[twin]);
+        self.rest(own.ids[index], own.twin[index], own.masks[index], reach)
+    }
+
+    /// Returns the reach of the other player's hands that share no card
+    /// with a hand of two cards. `twin` is the index of the same hand in
+    /// the other player's list and `held` the bits of the two cards. See
+    /// [`Removal::compatible`].
+    #[inline]
+    fn rest(&self, cards: [u8; 2], twin: u16, held: u64, reach: &[f64]) -> f64 {
+        let [a, b] = cards.map(|card| usize::from(card) % CARD_SLOTS);
+        let twin = *reach.get(usize::from(twin)).unwrap_or(&0.0);
         let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
         if rest > self.floor {
             return rest;
         }
-        self.counted(own.masks[index], reach)
+        self.counted(held, reach)
     }
 
     /// Adds up the reach of the hands that share no card with a hand, one
@@ -307,13 +358,11 @@ impl Removal<'_> {
         if self.total <= 0.0 {
             return 0.0;
         }
-        let reaching = self.reaching.get_or_init(|| {
-            (0..reach.len())
-                .filter(|&hand| reach[hand] > 0.0)
-                .map(short)
-                .collect()
-        });
+        let reaching = self
+            .reaching
+            .get_or_init(|| Listed::of(reach.len(), |hand| reach[hand] > 0.0));
         reaching
+            .items()
             .iter()
             .map(|&hand| usize::from(hand))
             .filter(|&hand| self.masks[hand] & held == 0)
@@ -332,8 +381,9 @@ pub(crate) fn fold_values(
     values: &mut [f64],
 ) {
     let removal = Removal::new(other, reach);
-    for (index, value) in values.iter_mut().enumerate() {
-        *value = payoff * removal.compatible(own, index, reach);
+    let hands = own.ids.iter().zip(&own.twin).zip(&own.masks);
+    for (value, ((&cards, &twin), &held)) in values.iter_mut().zip(hands) {
+        *value = payoff * removal.rest(cards, twin, held, reach);
     }
 }
 
@@ -341,6 +391,10 @@ pub(crate) fn fold_values(
 #[derive(Debug, Clone, Copy)]
 struct Swept {
     hand: u16,
+    /// For each card of the hand, the place in the trail of the running sum
+    /// of the card before this hand: where the hand before it with the card
+    /// wrote, or place 0, which holds a zero.
+    before: [u16; 2],
     cards: [u8; 2],
 }
 
@@ -360,7 +414,7 @@ struct Reader {
     /// The same for all hands.
     all: [u16; 2],
     /// The index of the same hand in the other player's list, or
-    /// `u16::MAX` if the other player does not hold it.
+    /// [`NO_TWIN`] if the other player does not hold it.
     twin: u16,
 }
 
@@ -387,14 +441,6 @@ impl Sweep {
     pub(crate) fn new(own: (&Hands, &Ranking), other: (&Hands, &Ranking)) -> Sweep {
         let (own, own_ranking) = own;
         let (other, other_ranking) = other;
-        let order: Vec<Swept> = other_ranking
-            .by_strength
-            .iter()
-            .map(|&hand| Swept {
-                hand: short(hand),
-                cards: other.ids[hand].map(|card| u8::try_from(card).unwrap_or(0)),
-            })
-            .collect();
         let strengths: Vec<HandValue> = other_ranking
             .by_strength
             .iter()
@@ -403,15 +449,25 @@ impl Sweep {
         // For each card, the steps of the sweep at which it occurs and the
         // places they write its running sum to.
         let mut occurrences: Vec<Vec<(usize, usize)>> = vec![Vec::new(); Card::COUNT];
+        let mut order = Vec::with_capacity(other.len());
         for (step, &hand) in other_ranking.by_strength.iter().enumerate() {
-            for (slot, &card) in other.ids[hand].iter().enumerate() {
-                occurrences[card].push((step, 3 * (step + 1) + 1 + slot));
+            let cards = other.ids[hand];
+            let mut before = [0; 2];
+            for (slot, &card) in cards.iter().enumerate() {
+                let places = &mut occurrences[usize::from(card)];
+                before[slot] = short(places.last().map_or(0, |&(_, place)| place));
+                places.push((step, 3 * (step + 1) + 1 + slot));
             }
+            order.push(Swept {
+                hand: short(hand),
+                before,
+                cards,
+            });
         }
         // The place of the running sum of a card after the first `end`
         // steps. Place 0 holds a zero.
-        let place = |card: usize, end: usize| {
-            let list = &occurrences[card];
+        let place = |card: u8, end: usize| {
+            let list = &occurrences[usize::from(card)];
             let count = list.partition_point(|&(step, _)| step < end);
             short(count.checked_sub(1).map_or(0, |last| list[last].1))
         };
@@ -427,22 +483,24 @@ impl Sweep {
                     below: [place(a, weaker), place(b, weaker)],
                     up_to: [place(a, not_stronger), place(b, not_stronger)],
                     all: [place(a, order.len()), place(b, order.len())],
-                    twin: own.twin[hand].map_or(u16::MAX, short),
+                    twin: own.twin[hand],
                 }
             })
-            .collect();
-        let cards = own
-            .ids
-            .iter()
-            .map(|ids| ids.map(|card| u8::try_from(card).unwrap_or(0)))
             .collect();
         Sweep {
             order,
             readers,
-            cards,
+            cards: own.ids.clone(),
         }
     }
 }
+
+/// The length of the working memory of a sweep. A trail has three numbers
+/// for each hand of a range and three more, and a range has at most
+/// [`MAX_HANDS`] hands, so every place of a trail is below this length. A
+/// power of two lets a place be reduced to the length without a check.
+pub(crate) const TRAIL: usize = 4096;
+const _: () = assert!(3 * (MAX_HANDS + 1) <= TRAIL);
 
 /// Computes the value of a showdown for every hand of a player.
 ///
@@ -458,41 +516,58 @@ impl Sweep {
 /// every hand of the other player blocks, the terms cancel and what is
 /// left can be rounding. Such a hand is valued by adding up the hands that
 /// it can meet one by one, as [`Removal::compatible`] does.
-pub(crate) fn showdown_values(payoffs: [f64; 3], sweep: &Sweep, reach: &[f64], values: &mut [f64]) {
+///
+/// `trail` is working memory of at least [`TRAIL`] numbers. What it holds
+/// before the call does not matter.
+pub(crate) fn showdown_values(
+    payoffs: [f64; 3],
+    sweep: &Sweep,
+    reach: &[f64],
+    values: &mut [f64],
+    trail: &mut [f64],
+) {
     let [win, tie, lose] = payoffs;
-    let mut trail = Vec::with_capacity(3 * (sweep.order.len() + 1));
-    trail.extend_from_slice(&[0.0; 3]);
-    let mut by_card = [0.0; Card::COUNT];
+    // A slice of this length can be read at any place below the length
+    // without a check.
+    let trail = &mut trail[..TRAIL];
+    trail[..3].fill(0.0);
     let mut total = 0.0;
-    for step in &sweep.order {
-        let value = reach[usize::from(step.hand)];
-        let [a, b] = step.cards.map(usize::from);
+    for (step, swept) in sweep.order.iter().enumerate() {
+        let value = reach[usize::from(swept.hand)];
         total += value;
-        // The two cards of a hand differ, so the sums do not overlap.
-        let first = by_card[a] + value;
-        let second = by_card[b] + value;
-        by_card[a] = first;
-        by_card[b] = second;
-        trail.extend_from_slice(&[total, first, second]);
+        // The running sum of each card is read where the hand before with
+        // the card wrote it.
+        let first = trail[usize::from(swept.before[0]) % TRAIL] + value;
+        let second = trail[usize::from(swept.before[1]) % TRAIL] + value;
+        let at = 3 * (step + 1);
+        trail[at % TRAIL] = total;
+        trail[(at + 1) % TRAIL] = first;
+        trail[(at + 2) % TRAIL] = second;
     }
+    let trail = &*trail;
 
     // The steps of the sweep whose hand has a reach, listed when the first
     // hand is valued one by one.
-    let mut reaching: Option<Vec<u16>> = None;
-    let floor = total * NEARLY_CANCELED;
+    let mut reaching: Option<Listed> = None;
+    // Without reach of the other player no hand is valued one by one.
+    let floor = if total > 0.0 {
+        total * NEARLY_CANCELED
+    } else {
+        f64::NEG_INFINITY
+    };
     for (hand, (value, reader)) in values.iter_mut().zip(&sweep.readers).enumerate() {
-        let at = |place: u16| trail[usize::from(place)];
+        let at = |place: u16| trail[usize::from(place) % TRAIL];
         // The reach of the hands up to a point that share no card with the
         // player's hand.
         let read = |hands: u16, cards: [u16; 2]| at(hands) - at(cards[0]) - at(cards[1]);
         // The same hand in the other player's list ties. It contains both
         // cards, so it is subtracted twice and added back.
-        let twin = reach.get(usize::from(reader.twin)).copied().unwrap_or(0.0);
+        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&0.0);
         let weaker = read(reader.weaker, reader.below);
         let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
         let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
         *value = win * weaker + tie * (not_stronger - weaker) + lose * (all - not_stronger);
-        if all <= floor && total > 0.0 {
+        if all <= floor {
             *value = counted_showdown(payoffs, sweep, reach, hand, &mut reaching);
         }
     }
@@ -507,20 +582,19 @@ fn counted_showdown(
     sweep: &Sweep,
     reach: &[f64],
     hand: usize,
-    reaching: &mut Option<Vec<u16>>,
+    reaching: &mut Option<Listed>,
 ) -> f64 {
     let steps = reaching.get_or_insert_with(|| {
-        (0..sweep.order.len())
-            .filter(|&step| reach[usize::from(sweep.order[step].hand)] > 0.0)
-            .map(short)
-            .collect()
+        Listed::of(sweep.order.len(), |step| {
+            reach[usize::from(sweep.order[step].hand)] > 0.0
+        })
     });
     let reader = &sweep.readers[hand];
     let cards = sweep.cards[hand];
     // The steps below `weaker / 3` are weaker hands, those below
     // `not_stronger / 3` are equal, and the rest are stronger.
     let mut sums = [0.0; 3];
-    for &step in steps.iter() {
+    for &step in steps.items() {
         let swept = sweep.order[usize::from(step)];
         if swept.cards.iter().any(|card| cards.contains(card)) {
             continue;
@@ -573,7 +647,9 @@ mod tests {
                 (&self.other, &self.other_ranking),
             );
             let mut values = vec![0.0; self.own.len()];
-            showdown_values(payoffs, &sweep, reach, &mut values);
+            // The trail starts with numbers that must not matter.
+            let mut trail = vec![f64::NAN; TRAIL];
+            showdown_values(payoffs, &sweep, reach, &mut values, &mut trail);
             values
         }
     }
@@ -824,8 +900,61 @@ mod tests {
         for length in 0..=values.len() {
             let expected: f64 = values[..length].iter().sum();
             assert!((sum(&values[..length]) - expected).abs() < 1e-12);
-            let hands: Vec<u16> = (0..length).rev().map(short).collect();
-            assert!((sum_of(&values, &hands) - expected).abs() < 1e-12);
+        }
+    }
+
+    /// The sum of the reach of the hands with a card as it is defined: the
+    /// hands in their order, in groups of four with one partial sum for
+    /// each place in a group, and the hands after the last full group one
+    /// after the other.
+    fn sum_with_card(hands: &Hands, card: Card, reach: &[f64]) -> f64 {
+        let holders: Vec<usize> = (0..hands.len())
+            .filter(|&hand| hands.cards[hand].contains(&card))
+            .collect();
+        let mut sums = [0.0; 4];
+        let (chunks, rest) = holders.as_chunks::<4>();
+        for chunk in chunks {
+            sums[0] += reach[chunk[0]];
+            sums[1] += reach[chunk[1]];
+            sums[2] += reach[chunk[2]];
+            sums[3] += reach[chunk[3]];
+        }
+        let rest: f64 = rest.iter().map(|&hand| reach[hand]).sum();
+        (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
+    }
+
+    #[test]
+    fn the_sums_per_card_are_exactly_those_of_their_definition() {
+        let deck: Vec<Card> = Card::all().collect();
+        let mut all = Vec::new();
+        for (i, &a) in deck.iter().enumerate() {
+            for &b in &deck[i + 1..] {
+                all.push(([a, b], 1.0));
+            }
+        }
+        // Ranges of different sizes, so that the cards have every number of
+        // hands after the last group of four.
+        for keep in [1, 2, 3, 5, 7] {
+            let range: Vec<WeightedHand> = all.iter().copied().step_by(keep).collect();
+            let table = table("Ks 7d 4c 3h 2s", &range, &range);
+            // Numbers whose sum depends on the order of the additions, and
+            // some hands without reach.
+            let reach: Vec<f64> = (0..table.other.len())
+                .map(|index| {
+                    let step = u16::try_from(index % 11).unwrap();
+                    if step == 0 {
+                        0.0
+                    } else {
+                        1.0 / f64::from(step) + 1e-9 * f64::from(u16::try_from(index).unwrap())
+                    }
+                })
+                .collect();
+            let removal = Removal::new(&table.other, &reach);
+            for card in Card::all() {
+                let expected = sum_with_card(&table.other, card, &reach);
+                let found = removal.by_card[usize::from(card.id())];
+                assert_eq!(found.to_bits(), expected.to_bits(), "{card} of {keep}");
+            }
         }
     }
 }

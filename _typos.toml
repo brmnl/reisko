@@ -3,6 +3,13 @@
 [files]
 extend-exclude = ["LICENSE", "Cargo.lock", "*.snap"]
 
+[default]
+extend-ignore-re = [
+    # A digest of results in a test, written as 16 hexadecimal digits. Parts
+    # of such a number can look like misspelled words.
+    '"[0-9a-f]{16}"',
+]
+
 # Project terms that the checker would otherwise flag are added here.
 [default.extend-words]
 # Range notation for ace-king suited, written in lower or upper case in tests.

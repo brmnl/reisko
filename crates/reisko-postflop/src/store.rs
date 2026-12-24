@@ -125,14 +125,22 @@ fn unpack(packed: u16) -> f32 {
 #[derive(Debug, Clone)]
 pub(crate) enum Numbers {
     Full(Vec<f32>),
-    Compact(Vec<u16>),
+    /// The packed numbers, and working memory for the numbers of the block
+    /// that is being changed.
+    Compact {
+        packed: Vec<u16>,
+        work: Vec<f32>,
+    },
 }
 
 impl Numbers {
     pub(crate) fn zeroed(storage: Storage, len: usize) -> Numbers {
         match storage {
             Storage::Full => Numbers::Full(vec![0.0; len]),
-            Storage::Compact => Numbers::Compact(vec![0; len]),
+            Storage::Compact => Numbers::Compact {
+                packed: vec![0; len],
+                work: Vec::new(),
+            },
         }
     }
 
@@ -140,7 +148,10 @@ impl Numbers {
     pub(crate) fn none(&self) -> Numbers {
         match self {
             Numbers::Full(_) => Numbers::Full(Vec::new()),
-            Numbers::Compact(_) => Numbers::Compact(Vec::new()),
+            Numbers::Compact { .. } => Numbers::Compact {
+                packed: Vec::new(),
+                work: Vec::new(),
+            },
         }
     }
 
@@ -148,13 +159,34 @@ impl Numbers {
     pub(crate) fn read(&self, block: Range<usize>) -> Cow<'_, [f32]> {
         match self {
             Numbers::Full(numbers) => Cow::Borrowed(&numbers[block]),
-            Numbers::Compact(packed) => {
+            Numbers::Compact { packed, .. } => {
                 Cow::Owned(packed[block].iter().map(|&packed| unpack(packed)).collect())
             }
         }
     }
 
+    /// Returns the numbers of a block as they are stored. Compact numbers
+    /// are written into `wide` instead, which has a place for every number
+    /// of the block, and nothing is returned. Nothing is allocated.
+    pub(crate) fn read_into(&self, block: Range<usize>, wide: &mut [f64]) -> Option<&[f32]> {
+        match self {
+            Numbers::Full(numbers) => Some(&numbers[block]),
+            Numbers::Compact { packed, .. } => {
+                for (wide, &packed) in wide.iter_mut().zip(&packed[block]) {
+                    *wide = f64::from(unpack(packed));
+                }
+                None
+            }
+        }
+    }
+
     /// Changes the numbers of a block of rows, one row per action.
+    #[expect(
+        clippy::inline_always,
+        reason = "the change is a loop over the hands that the compiler turns into \
+                  vector code only when it sees the loop together with its caller"
+    )]
+    #[inline(always)]
     pub(crate) fn modify(
         &mut self,
         block: Range<usize>,
@@ -163,11 +195,15 @@ impl Numbers {
     ) {
         match self {
             Numbers::Full(numbers) => change(&mut numbers[block]),
-            Numbers::Compact(packed) => {
+            Numbers::Compact {
+                packed,
+                work: numbers,
+            } => {
                 let start = block.start;
                 let packed = &mut packed[block];
-                let mut numbers: Vec<f32> = packed.iter().map(|&packed| unpack(packed)).collect();
-                change(&mut numbers);
+                numbers.clear();
+                numbers.extend(packed.iter().map(|&packed| unpack(packed)));
+                change(numbers);
                 let hands = rounding.hands.max(1);
                 let rows = packed.chunks_mut(hands).zip(numbers.chunks(hands));
                 for (action, (packed, numbers)) in rows.enumerate() {
@@ -214,10 +250,12 @@ pub(crate) enum Sums {
     Full(Vec<f32>),
     /// For each action and hand the share of the action in the sum of the
     /// hand, in steps of 1/65,535, and for each hand its sum as a compact
-    /// number.
+    /// number. `work` is working memory for the block that is being
+    /// changed.
     Compact {
         shares: Vec<u16>,
         weights: Vec<u16>,
+        work: Vec<f32>,
     },
 }
 
@@ -228,6 +266,7 @@ impl Sums {
             Storage::Compact => Sums::Compact {
                 shares: vec![0; len],
                 weights: vec![0; weights],
+                work: Vec::new(),
             },
         }
     }
@@ -236,10 +275,31 @@ impl Sums {
     pub(crate) fn read(&self, block: &Block) -> Cow<'_, [f32]> {
         match self {
             Sums::Full(sums) => Cow::Borrowed(&sums[block.numbers.clone()]),
-            Sums::Compact { shares, weights } => Cow::Owned(sums_of(
-                &shares[block.numbers.clone()],
-                &weights[block.weights.clone()],
-            )),
+            Sums::Compact {
+                shares, weights, ..
+            } => {
+                let shares = &shares[block.numbers.clone()];
+                Cow::Owned(sums_of(shares, &weights[block.weights.clone()]).collect())
+            }
+        }
+    }
+
+    /// Returns the sums of a block as they are stored. Compact sums are
+    /// written into `wide` instead, which has a place for every sum of the
+    /// block, and nothing is returned. Nothing is allocated.
+    pub(crate) fn read_into(&self, block: &Block, wide: &mut [f64]) -> Option<&[f32]> {
+        match self {
+            Sums::Full(sums) => Some(&sums[block.numbers.clone()]),
+            Sums::Compact {
+                shares, weights, ..
+            } => {
+                let shares = &shares[block.numbers.clone()];
+                let sums = sums_of(shares, &weights[block.weights.clone()]);
+                for (wide, sum) in wide.iter_mut().zip(sums) {
+                    *wide = f64::from(sum);
+                }
+                None
+            }
         }
     }
 
@@ -250,32 +310,37 @@ impl Sums {
         rounding: Rounding<'_>,
         change: impl FnOnce(&mut [f32]),
     ) {
-        let (shares, weights) = match self {
+        let (shares, weights, work) = match self {
             Sums::Full(sums) => return change(&mut sums[block.numbers.clone()]),
-            Sums::Compact { shares, weights } => (shares, weights),
+            Sums::Compact {
+                shares,
+                weights,
+                work,
+            } => (shares, weights, work),
         };
-        let mut sums = sums_of(
-            &shares[block.numbers.clone()],
-            &weights[block.weights.clone()],
-        );
-        change(&mut sums);
-
         let start = block.numbers.start;
         let weights = &mut weights[block.weights.clone()];
         let shares = &mut shares[block.numbers.clone()];
         let hands = weights.len().max(1);
+        // The working memory holds the sums of the block, and behind them
+        // two numbers for every hand.
+        work.clear();
+        work.extend(sums_of(shares, weights));
+        change(work);
+        let block_len = work.len();
+        work.resize(block_len + 2 * hands, 0.0);
+        let (sums, rest) = work.split_at_mut(block_len);
+        let (totals, per_total) = rest.split_at_mut(hands);
         // The sum of every hand over its actions.
-        let mut totals = vec![0.0_f32; hands];
         for row in sums.chunks(hands) {
             for (total, sum) in totals.iter_mut().zip(row) {
                 *total += sum;
             }
         }
         // One division per hand: the steps of a share per unit of a sum.
-        let per_total: Vec<f32> = totals
-            .iter()
-            .map(|&total| if total > 0.0 { SHARES / total } else { 0.0 })
-            .collect();
+        for (per_total, &total) in per_total.iter_mut().zip(totals.iter()) {
+            *per_total = if total > 0.0 { SHARES / total } else { 0.0 };
+        }
         let place = |hand: usize| rounding.alike.map_or(hand, |alike| alike[hand]);
         for (action, (shares, sums)) in shares.chunks_mut(hands).zip(sums.chunks(hands)).enumerate()
         {
@@ -284,7 +349,7 @@ impl Sums {
                 *share = to_share(sum * per_total[hand], noise);
             }
         }
-        for (hand, (weight, &total)) in weights.iter_mut().zip(&totals).enumerate() {
+        for (hand, (weight, &total)) in weights.iter_mut().zip(totals.iter()).enumerate() {
             let noise = dither(
                 rounding.salt ^ WEIGHT_SALT,
                 block.weights.start + place(hand),
@@ -295,14 +360,12 @@ impl Sums {
 }
 
 /// Returns the sums that shares and weights stand for, action by action.
-fn sums_of(shares: &[u16], weights: &[u16]) -> Vec<f32> {
-    let mut sums = Vec::with_capacity(shares.len());
-    for row in shares.chunks(weights.len().max(1)) {
-        for (&share, &weight) in row.iter().zip(weights) {
-            sums.push(f32::from(share) * unpack(weight) * (1.0 / SHARES));
-        }
-    }
-    sums
+fn sums_of<'a>(shares: &'a [u16], weights: &'a [u16]) -> impl Iterator<Item = f32> + 'a {
+    shares.chunks(weights.len().max(1)).flat_map(move |row| {
+        row.iter()
+            .zip(weights)
+            .map(|(&share, &weight)| f32::from(share) * unpack(weight) * (1.0 / SHARES))
+    })
 }
 
 /// Mixed into the salt for the rounding of the weights, so that a weight is
@@ -452,7 +515,7 @@ mod tests {
         assert!((numbers.read(3..6).as_ref()[0] - 50.0).abs() < 0.05);
         // The other block is untouched.
         assert_eq!(numbers.read(0..3).as_ref(), [0.0; 3]);
-        assert!(matches!(numbers.none(), Numbers::Compact(list) if list.is_empty()));
+        assert!(matches!(numbers.none(), Numbers::Compact { packed, .. } if packed.is_empty()));
     }
 
     /// A block of two actions and three hands at the start of a store.
@@ -489,7 +552,10 @@ mod tests {
         assert!((read[0] + read[3] - 4.0).abs() < 1e-3);
         assert!((read[1] + read[4] - 4.0).abs() < 1e-3);
         assert!(read[2].abs() < f32::EPSILON && read[5].abs() < f32::EPSILON);
-        let Sums::Compact { shares, weights } = &sums else {
+        let Sums::Compact {
+            shares, weights, ..
+        } = &sums
+        else {
             panic!("the sums are compact");
         };
         // A half is 32,767.5 steps, which is rounded down or up.
