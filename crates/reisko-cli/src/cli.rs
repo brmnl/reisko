@@ -299,7 +299,7 @@ pub(crate) struct MergeArgs {
     #[arg(long, value_name = "DATE", value_parser = date::parse)]
     pub(crate) date: Option<String>,
 
-    /// Replace the pack if it exists
+    /// Replace the pack and its report if they exist
     #[arg(long)]
     pub(crate) overwrite: bool,
 
@@ -633,7 +633,7 @@ pub(crate) struct RunArgs {
     #[arg(long, verbatim_doc_comment)]
     pub(crate) strict: bool,
 
-    /// Replace the pack if it exists
+    /// Replace the pack and its report if they exist
     #[arg(long)]
     pub(crate) overwrite: bool,
 

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use reisko_cards::Card;
@@ -116,16 +116,34 @@ impl Opened {
     }
 }
 
+/// The largest report in bytes that is read. A report has about 150 bytes
+/// for a flop, so the report of a job with all 1,755 flops is far below.
+const MAX_REPORT_BYTES: u64 = 16 << 20;
+
 /// Reads the report next to a pack. Returns `None` if there is none.
+///
+/// A message about a report that is refused quotes a bounded part of it.
 pub(crate) fn read_report(pack: &Path) -> Result<Option<Report>, String> {
     let path = report_path(pack);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", shown(&path))),
     };
-    let report: Report = serde_json::from_str(&text)
-        .map_err(|error| format!("{} is not a report: {error}", shown(&path)))?;
+    let mut text = String::new();
+    file.take(MAX_REPORT_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("{}: {error}", shown(&path)))?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_REPORT_BYTES {
+        return Err(format!(
+            "{} is longer than the {MAX_REPORT_BYTES} bytes of the largest report",
+            shown(&path)
+        ));
+    }
+    let report: Report = serde_json::from_str(&text).map_err(|error| {
+        let error = quoted(&error.to_string());
+        format!("{} is not a report: {error}", shown(&path))
+    })?;
     if report.schema != crate::SCHEMA || report.kind != "report" {
         return Err(format!("{} is not a report of this version", shown(&path)));
     }

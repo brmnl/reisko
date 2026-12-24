@@ -83,6 +83,24 @@ struct NumberDiff {
     largest: f64,
     /// The largest differences, the largest first.
     differences: Vec<Entry>,
+    /// The largest differences while the blocks are compared: at most as
+    /// many as are listed, so none for a list of none.
+    #[serde(skip)]
+    kept: Vec<Kept>,
+}
+
+/// One number that differs, as the comparison keeps it. The names of its
+/// flop and its hand are written at the end, for the numbers that are
+/// listed.
+#[derive(Debug, Clone)]
+struct Kept {
+    key: Key,
+    /// The place of the number in its block.
+    place: usize,
+    actions: usize,
+    a: f64,
+    b: f64,
+    difference: f64,
 }
 
 /// One number that differs.
@@ -99,7 +117,8 @@ struct Entry {
 }
 
 impl NumberDiff {
-    /// Compares the numbers of a block and keeps the largest differences.
+    /// Compares the numbers of a block and keeps the `top` largest
+    /// differences. With a `top` of 0 the numbers are only counted.
     fn compare(&mut self, key: &Key, actions: usize, a: &[f64], b: &[f64], top: usize) {
         for (place, (first, second)) in a.iter().zip(b).enumerate() {
             let difference = (first - second).abs();
@@ -108,28 +127,48 @@ impl NumberDiff {
             }
             self.different += 1;
             self.largest = self.largest.max(difference);
-            let smallest_kept = self.differences.last().map_or(0.0, |kept| kept.difference);
-            if self.differences.len() == top && difference <= smallest_kept {
+            let smallest_kept = self.kept.last().map_or(0.0, |kept| kept.difference);
+            if top == 0 || (self.kept.len() == top && difference <= smallest_kept) {
                 continue;
             }
-            let hand = hands(key.flop())
-                .and_then(|hands| hands.get(place / actions.max(1)).copied())
-                .and_then(|[low, high]| Some((Card::from_id(low)?, Card::from_id(high)?)));
-            let entry = Entry {
-                flop: flop_cards(key.flop()).map_or_else(String::new, flop_name),
-                node: key.node(),
-                hand: hand.map_or_else(String::new, |(low, high)| format!("{low}{high}")),
-                action: place % actions.max(1),
+            let at = self
+                .kept
+                .partition_point(|kept| kept.difference >= difference);
+            let kept = Kept {
+                key: *key,
+                place,
+                actions,
                 a: *first,
                 b: *second,
                 difference,
             };
-            let at = self
-                .differences
-                .partition_point(|kept| kept.difference >= difference);
-            self.differences.insert(at, entry);
-            self.differences.truncate(top);
+            self.kept.insert(at, kept);
+            self.kept.truncate(top);
         }
+    }
+
+    /// Writes the differences that were kept with the names of their flops
+    /// and hands.
+    fn finish(&mut self) {
+        self.differences = self
+            .kept
+            .drain(..)
+            .map(|kept| {
+                let actions = kept.actions.max(1);
+                let hand = hands(kept.key.flop())
+                    .and_then(|hands| hands.get(kept.place / actions).copied())
+                    .and_then(|[low, high]| Some((Card::from_id(low)?, Card::from_id(high)?)));
+                Entry {
+                    flop: flop_cards(kept.key.flop()).map_or_else(String::new, flop_name),
+                    node: kept.key.node(),
+                    hand: hand.map_or_else(String::new, |(low, high)| format!("{low}{high}")),
+                    action: kept.place % actions,
+                    a: kept.a,
+                    b: kept.b,
+                    difference: kept.difference,
+                }
+            })
+            .collect();
     }
 }
 
@@ -244,6 +283,8 @@ fn compare_blocks(
         };
         numbers.compare(key, actions, &numbers_a, &numbers_b, top);
     }
+    frequencies.finish();
+    values.finish();
     Ok((blocks, frequencies, values))
 }
 
@@ -385,5 +426,54 @@ impl DiffOutput {
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(node: u32) -> Key {
+        Key::new([0, 21, 46], node, BlockKind::FREQUENCIES).unwrap()
+    }
+
+    #[test]
+    fn a_list_of_none_keeps_no_difference_while_the_blocks_are_compared() {
+        let a = [0.0, 0.5, 0.25, 1.0];
+        let b = [0.0, 0.25, 0.75, 0.0];
+        let mut diff = NumberDiff::default();
+        diff.compare(&key(0), 2, &a, &b, 0);
+        diff.compare(&key(9), 2, &b, &a, 0);
+        // The numbers are counted, and nothing is kept for a list.
+        assert_eq!(diff.different, 6);
+        assert_eq!(diff.largest.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(diff.kept.len(), 0);
+        diff.finish();
+        assert_eq!(diff.differences.len(), 0);
+    }
+
+    #[test]
+    fn at_most_the_listed_differences_are_kept() {
+        let a = [0.0, 0.5, 0.25, 1.0];
+        let b = [0.0, 0.25, 0.75, 0.0];
+        let mut diff = NumberDiff::default();
+        diff.compare(&key(0), 2, &a, &b, 2);
+        assert_eq!(diff.kept.len(), 2);
+        diff.compare(&key(9), 2, &[0.0, 0.0], &[0.875, 0.0], 2);
+        assert_eq!(diff.kept.len(), 2);
+        assert_eq!(diff.different, 4);
+        // No name is written before the end.
+        assert_eq!(diff.differences.len(), 0);
+        diff.finish();
+        let listed: Vec<(u32, usize, f64)> = diff
+            .differences
+            .iter()
+            .map(|entry| (entry.node, entry.action, entry.difference))
+            .collect();
+        // The largest first: the second hand at the node 0, then the first
+        // hand at the node 9.
+        assert_eq!(listed, [(0, 1, 1.0), (9, 0, 0.875)]);
+        assert_eq!(diff.differences[0].flop, "2c7dKh");
+        assert_eq!(diff.kept.len(), 0);
     }
 }
