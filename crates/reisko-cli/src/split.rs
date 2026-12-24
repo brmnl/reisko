@@ -22,8 +22,11 @@ use crate::cli::{MergeArgs, SplitArgs};
 use crate::error::CliError;
 use crate::generate::{FlopReport, Report, check_output, report_path};
 use crate::input;
-use crate::packs::{by_flop, flop_cards, flop_decisions, job_of, leaves, read_report, rejected};
-use crate::work::{flop_name, shown, write_file};
+use crate::packs::{
+    UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
+    report_problems, unreadable,
+};
+use crate::work::{check_job_file, flop_name, shown, write_file};
 
 /// The result of `split` as it is written.
 #[derive(Debug, Serialize)]
@@ -91,6 +94,16 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
             },
         });
     }
+    // The job file and its parts are given to `generate` and `merge`, which
+    // record their names in a manifest. A name that they would refuse is
+    // refused here, before anything is written.
+    // A name with a control character is shown with the character escaped.
+    let unnamed = |path: &Path, reason: String| CliError::Work {
+        path: shown(path).escape_debug().to_string(),
+        reason,
+    };
+    check_job_file(&input::file_name(&args.job))
+        .map_err(|reason| unnamed(&args.job, format!("{reason}; rename the job file")))?;
     let stem = args.job.file_stem().map_or_else(
         || job.name().to_owned(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -99,7 +112,14 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
     let mut files = Vec::with_capacity(count);
     for part in 0..count {
         let name = format!("{stem}.part-{:0width$}-of-{count}.json", part + 1);
-        let path = args.out_dir.join(name);
+        let path = args.out_dir.join(&name);
+        check_job_file(&name).map_err(|reason| {
+            let reason = format!(
+                "{reason}; the job file of a part has the name of the job file with the number \
+                 of the part, so give the job file a shorter name"
+            );
+            unnamed(&path, reason)
+        })?;
         if path.exists() && !args.overwrite {
             return Err(CliError::Exists(shown(&path)));
         }
@@ -187,6 +207,16 @@ fn read_part(path: &Path, job: &Job) -> Result<Part, CliError> {
         )));
     }
 
+    // A block that cannot be decoded here cannot be checked, and its bytes
+    // would be stored again as if they were plain.
+    if let Some(entry) = unreadable(pack.entries()) {
+        return Err(refused(format!(
+            "the flop with the cards {:?}, node {}: {UNREADABLE}",
+            entry.key().flop(),
+            entry.key().node()
+        )));
+    }
+
     // The pack holds the flops of its job, with all blocks of each.
     let stored = by_flop(pack.entries());
     let blocks = 2 * flop_decisions(job.tree()).len();
@@ -213,6 +243,18 @@ fn read_part(path: &Path, job: &Job) -> Result<Part, CliError> {
             flop_name(*flop)
         )));
     }
+    // The manifest states the exploitability of the flops of the pack and
+    // of no other flop. Another entry would replace the number of the part
+    // that holds that flop.
+    if let Some((ids, _)) = info
+        .exploitabilities()
+        .find(|(ids, _)| !stored.contains_key(ids))
+    {
+        return Err(refused(format!(
+            "the manifest of the pack states the exploitability of the flop with the cards \
+             {ids:?}, which the pack does not hold"
+        )));
+    }
     Ok(Part {
         path: path.to_owned(),
         bytes,
@@ -233,9 +275,9 @@ fn agreed(parts: &[Part], what: &str, value: impl Fn(&Part) -> &str) -> Result<S
                 &part.path,
                 format!(
                     "the pack states the {what} {}, and {} states {}",
-                    value(part),
+                    quoted(value(part)),
                     shown(&first.path),
-                    value(first)
+                    quoted(value(first))
                 ),
             ));
         }
@@ -294,6 +336,11 @@ fn check_flops(parts: &[Part], job: &Job, job_file: &Path) -> Result<(), CliErro
 /// Puts the packs of the parts of a job together to the pack of the job.
 pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     let job = input::job(&args.job)?;
+    // The manifest of the pack records the name of the job file.
+    check_job_file(&input::file_name(&args.job)).map_err(|reason| CliError::Work {
+        path: shown(&args.job).escape_debug().to_string(),
+        reason: format!("{reason}; rename the job file"),
+    })?;
     check_output(&args.out, args.overwrite)?;
     let mut parts = Vec::with_capacity(args.parts.len());
     for path in &args.parts {
@@ -338,9 +385,10 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     let bytes = writer.finish(&info).map_err(|error| store(&error))?;
     // The pack is read back before it is written to a file.
     Pack::parse(&bytes).map_err(|error| store(&error))?;
+    // The reports are checked before anything is written.
+    let report = merged_report(&parts, &job, &date, &version)?;
     write_file(&args.out, &bytes)?;
 
-    let report = merged_report(&parts, &job, &date, &version)?;
     let report_file = match &report {
         Some(report) => {
             let path = report_path(&args.out);
@@ -384,6 +432,10 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
 /// Returns the report of the merged pack from the reports of the parts, in
 /// the order of the flops of the job. Returns `None` if a part has no
 /// report.
+///
+/// The report of a part must agree with the manifest of the part, as
+/// `verify` checks it for a pack. Otherwise the merged report would state
+/// what no solve reached.
 fn merged_report(
     parts: &[Part],
     job: &Job,
@@ -396,6 +448,19 @@ fn merged_report(
         let Some(report) = report else {
             return Ok(None);
         };
+        let shares: Vec<([Card; 3], f64)> = part
+            .flops
+            .iter()
+            .filter_map(|flop| Some((*flop, part.info.exploitability(flop.map(Card::id))?)))
+            .collect();
+        if let Some((flop, reason)) = report_problems(&report, job, &part.info, &shares)
+            .into_iter()
+            .next()
+        {
+            let place = flop.map_or_else(String::new, |flop| format!("flop {}: ", flop_name(flop)));
+            let reason = format!("the report of the pack does not agree with it: {place}{reason}");
+            return Err(rejected(&part.path, reason));
+        }
         for flop in &part.flops {
             let name = flop_name(*flop);
             let Some(found) = report.flops.iter().find(|listed| listed.flop == name) else {

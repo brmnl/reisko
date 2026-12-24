@@ -48,7 +48,10 @@ impl LiveKey {
     ///
     /// - `library` names the stored data and its version, for example the
     ///   name of a pack with the hash of its content. A semicolon in it is
-    ///   replaced by a comma.
+    ///   replaced by a comma. The key holds nothing else about how the
+    ///   solve is set up. An application that varies the bet sizes of the
+    ///   solve, the storage mode, the discount or the use of suit symmetry
+    ///   puts them into this name, or two different results share a key.
     /// - `board` holds all board cards at the start of the solve, in the
     ///   order they were dealt.
     /// - `line` holds the actions from the start of the stored solution to
