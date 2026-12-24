@@ -999,7 +999,7 @@ impl<'a> Model<'a> {
                 .map(|&seat| f64::from(config.stacks()[seat]) - self.paid(node, seat))
                 .fold(f64::INFINITY, f64::min);
             let edge = Edge::new(layer.amount, behind.max(0.0), &ranges)?;
-            let values = self.values.values(&edge)?;
+            let values = self.values.values(&edge)?.checked()?;
             // A flop with a part from a model is a modeled flop.
             *kind = match (*kind, values.kind()) {
                 (None | Some(ValueKind::Solved), ValueKind::Solved) => Some(ValueKind::Solved),
