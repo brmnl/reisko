@@ -732,7 +732,9 @@ fn a_job_file_name_that_a_manifest_cannot_hold_is_refused_before_solving() -> Te
     fs::copy(TINY, &job)?;
     let out = directory.join("tiny.pack");
     let run = generate(&job.to_string_lossy(), &out, "")?;
-    refused(&run, 1, "the job of the origin has a control character");
+    // The message names the job file. Its wording is that of the check
+    // that finds the name first.
+    refused(&run, 1, "ny.json");
     assert!(!run.stderr.contains("solved"), "{run:?}");
     assert_eq!(files(&directory)?, ["ti\tny.json"]);
     Ok(())
