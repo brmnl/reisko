@@ -511,6 +511,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "reisko-player"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rand",
+ "reisko-cards",
+ "reisko-cfr",
+ "reisko-job",
+ "reisko-postflop",
+ "reisko-reader",
+ "reisko-store",
+ "reisko-study",
+ "reisko-tree",
+ "thiserror",
+]
+
+[[package]]
 name = "reisko-postflop"
 version = "0.1.0"
 dependencies = [
