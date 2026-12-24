@@ -19,10 +19,11 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
     assert_eq!(result["threads"], json!(1));
     assert_eq!(result["memory_limit"], json!(1_u64 << 30));
 
-    // The machine: the cores are known everywhere, the processor and the
-    // memory where the system says.
-    let cores = std::thread::available_parallelism()?.get();
-    assert_eq!(result["machine"]["cores"], json!(cores));
+    // The machine: the logical processors are known everywhere, the
+    // processor and the memory where the system says.
+    let processors = std::thread::available_parallelism()?.get();
+    assert_eq!(result["machine"]["logical_processors"], json!(processors));
+    assert_eq!(result["machine"]["cores"], Value::Null);
     if cfg!(target_os = "linux") {
         assert_ne!(text(&result, "/machine/processor")?, "");
         assert!(number(&result, "/machine/memory_bytes")? > 1e8);
@@ -109,7 +110,9 @@ fn a_subgame_above_the_memory_limit_is_not_run() -> TestResult {
     let lines: Vec<&str> = run.stdout.lines().collect();
     assert_eq!(lines.len(), 4, "{}", run.stdout);
     assert!(lines[0].starts_with("machine: "), "{}", lines[0]);
-    assert!(lines[0].contains(" cores, "), "{}", lines[0]);
+    let processors = std::thread::available_parallelism()?.get();
+    let counted = format!(", {processors} logical processors, ");
+    assert!(lines[0].contains(&counted), "{}", lines[0]);
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(
         lines[1],
@@ -121,6 +124,14 @@ fn a_subgame_above_the_memory_limit_is_not_run() -> TestResult {
         lines[2]
     );
     assert_eq!(lines[3], format!("  not run: {reason}"));
+
+    // A large limit is written as it is.
+    let run = reisko("bench --quick --case lookup --memory-limit 5000GiB --threads 3")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    assert_eq!(
+        run.stdout.lines().nth(1),
+        Some(format!("reisko {version}, quick run, 3 threads, memory limit 5000.00 GiB").as_str())
+    );
     Ok(())
 }
 
@@ -164,6 +175,89 @@ fn the_river_is_solved_as_text_and_the_pack_is_removed() -> TestResult {
     assert!(lines[lookup + 1].ends_with(" of values, from 2000 lookups each"));
     assert_eq!(lines.len(), lookup + 2);
     assert_eq!(fs::read_dir(&directory)?.count(), 0);
+
+    // Every time has three significant digits.
+    let times = [
+        between(lines[3], " iterations and ", " s, ")?,
+        between(lines[3], " s, ", " s per iteration")?,
+        between(lines[lookup], "opened in ", " microseconds")?,
+        between(lines[lookup + 1], "  ", " microseconds")?,
+        between(lines[lookup + 1], "frequencies and ", " of values")?,
+    ];
+    for time in times {
+        assert_eq!(significant_digits(time), 3, "{time}: {stdout}");
+    }
+    Ok(())
+}
+
+/// Returns the part of a line between two texts.
+fn between<'a>(line: &'a str, before: &str, after: &str) -> TestResult<&'a str> {
+    let (_, rest) = line.split_once(before).ok_or("the text before")?;
+    let (found, _) = rest.split_once(after).ok_or("the text after")?;
+    Ok(found)
+}
+
+/// Counts the significant digits of a number as it is written: its digits
+/// from the first that is not zero. Zeros before the point of a whole
+/// number count too.
+fn significant_digits(number: &str) -> usize {
+    assert!(number.parse::<f64>().is_ok(), "{number}");
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_start_matches('0');
+    if number.contains('.') {
+        digits.len()
+    } else {
+        digits.trim_end_matches('0').len().max(3).min(digits.len())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_lookups_open_no_file_at_a_name_that_exists() -> TestResult {
+    let directory = directory("bench-links")?;
+    let temporary = directory.join("tmp");
+    let victims = directory.join("victims");
+    fs::create_dir_all(&temporary)?;
+    fs::create_dir_all(victims.join("directory"))?;
+    let victim = victims.join("victim.txt");
+    fs::write(&victim, "kept")?;
+
+    // Links and a file wait at names with the number of the process: at
+    // the names of the pack that an earlier version wrote, and at the
+    // first names of the directory of the run. The shell makes them and
+    // then becomes the command, which keeps the number.
+    let script = "ln -s \"$VICTIM\" \"$TMPDIR/reisko-bench-$$.pack.tmp\" && \
+                  ln -s \"$VICTIM\" \"$TMPDIR/reisko-bench-$$.pack\" && \
+                  ln -s \"$VICTIMS/directory\" \"$TMPDIR/reisko-bench-$$-0\" && \
+                  ln -s \"$VICTIM\" \"$TMPDIR/reisko-bench-$$-1\" && \
+                  : > \"$TMPDIR/reisko-bench-$$-2\" && \
+                  exec \"$REISKO\" bench --case lookup --quick --json";
+    let output = Command::new("sh")
+        .args(["-c", script])
+        .env("TMPDIR", &temporary)
+        .env("VICTIM", &victim)
+        .env("VICTIMS", &victims)
+        .env("REISKO", REISKO)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["lookup"]["lookups"], json!(2_000));
+
+    // Nothing was written through a link, and the run removed what it
+    // created: only the five planted names are left.
+    assert_eq!(fs::read_to_string(&victim)?, "kept");
+    assert_eq!(fs::read_dir(victims.join("directory"))?.count(), 0);
+    assert_eq!(fs::read_dir(&victims)?.count(), 2);
+    let mut left: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&temporary)? {
+        left.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    assert_eq!(left.len(), 5, "{left:?}");
+    for name in &left {
+        let kept = fs::symlink_metadata(temporary.join(name))?;
+        assert!(kept.is_symlink() || kept.len() == 0, "{name}");
+    }
     Ok(())
 }
 

@@ -180,8 +180,8 @@ pub(crate) enum Command {
     /// the result says what it needs. The flop needs about 3 GB, so it does
     /// not run with the default limit.
     ///
-    /// The result states the processor, the cores and the memory of the
-    /// machine.
+    /// The result states the processor, the logical processors and the
+    /// memory of the machine.
     #[command(verbatim_doc_comment)]
     Bench(BenchArgs),
     /// Solve a single spot and print the result as JSON

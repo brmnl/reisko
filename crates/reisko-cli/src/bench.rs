@@ -10,8 +10,9 @@
 //! `/proc/meminfo` and `/proc/self/status` to state the machine and the
 //! memory of the process, where these files exist.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use reisko_cards::{Card, canonical_flops};
@@ -32,7 +33,7 @@ use crate::error::CliError;
 use crate::flops::SplitMix64;
 use crate::generate::threads;
 use crate::packs::{line, percent};
-use crate::work::{flop_name, shown, write_file};
+use crate::work::{flop_name, shown};
 
 /// The range of the big blind after a call of a button raise.
 const BIG_BLIND: &str = "22-99, A2s-A9s, K2s+, Q5s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, \
@@ -55,6 +56,19 @@ const LOOKUP_FLOPS: usize = 60;
 const LOOKUP_NODES: u32 = 4;
 const LOOKUP_ACTIONS: usize = 3;
 
+/// The name of the pack of the lookup case inside the directory of the run.
+const LOOKUP_PACK: &str = "lookup.pack";
+
+/// The names that are tried for the directory of the run.
+const DIRECTORY_NAMES: u32 = 100;
+
+/// The significant digits of a time in the text.
+const TIME_DIGITS: usize = 3;
+
+/// The most decimals of a time in the text. No time of this command is
+/// shorter than what these show.
+const TIME_DECIMALS: usize = 12;
+
 /// The result of `bench` as it is written.
 #[derive(Debug, Serialize)]
 pub(crate) struct BenchOutput {
@@ -75,7 +89,9 @@ pub(crate) struct BenchOutput {
 struct Machine {
     /// `None` where the system does not say.
     processor: Option<String>,
-    cores: usize,
+    /// The logical processors that the process can use. A core with two
+    /// threads counts as two.
+    logical_processors: usize,
     memory_bytes: Option<u64>,
 }
 
@@ -279,14 +295,92 @@ fn subgame_case(
     Ok(case)
 }
 
-/// Returns a count as a floating-point number. Counts of this command are
-/// far below the 2^32 from which the conversion would be capped.
+/// Returns a count as a floating-point number. A count above 2^53 is
+/// rounded to the nearest number that the type has.
 fn count(number: u64) -> f64 {
-    f64::from(u32::try_from(number).unwrap_or(u32::MAX))
+    let half = |bits: u64| f64::from(u32::try_from(bits & 0xFFFF_FFFF).unwrap_or(u32::MAX));
+    half(number >> 32) * 4_294_967_296.0 + half(number)
 }
 
-/// Writes a pack with made-up numbers to a file in the temporary directory
-/// of the system, and times lookups of hands in it. The file is removed.
+/// A directory that this run created in the temporary directory of the
+/// system. It is removed with the pack in it when the value is dropped, so
+/// also if the case fails.
+struct PrivateDirectory {
+    path: PathBuf,
+}
+
+impl PrivateDirectory {
+    /// Creates the directory. Its name has the number of this process and
+    /// a counter. A name that exists, as a directory, a file or a link, is
+    /// never used: the next one is tried.
+    fn create(parent: &Path) -> Result<Self, CliError> {
+        let mut taken = None;
+        for counter in 0..DIRECTORY_NAMES {
+            let name = format!("reisko-bench-{}-{counter}", std::process::id());
+            let path = parent.join(name);
+            match create_private(&path) {
+                Ok(()) => return Ok(PrivateDirectory { path }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    taken = Some((path, error));
+                }
+                Err(source) => {
+                    return Err(CliError::Write {
+                        path: shown(&path),
+                        source,
+                    });
+                }
+            }
+        }
+        let (path, source) =
+            taken.unwrap_or_else(|| (parent.to_owned(), io::ErrorKind::AlreadyExists.into()));
+        Err(CliError::Write {
+            path: shown(&path),
+            source,
+        })
+    }
+
+    /// Writes the pack into the directory and returns its path. The
+    /// directory is new and belongs to this run, so no file is there.
+    fn write_pack(&self, bytes: &[u8]) -> Result<PathBuf, CliError> {
+        let path = self.path.join(LOOKUP_PACK);
+        File::options()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|source| CliError::Write {
+                path: shown(&path),
+                source,
+            })?;
+        Ok(path)
+    }
+}
+
+impl Drop for PrivateDirectory {
+    fn drop(&mut self) {
+        // Nothing can be done about a failure here. Only the file that the
+        // run wrote is removed, and the directory if it is then empty.
+        let _ = fs::remove_file(self.path.join(LOOKUP_PACK));
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
+/// Creates one directory, as `std::fs::create_dir` does: the call fails if
+/// anything has the name, and it does not follow a link. Where the system
+/// has permissions, only the user of the run can use the directory.
+fn create_private(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// Writes a pack with made-up numbers to a file in a new directory of this
+/// run in the temporary directory of the system, and times lookups of hands
+/// in it. The file and the directory are removed.
 fn lookup_case(quick: bool) -> Result<LookupCase, CliError> {
     let store = |error: &dyn std::fmt::Display| CliError::Store(error.to_string());
     let flops: Vec<[Card; 3]> = canonical_flops()
@@ -330,11 +424,11 @@ fn lookup_case(quick: bool) -> Result<LookupCase, CliError> {
     let blocks = writer.len();
     let bytes = writer.finish(&info).map_err(|error| store(&error))?;
 
-    let path = temporary_file();
-    write_file(&path, &bytes)?;
+    // No file is opened at a name that existed before the run.
+    let directory = PrivateDirectory::create(&std::env::temp_dir())?;
+    let path = directory.write_pack(&bytes)?;
     let measured = time_lookups(&path, &flops, if quick { 2_000 } else { 20_000 });
-    // The file is removed also if the lookups failed.
-    let _ = fs::remove_file(&path);
+    drop(directory);
     let (lookups, open, frequencies, values) = measured?;
     Ok(LookupCase {
         pack_bytes: bytes.len(),
@@ -347,18 +441,12 @@ fn lookup_case(quick: bool) -> Result<LookupCase, CliError> {
     })
 }
 
-/// Returns the path of the pack of the lookup case: a name with the number
-/// of this process in the temporary directory of the system.
-fn temporary_file() -> PathBuf {
-    std::env::temp_dir().join(format!("reisko-bench-{}.pack", std::process::id()))
-}
-
 /// Opens a pack and looks up hands at decisions on its flops, picked with
 /// a fixed seed. Returns the number of lookups of each kind, and the time
 /// in microseconds to open the pack, of a lookup of frequencies and of a
 /// lookup of values.
 fn time_lookups(
-    path: &std::path::Path,
+    path: &Path,
     flops: &[[Card; 3]],
     lookups: u64,
 ) -> Result<(u64, f64, f64, f64), CliError> {
@@ -406,13 +494,14 @@ fn time_lookups(
 }
 
 /// States the machine: the name of the processor and the memory from the
-/// files of the system where they exist, and the number of cores.
+/// files of the system where they exist, and the number of logical
+/// processors.
 fn machine() -> Machine {
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     Machine {
         processor: processor(&cpuinfo),
-        cores: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+        logical_processors: std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
         memory_bytes: kilobytes(&meminfo, "MemTotal:"),
     }
 }
@@ -443,14 +532,34 @@ fn peak_memory() -> Option<u64> {
     kilobytes(&status, "VmHWM:")
 }
 
-/// Writes a number of bytes with a unit of 1,024.
+/// Writes a number of bytes with a unit of 1,024. No size is too large.
 fn bytes_text(bytes: u64) -> String {
-    let megabytes = count(bytes >> 10) / 1_024.0;
+    let megabytes = count(bytes) / 1_048_576.0;
     if megabytes >= 1_024.0 {
         format!("{:.2} GiB", megabytes / 1_024.0)
     } else {
         format!("{megabytes:.1} MiB")
     }
+}
+
+/// Writes a time with three significant digits, so that a short time keeps
+/// its digits: `0.00331`, `1.02`, `275`, `1540`.
+fn time_text(time: f64) -> String {
+    // The number in the form `3.31e-3`, rounded to the digits. Its exponent
+    // says where the digits are.
+    let rounded = format!("{time:.*e}", TIME_DIGITS - 1);
+    let parts = rounded.split_once('e').and_then(|(_, exponent)| {
+        Some((rounded.parse::<f64>().ok()?, exponent.parse::<i64>().ok()?))
+    });
+    // A time that is not a number has no such form and is written as it is.
+    let Some((value, exponent)) = parts else {
+        return rounded;
+    };
+    let last = i64::try_from(TIME_DIGITS - 1).unwrap_or(0);
+    let decimals = usize::try_from(last.saturating_sub(exponent))
+        .unwrap_or(0)
+        .min(TIME_DECIMALS);
+    format!("{value:.decimals$}")
 }
 
 impl BenchOutput {
@@ -461,9 +570,9 @@ impl BenchOutput {
         line(
             &mut text,
             format_args!(
-                "machine: {}, {} cores, {} of memory",
+                "machine: {}, {} logical processors, {} of memory",
                 self.machine.processor.clone().unwrap_or_else(unknown),
-                self.machine.cores,
+                self.machine.logical_processors,
                 self.machine.memory_bytes.map_or_else(unknown, bytes_text)
             ),
         );
@@ -497,12 +606,12 @@ impl BenchOutput {
                 line(
                     &mut text,
                     format_args!(
-                        "  solved to {} of the pot in {} iterations and {:.2} s, {:.4} s per \
+                        "  solved to {} of the pot in {} iterations and {} s, {} s per \
                          iteration with its checks{}",
                         percent(solve.exploitability_share),
                         solve.iterations,
-                        solve.seconds,
-                        solve.seconds_per_iteration,
+                        time_text(solve.seconds),
+                        time_text(solve.seconds_per_iteration),
                         if solve.converged {
                             ""
                         } else {
@@ -517,8 +626,10 @@ impl BenchOutput {
                 line(
                     &mut text,
                     format_args!(
-                        "  {iteration:.4} s per iteration and {check:.4} s per check of the \
-                         exploitability, from {TIMED_ITERATIONS} iterations"
+                        "  {} s per iteration and {} s per check of the exploitability, from \
+                         {TIMED_ITERATIONS} iterations",
+                        time_text(iteration),
+                        time_text(check)
                     ),
                 );
             }
@@ -533,19 +644,21 @@ impl BenchOutput {
             line(
                 &mut text,
                 format_args!(
-                    "lookup: pack of {} with {} blocks of {} flops, opened in {:.0} microseconds",
+                    "lookup: pack of {} with {} blocks of {} flops, opened in {} microseconds",
                     bytes_text(u64::try_from(lookup.pack_bytes).unwrap_or(u64::MAX)),
                     lookup.blocks,
                     lookup.flops,
-                    lookup.open_microseconds
+                    time_text(lookup.open_microseconds)
                 ),
             );
             line(
                 &mut text,
                 format_args!(
-                    "  {:.1} microseconds per lookup of frequencies and {:.1} of values, from {} \
+                    "  {} microseconds per lookup of frequencies and {} of values, from {} \
                      lookups each",
-                    lookup.frequencies_microseconds, lookup.values_microseconds, lookup.lookups
+                    time_text(lookup.frequencies_microseconds),
+                    time_text(lookup.values_microseconds),
+                    lookup.lookups
                 ),
             );
         }
@@ -580,6 +693,38 @@ mod tests {
         assert_eq!(bytes_text(268 << 20), "268.0 MiB");
         assert_eq!(bytes_text(1 << 30), "1.00 GiB");
         assert_eq!(bytes_text(3 << 30), "3.00 GiB");
+        // A size has no cap.
+        assert_eq!(bytes_text(4_096 << 30), "4096.00 GiB");
+        assert_eq!(bytes_text(5_000 << 30), "5000.00 GiB");
+        assert_eq!(bytes_text(u64::MAX), "17179869184.00 GiB");
+        assert_eq!(count(u64::MAX).to_bits(), 2.0_f64.powi(64).to_bits());
+        let exact = 2.0_f64.powi(53) + 2.0;
+        assert_eq!(count((1 << 53) + 2).to_bits(), exact.to_bits());
+    }
+
+    #[test]
+    fn times_are_written_with_three_significant_digits() {
+        let cases = [
+            (0.003_312, "0.00331"),
+            (0.000_045_678, "0.0000457"),
+            (0.033, "0.0330"),
+            (0.2071, "0.207"),
+            (1.0204, "1.02"),
+            (1.0972, "1.10"),
+            (9.996, "10.0"),
+            (0.9996, "1.00"),
+            (27.449, "27.4"),
+            (275.4, "275"),
+            (1_537.0, "1540"),
+            (123_456.0, "123000"),
+            (0.0, "0.00"),
+            (1e-30, "0.000000000000"),
+        ];
+        for (time, text) in cases {
+            assert_eq!(time_text(time), text, "{time}");
+        }
+        assert_eq!(time_text(f64::INFINITY), "inf");
+        assert_eq!(time_text(f64::NAN), "NaN");
     }
 
     #[test]

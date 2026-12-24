@@ -864,7 +864,7 @@ lookups in a pack:
 | `river` | The big blind against the button on `Ks 7d 4c 3h 2s` with the default tree: a pot of 550 chips and 9,750 behind. |
 | `turn` | The same ranges on `Ks 7d 4c 3h` with the default tree. |
 | `flop` | The same ranges on `Ks 7d 4c` with two bet sizes and the all-in, without raises. |
-| `lookup` | A pack with made-up numbers for 60 flops is written to the temporary directory of the system, opened, and read with 20,000 lookups of frequencies and of values, or 2,000 in a quick run. The pack is removed. |
+| `lookup` | A pack with made-up numbers for 60 flops is written to a new directory in the temporary directory of the system, opened, and read with 20,000 lookups of frequencies and of values, or 2,000 in a quick run. The pack and the directory are removed. |
 
 A subgame is solved to the target of 0.3 percent of the pot, and the result
 gives the iterations, the time and the time per iteration with its checks
@@ -878,30 +878,38 @@ The flop needs about 3 GB, so it does not run with the default limit. The
 turn takes minutes and the flop longer when they are solved to the target.
 See [the benchmarks](BENCHMARKS.md) for the times on one machine.
 
+The pack of the lookups goes into a directory that the run creates:
+`reisko-bench-<number>-<counter>`, with the number of the process. A name
+that exists is not used, the run takes the next counter. No file is opened
+at a name that existed before the run.
+
 The result states the machine: the name of the processor and the memory, as
-`/proc/cpuinfo` and `/proc/meminfo` give them, and the number of cores. On
-a system without these files the processor and the memory are unknown. The
+`/proc/cpuinfo` and `/proc/meminfo` give them, and the number of logical
+processors that the process can use. A core with two threads counts as two
+logical processors. On a system without these files the processor and the
+memory are unknown. The
 peak memory of the process after each subgame comes from
 `/proc/self/status`. It never falls, so after the first subgame it is the
 largest of the cases so far.
 
 The times are those of the machine at that moment. A machine that does
 other work at the same time gives longer times. Use a build with
-`--release` for numbers that can be compared.
+`--release` for numbers that can be compared. The text shows every time
+with three significant digits, and the JSON has the full numbers.
 
 ```text
-machine: Intel(R) N95, 4 cores, 14.86 GiB of memory
+machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
 reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
 river: board Ks7d4c3h2s, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
-  solved to 0.294 percent of the pot in 310 iterations and 1.02 s, 0.0033 s per iteration with its checks
+  solved to 0.294 percent of the pot in 310 iterations and 1.02 s, 0.00330 s per iteration with its checks
   peak memory of the process so far: 8.5 MiB
 turn: board Ks7d4c3h, 429 and 518 hands, 1716 nodes, 255.3 MiB of stored values
-  1.0204 s per iteration and 1.0972 s per check of the exploitability, from 2 iterations
+  1.02 s per iteration and 1.10 s per check of the exploitability, from 2 iterations
   peak memory of the process so far: 265.7 MiB
 flop: board Ks7d4c, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
   not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
-lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 1537 microseconds
-  207.5 microseconds per lookup of frequencies and 209.2 of values, from 2000 lookups each
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 1540 microseconds
+  208 microseconds per lookup of frequencies and 209 of values, from 2000 lookups each
 ```
 
 This run was a development build on a machine that did other work. It is
@@ -1480,7 +1488,7 @@ A decision:
   "quick": true,
   "threads": 2,
   "memory_limit": 1073741824,
-  "machine": { "processor": "Intel(R) N95", "cores": 4, "memory_bytes": 15960150016 },
+  "machine": { "processor": "Intel(R) N95", "logical_processors": 4, "memory_bytes": 15960150016 },
   "subgames": [
     {
       "case": "river",
@@ -1522,7 +1530,7 @@ The numbers of the example are shortened.
 | `version` | The version of the tool. |
 | `quick`, `threads`, `memory_limit` | The arguments of the run. |
 | `machine.processor`, `machine.memory_bytes` | The name of the processor and the memory of the machine. `null` where the system does not say. |
-| `machine.cores` | The number of cores that the process can use. |
+| `machine.logical_processors` | The number of logical processors that the process can use. A core with two threads counts as two. |
 | `subgames[]` | The reference subgames that were asked for, in the order river, turn, flop. |
 | `subgames[].board`, `tree`, `nodes`, `hands` | The subgame: its board, its betting tree in words, the nodes of the tree and the hands of each player on the board. |
 | `subgames[].memory_bytes` | The memory of the stored values of a solve. |
