@@ -174,10 +174,12 @@ checks its memory against `--memory-limit` before it starts.
 
 The command `estimate` reads a job file, which describes one situation that
 is solved on a set of flops and stored as one pack. It checks the job and
-predicts its memory, its storage and its time on this machine:
+predicts its memory, its storage and its time on this machine. The commands
+below use [docs/jobs/example.json](docs/jobs/example.json), a small job with
+narrow ranges and four flops that solves in seconds:
 
 ```sh
-target/release/reisko estimate jobs/button-vs-big-blind.json --pretty
+target/release/reisko estimate docs/jobs/example.json --pretty
 ```
 
 The command `generate` solves the flops of a job and writes the pack, with
@@ -185,8 +187,10 @@ progress on standard error. A run that was stopped goes on with `resume` and
 gives the same pack, byte for byte:
 
 ```sh
-target/release/reisko generate jobs/button-vs-big-blind.json --out button.pack
-target/release/reisko resume button.pack.work
+target/release/reisko generate docs/jobs/example.json --out example.pack
+
+# Only after a run that was stopped: its work directory is still there.
+target/release/reisko resume example.pack.work
 ```
 
 A large job can be divided across machines: `split` writes the job files of
@@ -194,8 +198,10 @@ its parts, each part is generated like every job, and `merge` puts their
 packs together to the pack of one run, byte for byte:
 
 ```sh
-target/release/reisko split jobs/button-vs-big-blind.json --parts 4 --out-dir parts
-target/release/reisko merge jobs/button-vs-big-blind.json parts/*.pack --out button.pack
+target/release/reisko split docs/jobs/example.json --parts 2 --out-dir parts
+target/release/reisko generate parts/example.part-1-of-2.json --out parts/1.pack
+target/release/reisko generate parts/example.part-2-of-2.json --out parts/2.pack
+target/release/reisko merge docs/jobs/example.json parts/1.pack parts/2.pack --out merged.pack
 ```
 
 `bench` measures the speed and the memory of the reference subgames and of
@@ -208,10 +214,10 @@ hashes and the manifest of a pack and solves a sample of its flops again.
 flops that are solved and missing, and `diff` compares two packs:
 
 ```sh
-target/release/reisko verify button.pack
-target/release/reisko inspect button.pack --flop Ks7d4c --line check,bet
-target/release/reisko coverage button.pack
-target/release/reisko diff button-v1.pack button-v2.pack
+target/release/reisko verify example.pack
+target/release/reisko inspect example.pack --flop Ks7d4c --line check,bet
+target/release/reisko coverage example.pack
+target/release/reisko diff example.pack merged.pack
 ```
 
 Four commands are the study functions on a pack. `evaluate` states the
@@ -221,10 +227,10 @@ decision, `report` adds a decision up over all flops, and `sample` draws
 spots with a seed:
 
 ```sh
-target/release/reisko evaluate button.pack --flop Ks7d4c --hand AhQh --line check --select bet:50
-target/release/reisko range button.pack --flop Ks7d4c --line check
-target/release/reisko report button.pack --line check
-target/release/reisko sample button.pack --count 20 --seed 7 --max-gap 0.02
+target/release/reisko evaluate example.pack --flop Ks7d4c --hand AhQh --line check --select bet:50
+target/release/reisko range example.pack --flop Ks7d4c --line check
+target/release/reisko report example.pack --line check
+target/release/reisko sample example.pack --count 20 --seed 7 --max-gap 0.02
 ```
 
 Every command lists its arguments with `--help`. The arguments, the exit

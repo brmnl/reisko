@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "example",
+  "description": "A small job to try the commands on: narrow ranges, four flops and a small tree. It solves in seconds.",
+  "ranges": {
+    "out_of_position": "QQ+, AKs",
+    "in_position": "JJ-99, AQs"
+  },
+  "pot": 100,
+  "stack": 150,
+  "tree": {
+    "max_raises": 0,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c", "Ts 9s 2s", "Ah Jd 5c"],
+  "solve": { "max_iterations": 200 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

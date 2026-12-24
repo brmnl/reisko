@@ -344,6 +344,10 @@ The fields `schema`, `name`, `ranges`, `pot`, `stack` and `data` are
 required. Every other field has a default. An unknown field is an error, at
 every level.
 
+The file [jobs/example.json](jobs/example.json) is a small job to try the
+commands on. It has narrow ranges, four flops and a small tree, and it
+solves in seconds. The commands of the readme use it.
+
 | Field | Default | Meaning |
 |---|---|---|
 | `schema` | required | The version of the job file format: 1. |
