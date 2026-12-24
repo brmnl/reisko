@@ -310,3 +310,69 @@ fn spots_that_are_not_valid_are_errors() -> TestResult {
     }
     Ok(())
 }
+
+mod props {
+    use proptest::prelude::*;
+    use proptest::sample::subsequence;
+    use reisko_cards::Card;
+    use reisko_player::{Player, Profile, RuleSpot};
+    use reisko_tree::Action;
+
+    fn fail(error: &dyn std::fmt::Display) -> TestCaseError {
+        TestCaseError::fail(error.to_string())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn a_choice_is_always_a_legal_action_with_frequencies_that_sum_to_one(
+            cards in subsequence((0..52u8).collect::<Vec<u8>>(), 7).prop_shuffle(),
+            board_cards in 3usize..=5,
+            players in 2usize..=9,
+            pot in prop_oneof![1u32..=10, 1u32..=5_000, Just(u32::MAX)],
+            to_call in prop_oneof![Just(0u32), 1u32..=10, 1u32..=5_000, Just(u32::MAX)],
+            stack in prop_oneof![Just(0u32), 1u32..=10, 1u32..=5_000, Just(u32::MAX)],
+            factors in (0.0f64..3.0, 0.0f64..3.0, 0.0f64..3.0),
+            seed in any::<u64>(),
+            deal in any::<u64>(),
+            place in any::<usize>(),
+        ) {
+            let cards: Vec<Card> = cards.iter().filter_map(|id| Card::from_id(*id)).collect();
+            prop_assert_eq!(cards.len(), 7);
+            let spot = RuleSpot::new(&cards[2..2 + board_cards], [cards[0], cards[1]], players, pot)
+                .facing(to_call)
+                .with_stack(stack);
+            let profile = Profile::new(factors.0, factors.1, factors.2).map_err(|error| fail(&error))?;
+            let player = Player::new(seed).with_profile(profile);
+            let choice = player.act_by_rules(&spot, deal, place).map_err(|error| fail(&error))?;
+
+            // The same input gives the same choice.
+            prop_assert_eq!(&player.act_by_rules(&spot, deal, place).map_err(|error| fail(&error))?, &choice);
+            prop_assert!((0.0..=1.0).contains(&choice.showdown_share()));
+            for frequencies in [choice.rule(), choice.frequencies()] {
+                prop_assert_eq!(frequencies.len(), choice.actions().len());
+                prop_assert!(frequencies.iter().all(|frequency| (0.0..=1.0).contains(frequency)));
+                prop_assert!((frequencies.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+            }
+            // The chosen action has a frequency above 0, and a profile adds
+            // no action.
+            prop_assert!(choice.frequencies()[choice.index()] > 0.0);
+            for (rule, played) in choice.rule().iter().zip(choice.frequencies()) {
+                prop_assert!(*rule > 0.0 || *played == 0.0);
+            }
+            // The actions fit the spot and the chips of the seat.
+            let facing = to_call > 0;
+            for action in choice.actions() {
+                match *action {
+                    Action::Fold | Action::Call => prop_assert!(facing),
+                    Action::Check => prop_assert!(!facing),
+                    Action::Bet(chips) => prop_assert!(!facing && chips >= 1 && chips < stack),
+                    Action::Raise(chips) => prop_assert!(facing && chips > to_call && chips < stack),
+                    Action::AllIn(chips) => prop_assert!(chips == stack && stack > 0 && (!facing || stack > to_call)),
+                }
+            }
+            prop_assert_eq!(choice.actions()[0], if facing { Action::Fold } else { Action::Check });
+        }
+    }
+}
