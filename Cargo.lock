@@ -617,6 +617,8 @@ name = "reisko-values"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "reisko-cards",
+ "reisko-eval",
  "reisko-pushfold",
  "reisko-ranges",
  "thiserror",
