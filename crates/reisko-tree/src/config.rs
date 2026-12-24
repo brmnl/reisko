@@ -8,7 +8,9 @@ const MAX_SIZE: f64 = 100.0;
 ///
 /// A bet of size `f` puts `f` times the pot into the pot. A raise of size `f`
 /// first matches the bet to face and then adds `f` times the pot as it is
-/// after that call. Amounts are rounded to whole chips.
+/// after that call. Amounts are rounded to whole chips, and half a chip is
+/// rounded up: 0.7 of a pot of 45 is 31.5 and gives 32, like 0.1 of it is
+/// 4.5 and gives 5.
 ///
 /// # Examples
 ///
@@ -138,12 +140,16 @@ impl Rake {
 
     /// Returns the rake in chips for a pot: the rate times the pot, rounded
     /// down, and at most the cap. `saw_flop` says whether a flop was dealt.
+    ///
+    /// A rate such as 0.0725 has no exact binary form, so the product for
+    /// a pot of 400 comes out a hair below 29. A product that close to a
+    /// whole number counts as that number: the rake is 29, not 28.
     #[must_use]
     pub fn amount(&self, pot: u32, saw_flop: bool) -> u32 {
         if self.no_flop_no_drop && !saw_flop {
             return 0;
         }
-        to_chips((self.rate * f64::from(pot)).floor()).min(self.cap)
+        to_chips(on_or_above(self.rate * f64::from(pot)).floor()).min(self.cap)
     }
 }
 
@@ -167,6 +173,17 @@ pub(crate) fn to_chips(value: f64) -> u32 {
     } else {
         value.clamp(0.0, f64::from(u32::MAX)) as u32
     }
+}
+
+/// Returns a product of a share and a chip count, moved up by a part in a
+/// trillion.
+///
+/// Shares such as 0.67 or 0.7 have no exact binary form. Their product
+/// with a chip count can come out a hair below a whole or a half number
+/// that it equals in decimal. Moving it up by less than any chip makes
+/// rounding and comparing treat it as that number.
+pub(crate) fn on_or_above(product: f64) -> f64 {
+    product * (1.0 + 1e-12)
 }
 
 /// The description of a heads-up betting tree after the flop.
