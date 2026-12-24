@@ -119,9 +119,18 @@ whether its values were solved or come from a model.
 A new solve of the game below a node of a stored solution, for example of a
 turn below a stored flop. It is safe because the other player may take what
 each hand was worth in the stored solution instead of playing on. The new
-strategy then cannot be exploited more than the stored one, up to the
-accuracy of the solve. The method is the re-solving of Burch, Johanson and
-Bowling (2014).
+strategy then cannot be exploited more than the stored one, up to a slack:
+on a turn that is reached, twice the accuracy of the re-solve, which is at
+most twice its target times the pot of the turn, and the error of the
+stored numbers. With a loose target a safe re-solve can be more exploitable
+than the stored solution. The method is the re-solving of Burch, Johanson
+and Bowling (2014).
+
+The method gives the strategy of one player at a time. The two strategies
+of a safe re-solve are safe, and they need not be best responses to each
+other. So a safe re-solve states two numbers: the accuracy of the re-solve
+in its own game, and the [exploitability](#exploitability) of the two
+strategies against each other from the ranges, which can be much larger.
 
 ## Situation
 

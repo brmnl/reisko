@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use reisko_cards::{Card, canonical_flop};
 use reisko_reader::Lookup;
 use reisko_tree::{Action, NodeId, Position};
@@ -149,6 +151,13 @@ pub enum NotCovered {
     /// A live solve: no hand of a player comes to the end of the line of
     /// the flop, so there are no ranges to solve from.
     Unreached,
+    /// A live solve on a pack with the values at the start of the turn:
+    /// the stored strategy takes the line of the flop with one player and
+    /// never with the other. A safe re-solve for the player who takes the
+    /// line needs the range of that player and the stored values of the
+    /// other, and the pack holds both. This version does not make a
+    /// re-solve for one player alone, so the spot is not covered.
+    UnreachedByOnePlayer,
     /// A live solve: the line ends the hand, or goes on where the solved
     /// streets have no decision.
     Ended,
@@ -288,8 +297,10 @@ pub enum ReferenceKind {
     /// request, with the values that the pack holds for the hands at the
     /// start of the turn. Played after the stored strategy of the flop,
     /// the strategy of each player cannot be exploited more than the
-    /// stored solution, up to the accuracy of the re-solve and of the
-    /// stored numbers. See [`TurnSolve`](crate::TurnSolve).
+    /// stored solution, up to a slack: on a turn that is reached, twice
+    /// the accuracy of the re-solve, which is at most twice its target
+    /// times the pot of the turn, and the error of the stored numbers.
+    /// See [`TurnSolve`](crate::TurnSolve).
     SafeResolve,
     /// A live solve in which one or more decisions were fixed to a
     /// declared strategy. The frequencies and the values are those of
@@ -306,9 +317,30 @@ pub enum ReferenceKind {
 pub struct Reference {
     pub(crate) kind: ReferenceKind,
     pub(crate) exploitability_share: Option<f64>,
+    pub(crate) re_solve_accuracy_share: Option<f64>,
+    /// The texts of the reference. Every evaluation of a pack or of a live
+    /// solve shares them, so an evaluation stays small.
+    pub(crate) origin: Arc<Origin>,
+}
+
+/// Where a reference comes from: the version of the solver, the date of
+/// the pack and the name of its job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Origin {
     pub(crate) solver_version: String,
     pub(crate) generated: String,
     pub(crate) job: String,
+}
+
+impl Origin {
+    /// Puts the texts of a reference together.
+    pub(crate) fn new(solver_version: &str, generated: &str, job: &str) -> Arc<Origin> {
+        Arc::new(Origin {
+            solver_version: solver_version.to_owned(),
+            generated: generated.to_owned(),
+            job: job.to_owned(),
+        })
+    }
 }
 
 impl Reference {
@@ -318,39 +350,65 @@ impl Reference {
         self.kind
     }
 
-    /// Returns the exploitability that the solve reached, as a share of
-    /// the pot at its start: the start of the flop for a stored solution
-    /// and the start of the turn for a live solve. It is `None` if the
-    /// manifest of the pack does not state it.
+    /// Returns the exploitability of the strategy that the evaluation
+    /// compares with, in the game that its frequencies and values are of,
+    /// as a share of the pot at the start of that game.
     ///
-    /// A safe re-solve is two solves, one for the strategy of each
-    /// player, each in a game in which the other player may end the hand
-    /// for a stored value. The number is the larger exploitability of the
-    /// two, each in its own game. It says how accurate the re-solve is,
-    /// and it is not the exploitability of the two strategies against each
-    /// other from the ranges at the start of the turn.
+    /// For a stored solution this is the game of the flop, and the number
+    /// is `None` if the manifest of the pack does not state it. For a live
+    /// solve of either kind it is the game from the ranges at the start of
+    /// the turn: half of what the two players gain together, each with a
+    /// best response on the turn and the river against the strategy of
+    /// the other.
+    ///
+    /// A solve from the ranges minimizes this number. A safe re-solve does
+    /// not: its two strategies are solved one by one, each against a
+    /// player who may end the hand for a stored value, and they need not
+    /// be best responses to each other. So the number of a safe re-solve
+    /// can be far above the target of the solve, and actions that a hand
+    /// mixes can differ in value. The number says nothing about play
+    /// after the stored strategy of the flop, which is what a safe
+    /// re-solve bounds. See [`Reference::re_solve_accuracy_share`].
     #[must_use]
     pub const fn exploitability_share(&self) -> Option<f64> {
         self.exploitability_share
+    }
+
+    /// Returns the accuracy of a safe re-solve, as a share of the pot at
+    /// the start of the turn, and `None` for every other kind of
+    /// reference.
+    ///
+    /// A safe re-solve is two solves, one for the strategy of each
+    /// player, each in its own game: the other player holds every hand of
+    /// the range of the job and may end the hand for its stored value.
+    /// The accuracy is the larger exploitability of the two, each in its
+    /// own game. It is what the target of the solve is compared with, and
+    /// twice this number, times the pot of the turn, is what the re-solve
+    /// can lose to the stored solution on a turn that is reached. It is
+    /// not the exploitability of the two strategies against each other:
+    /// see [`Reference::exploitability_share`].
+    #[must_use]
+    pub const fn re_solve_accuracy_share(&self) -> Option<f64> {
+        self.re_solve_accuracy_share
     }
 
     /// Returns the version of the solver that wrote the pack, or that
     /// made the live solve.
     #[must_use]
     pub fn solver_version(&self) -> &str {
-        &self.solver_version
+        &self.origin.solver_version
     }
 
     /// Returns the date on which the pack was generated.
     #[must_use]
     pub fn generated(&self) -> &str {
-        &self.generated
+        &self.origin.generated
     }
 
     /// Returns the name of the job of the pack.
     #[must_use]
     pub fn job(&self) -> &str {
-        &self.job
+        &self.origin.job
     }
 }
 
@@ -623,10 +681,9 @@ impl Library {
         let (canonical, _) = canonical_flop(spot.flop);
         let reference = Reference {
             kind: ReferenceKind::Stored,
+            re_solve_accuracy_share: None,
             exploitability_share: info.exploitability(canonical.map(Card::id)),
-            solver_version: info.solver_version().to_owned(),
-            generated: info.generated().to_owned(),
-            job: self.job().name().to_owned(),
+            origin: Origin::new(info.solver_version(), info.generated(), self.job().name()),
         };
         let place = Place {
             node: point.node(),

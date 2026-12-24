@@ -65,6 +65,11 @@ Chosen option: the values are a setting of the job, off by default.
 - `verify` checks the blocks like the blocks of the decisions: their number
   and shape, and for the flops that it solves again every value within the
   error of its quantization.
+- A value is one that a hand can have: finite, and from 0 to the pot and
+  both stacks of the job. A hand can check and fold from the start of the
+  turn on, so its best response value is not below 0. `verify` checks this
+  for every block, and a live solve checks every value that it reads. A
+  value outside is an error that names the pack as damaged.
 
 ### The live solve
 
@@ -81,9 +86,23 @@ Chosen option: the values are a setting of the job, off by default.
   stored value. The two strategies are then put into the game from the
   ranges, and the numbers of an answer are those of the two strategies
   played against each other.
-- The stated exploitability of a safe re-solve is that of the less
-  accurate of its two solves, in its game with the choice to end the hand.
-  It says how accurate the re-solve is.
+- A safe re-solve states two numbers, each under its own name. The
+  accuracy of the re-solve is the larger exploitability of its two solves,
+  each in its own game with the choice to end the hand. The target is
+  compared with it. The exploitability is that of the two strategies
+  against each other in the game from the ranges, which the frequencies
+  and the values of an answer are of. A safe re-solve does not minimize
+  the second number. Its two strategies are safe, and they need not be
+  best responses to each other, so the actions that a hand mixes can
+  differ in value.
+- If the stored strategy takes a line of the flop with one player and
+  never with the other, the turn is not covered, and the reason says that
+  the pack holds the values. A re-solve of the player who takes the line
+  alone needs that player's range and the stored values of the other. It
+  is not built yet.
+- A pack whose job states the values and that lacks the block of a line is
+  damaged. A live solve fails with an error that says so, and it does not
+  fall back to a solve from ranges.
 - A solve with locks stays a solve from ranges. A lock declares a strategy
   that is not that of the stored solution. The stored values say what a
   hand is worth against the stored solution, so they do not bound anything
@@ -105,10 +124,77 @@ This record adds to the changes that record 0019 covers:
   skips its blocks, as record 0010 says for every kind that a reader does
   not know, and its lookups of decisions give the same numbers.
 
+### The guarantee and its slack
+
+Played after the stored strategy of the flop, the re-solved strategy of a
+player gives the other player what the stored solution gave, and a slack on
+top.
+
+In the game of a re-solve the other player can end the hand with every hand
+for its stored value, and the stored strategy of the re-solved player holds
+every hand to exactly that value. So an exact solution of that game gives
+the other player the stored values and no more. A solve stops at an
+exploitability above zero, which is the mean of the gains of both players,
+so the other player gains at most twice that. A solve that reached its
+target has an exploitability of at most the target times the pot at the
+start of the turn. The stored numbers add their error. On a turn that is
+reached, the other player therefore wins more than against the stored
+solution by at most:
+
+- twice the target of the re-solve times the pot of the turn. With the
+  default target of 0.3 percent this is 0.6 percent of the pot of the
+  turn;
+- half a step of the precision of a value over the range of the values of
+  its block, and the error of the stored frequencies.
+
+In the whole game of a flop each turn counts with the probability that it
+is reached. The lines of the flop exclude each other, and so do the turn
+cards after a line, so these probabilities sum to at most one. The slacks
+of all turns of all lines then add up to at most the largest of them:
+twice the target times the largest pot at the start of a turn.
+
+The slack is not small at the default target. Measured on one job, with an
+exact best response in the whole game of the flop: the ranges `QQ, AJs,
+98s` and `TT, AQs` on `Ks7s4s`, a pot of 100, stacks of 150 and one bet of
+three quarters of the pot on every street. All 147 turns of its three
+lines were replaced, for one player at a time. The numbers are what the
+other player wins more than against the stored solution, in chips, against
+the re-solved player out of position and in position. A negative number
+is a strategy that is less exploitable than the stored one.
+
+| Stored solution of the flop | Target of the solves of the turn | Safe re-solve | Solve from ranges |
+|---|---|---|---|
+| 40 iterations, exploitability 1.18 chips | 0.3 percent | +0.302 and +0.186 | -0.138 and -0.551 |
+| 40 iterations, exploitability 1.18 chips | 0.002 percent | -0.145 and -0.088 | -0.478 and -0.559 |
+| Default target of a job, exploitability 0.23 chips | 0.3 percent | +0.573 and +0.329 | +0.228 and +0.131 |
+| Default target of a job, exploitability 0.23 chips | 0.002 percent | -0.003 and -0.009 | -0.107 and +0.124 |
+
+What the numbers say:
+
+- At the default target of 0.3 percent the safe re-solve was more
+  exploitable than the stored solution in all four cases, within its slack
+  of 1.5 chips. The solve from ranges did better than the safe re-solve in
+  all four.
+- At a target of 0.002 percent the safe re-solve was never more exploitable
+  than the stored solution. The solve from ranges did better in three of
+  the four cases. In the fourth it lost 0.124 chips to the stored solution,
+  and nothing bounds such a loss.
+- So on this job the safe re-solve was the less exploitable one in one case
+  of eight. It is the one with a bound, and the bound is as wide as its
+  slack. At the default target the slack of 0.6 to 1.5 chips is larger
+  than the exploitability of both stored solutions.
+
+The numbers do not depend on the machine. The test
+`the_change_over_all_turns_is_as_recorded` of the crate `reisko-study`
+pins them.
+
 ### Measured cost
 
-The values of a flop take 691,656 bytes for every line to the turn, with
-16 bits and with their entries in the index. Two jobs were measured:
+The values of one line to the turn take 230,552 bytes of a pack with 16
+bits: a block of 230,520 bytes, which is a header of 24 bytes and 98
+numbers of 2 bytes for each of 1,176 hands, and its entry of 32 bytes in
+the index. A flop of a job with three lines to the turn takes 691,656
+bytes. Two jobs with three lines were measured:
 
 | Job | Flops | Lines to the turn | Pack without the values | Pack with the values | Values against decisions |
 |---|---|---|---|---|---|
@@ -130,8 +216,12 @@ cards, which is within the range of record 0011.
   guarantee can have it for the stated cost.
 - Good: no answer of a live solve claims a guarantee that it does not
   have. A pack and an answer both say what they are.
-- Good: the guarantee is tested with an exact best response in the whole
-  game of a flop, against the stored strategy of the flop.
+- Good: the guarantee and its slack are tested with an exact best response
+  in the whole game of a flop, against the stored strategy of the flop.
+- Bad: at the default target a safe re-solve can be more exploitable than
+  the stored solution, and than a solve from ranges. The guarantee needs a
+  tighter target than the default to be worth its cost.
+- Bad: a line that one player never takes has no safe re-solve yet.
 - Bad: the default library has no bound on the exploitability of its live
   solves.
 - Bad: a library with the values is ten times larger and more. A later

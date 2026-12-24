@@ -1,24 +1,24 @@
 //! Tests of the safe re-solve of the turn: a pack with the values at the
 //! start of the turn, the kind of solve that every result states, the
-//! bound on the exploitability after the stored strategy of the flop, and
-//! the order of the suits.
+//! order of the suits, the limits of a solve, and packs that do not hold
+//! what a safe re-solve needs. The tests of the guarantee are in
+//! `guarantee.rs`.
 
 mod common;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use common::{TestResult, generated, job_with_turn_values, renamed};
+use common::{TestResult, generated, job_with_turn_values, renamed, rewritten, with_one_action};
 use reisko_cards::{Card, SuitPermutation};
-use reisko_cfr::Discount;
-use reisko_postflop::{PostflopError, SolveOptions, Solver};
-use reisko_reader::{Lookup, PackReader};
-use reisko_store::{BlockKind, Key, Precision, ValueBlock};
+use reisko_postflop::{PostflopError, SolveOptions};
+use reisko_reader::PackReader;
+use reisko_store::{BlockKind, Key, Precision, TURN_VALUE_COLUMNS, ValueBlock};
 use reisko_study::{
-    Evaluated, LaterSpot, Library, LiveOptions, Lock, ReferenceKind, StudyError, TurnSolve,
-    TurnSolved, Viewed,
+    Evaluated, LaterSpot, Library, LiveOptions, Lock, NotCovered, ReferenceKind, StudyError,
+    TurnSolve, TurnSolved, Viewed,
 };
-use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position, Street};
+use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position};
 
 use Action::{Bet, Call, Check};
 
@@ -33,21 +33,25 @@ fn cards<const N: usize>(names: [&str; N]) -> Fallible<[Card; N]> {
     Ok(cards)
 }
 
-/// Opens the pack of the job with the values at the start of the turn. It
-/// is written once per process.
-fn library() -> Fallible<Library> {
+/// Returns the path of the pack of the job with the values at the start
+/// of the turn. It is written once per process.
+fn pack_path() -> Fallible<PathBuf> {
     static PACK: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let path = PACK.get_or_init(|| {
         let job = job_with_turn_values()?;
         let written = generated("safe", &job).map_err(|error| error.to_string())?;
         Ok(written.0)
     });
-    let path = path.as_ref().map_err(Clone::clone)?;
-    Ok(Library::new(PackReader::open(path)?)?)
+    Ok(path.clone()?)
 }
 
-/// Opens the pack of the same job without the values.
-fn plain_library() -> Fallible<Library> {
+/// Opens the pack of the job with the values at the start of the turn.
+fn library() -> Fallible<Library> {
+    Ok(Library::new(PackReader::open(pack_path()?)?)?)
+}
+
+/// Returns the path of the pack of the same job without the values.
+fn plain_path() -> Fallible<PathBuf> {
     static PACK: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let path = PACK.get_or_init(|| {
         let job =
@@ -55,52 +59,12 @@ fn plain_library() -> Fallible<Library> {
         let written = generated("safe-plain", &job).map_err(|error| error.to_string())?;
         Ok(written.0)
     });
-    let path = path.as_ref().map_err(Clone::clone)?;
-    Ok(Library::new(PackReader::open(path)?)?)
+    Ok(path.clone()?)
 }
 
-/// A job on a flop of one suit, with made hands and draws in both ranges
-/// and a bet of three quarters of the pot on every street. Its solve stops
-/// after ITERATIONS iterations, so the stored solution is rough.
-const ROUGH_JOB: &str = r#"{
-  "schema": 1,
-  "name": "rough",
-  "ranges": { "out_of_position": "QQ, AJs, 98s", "in_position": "TT, AQs" },
-  "pot": 100,
-  "stack": 150,
-  "tree": {
-    "max_raises": 0,
-    "sizes": {
-      "flop": {
-        "out_of_position": { "bets": [0.75], "raises": [] },
-        "in_position": { "bets": [0.75], "raises": [] }
-      },
-      "turn": {
-        "out_of_position": { "bets": [0.75], "raises": [] },
-        "in_position": { "bets": [0.75], "raises": [] }
-      },
-      "river": {
-        "out_of_position": { "bets": [0.75], "raises": [] },
-        "in_position": { "bets": [0.75], "raises": [] }
-      }
-    }
-  },
-  "flops": ["Ks 7s 4s"],
-  "solve": { "target": 0.0, "max_iterations": ITERATIONS },
-  "pack": { "frequency_bits": 16, "value_bits": 16, "turn_values": true },
-  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
-}"#;
-
-/// Opens the pack of the rough job.
-fn rough_library() -> Fallible<Library> {
-    static PACK: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    let path = PACK.get_or_init(|| {
-        let job = ROUGH_JOB.replace("ITERATIONS", "40");
-        let written = generated("safe-rough", &job).map_err(|error| error.to_string())?;
-        Ok(written.0)
-    });
-    let path = path.as_ref().map_err(Clone::clone)?;
-    Ok(Library::new(PackReader::open(path)?)?)
+/// Opens the pack of the same job without the values.
+fn plain_library() -> Fallible<Library> {
+    Ok(Library::new(PackReader::open(plain_path()?)?)?)
 }
 
 /// The limits of a solve that runs a fixed number of iterations.
@@ -136,9 +100,15 @@ fn first_decision(solve: &TurnSolve) -> Fallible<Vec<([Card; 2], Vec<f64>)>> {
         };
         let reference = evaluation.reference();
         assert_eq!(reference.kind(), solve.kind());
+        // The exploitability is that of the game from the ranges, which
+        // the frequencies and the values are of.
         assert_eq!(
             reference.exploitability_share().map(f64::to_bits),
-            Some(solve.report().exploitability_share().to_bits())
+            Some(solve.exploitability_share().to_bits())
+        );
+        assert_eq!(
+            reference.re_solve_accuracy_share().map(f64::to_bits),
+            solve.re_solve_accuracy_share().map(f64::to_bits)
         );
         let frequencies: Vec<f64> = evaluation
             .actions()
@@ -195,12 +165,16 @@ fn a_pack_with_the_values_gives_a_safe_re_solve_and_every_result_says_so() -> Te
     assert!((values[0] + values[1] - 100.0).abs() < 1e-6, "{values:?}");
     assert_eq!(safe.solver().iterations(), 0);
     assert!(safe.solver().exploitability() > 0.0);
+    // The accuracy of the re-solve is a number of its own.
+    let accuracy = safe.re_solve_accuracy_share().ok_or("an accuracy")?;
+    assert_eq!(accuracy.to_bits(), (larger / 100.0).to_bits());
 
     // A caller can ask for a solve from the ranges.
     let asked = limits(40).with_ranges_only(true);
     let ranges = solved_turn(&library, spot, &line, &asked)?;
     assert_eq!(ranges.kind(), ReferenceKind::LiveSolve);
     assert!(ranges.re_solves().is_none());
+    assert!(ranges.re_solve_accuracy_share().is_none());
     let ranges_rows = first_decision(&ranges)?;
     let Viewed::Covered(view) = ranges.range_view(&[], None)? else {
         return Err("the first decision is covered".into());
@@ -240,349 +214,6 @@ fn a_pack_with_the_values_gives_a_safe_re_solve_and_every_result_says_so() -> Te
         return Err("the flop is covered".into());
     };
     assert_eq!(view.kind(), ReferenceKind::Stored);
-    Ok(())
-}
-
-/// Pairs every node below a node of the tree of the job with its node in
-/// the tree of a solve of the turn.
-fn pair_nodes(
-    full: (&BetTree, NodeId),
-    own: (&BetTree, NodeId),
-    pairs: &mut Vec<(NodeId, NodeId)>,
-) {
-    pairs.push((full.1, own.1));
-    match (full.0.nodes()[full.1].kind(), own.0.nodes()[own.1].kind()) {
-        (
-            NodeKind::Decision { children, .. },
-            NodeKind::Decision {
-                children: own_children,
-                ..
-            },
-        ) => {
-            for (&child, &own_child) in children.iter().zip(own_children) {
-                pair_nodes((full.0, child), (own.0, own_child), pairs);
-            }
-        }
-        (NodeKind::Chance { child }, NodeKind::Chance { child: own_child }) => {
-            pair_nodes((full.0, *child), (own.0, *own_child), pairs);
-        }
-        _ => {}
-    }
-}
-
-/// The game of a flop of the job in which one player plays the stored
-/// solution, and in which the strategy of that player can be replaced
-/// decision by decision. The best response of the other player is exact.
-struct Stored<'a> {
-    flop: [Card; 3],
-    /// The player whose strategy is set.
-    player: Position,
-    /// The solver of the job after its solve: the stored solution.
-    solved: &'a Solver,
-    /// The same game without the symmetry of suits and without a solve.
-    /// Every decision of the player is set to a strategy. The decisions of
-    /// the other player are free, so the best response is over all of
-    /// them.
-    game: Solver,
-}
-
-impl<'a> Stored<'a> {
-    fn new(library: &Library, solved: &'a Solver, player: Position) -> Fallible<Stored<'a>> {
-        let board = solved.subgame().board();
-        let flop = [board[0], board[1], board[2]];
-        let game = library.job().subgame(flop)?.with_isomorphism(false);
-        let mut stored = Stored {
-            flop,
-            player,
-            solved,
-            game: Solver::new(game, Discount::dcfr()),
-        };
-        stored.set_stored(library)?;
-        Ok(stored)
-    }
-
-    /// Returns the boards on which a node is played: the cards that are
-    /// dealt after the flop.
-    fn deals(&self, node: NodeId) -> Vec<Vec<Card>> {
-        let free = |used: &[Card]| -> Vec<Card> {
-            Card::all()
-                .filter(|card| !self.flop.contains(card) && !used.contains(card))
-                .collect()
-        };
-        match self.game.subgame().tree().nodes()[node].street() {
-            Street::Flop => vec![Vec::new()],
-            Street::Turn => free(&[]).into_iter().map(|turn| vec![turn]).collect(),
-            Street::River => free(&[])
-                .into_iter()
-                .flat_map(|turn| {
-                    free(&[turn])
-                        .into_iter()
-                        .map(move |river| vec![turn, river])
-                })
-                .collect(),
-        }
-    }
-
-    /// Sets every decision of the player to the stored solution: on the
-    /// flop to the frequencies of the pack, as a reader decodes them, and
-    /// on the turn and the river to the strategy of the solver of the job.
-    fn set_stored(&mut self, library: &Library) -> TestResult {
-        let player = self.player;
-        let nodes = self.game.subgame().tree().nodes().to_vec();
-        let hands = self.game.subgame().hands(player).to_vec();
-        for (node, tree_node) in nodes.iter().enumerate() {
-            let NodeKind::Decision {
-                player: acting,
-                actions,
-                ..
-            } = tree_node.kind()
-            else {
-                continue;
-            };
-            if *acting != player {
-                continue;
-            }
-            if tree_node.street() == Street::Flop {
-                let mut strategy = vec![0.0; actions.len() * hands.len()];
-                for (index, hand) in hands.iter().enumerate() {
-                    let read =
-                        library
-                            .reader()
-                            .frequencies(self.flop, u32::try_from(node)?, *hand)?;
-                    let Lookup::Found(read) = read else {
-                        return Err("the pack holds the decision".into());
-                    };
-                    let sum: f64 = read.iter().sum();
-                    for (action, frequency) in read.iter().enumerate() {
-                        strategy[action * hands.len() + index] = frequency / sum;
-                    }
-                }
-                self.game.lock(node, &[], &strategy)?;
-                continue;
-            }
-            for dealt in self.deals(node) {
-                let strategy = self.strategy_of_the_job(node, &dealt)?;
-                self.game.lock(node, &dealt, &strategy)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns the strategy of the solver of the job at a decision on a
-    /// board, action by action.
-    fn strategy_of_the_job(&self, node: NodeId, dealt: &[Card]) -> Fallible<Vec<f64>> {
-        let found = self.solved.strategy_at(node, dealt).ok_or("a strategy")?;
-        let mut strategy = Vec::new();
-        for action in 0..found.actions().len() {
-            strategy.extend_from_slice(found.action(action).ok_or("an action")?);
-        }
-        Ok(strategy)
-    }
-
-    /// Replaces the strategy of the player below the start of a turn by
-    /// that of a solve of the turn, or puts the strategy of the job back
-    /// with `None`. `start` is the first node of the turn in the tree of
-    /// the job.
-    fn set_turn(&mut self, start: NodeId, turn: Card, solve: Option<&TurnSolve>) -> TestResult {
-        let player = self.player;
-        let hands = self.game.subgame().hands(player).to_vec();
-        let full_tree = self.game.subgame().tree().clone();
-        let own_tree = BetTree::build(&full_tree.config_at(start).ok_or("a street starts")?)?;
-        let mut pairs = Vec::new();
-        pair_nodes((&full_tree, start), (&own_tree, 0), &mut pairs);
-        for (full_node, own_node) in pairs {
-            let tree_node = &own_tree.nodes()[own_node];
-            if !matches!(tree_node.kind(), NodeKind::Decision { player: acting, .. } if *acting == player)
-            {
-                continue;
-            }
-            let rivers: Vec<Option<Card>> = if tree_node.street() == Street::River {
-                let free = Card::all().filter(|card| !self.flop.contains(card) && *card != turn);
-                free.map(Some).collect()
-            } else {
-                vec![None]
-            };
-            for river in rivers {
-                let dealt: Vec<Card> = std::iter::once(turn).chain(river).collect();
-                let mut strategy = self.strategy_of_the_job(full_node, &dealt)?;
-                if let Some(solve) = solve {
-                    let solver = solve.solver();
-                    let own_dealt: Vec<Card> = river
-                        .map(|card| solve.to_solved(card))
-                        .into_iter()
-                        .collect();
-                    let found = solver
-                        .strategy_at(own_node, &own_dealt)
-                        .ok_or("a strategy")?;
-                    let listed = solver.subgame().hands(player);
-                    for (index, hand) in hands.iter().enumerate() {
-                        let renamed = solve.hand_to_solved(*hand);
-                        let Some(place) = listed.iter().position(|other| *other == renamed) else {
-                            // The stored strategy never brings the hand
-                            // here, or it holds a card of the board.
-                            continue;
-                        };
-                        for action in 0..found.actions().len() {
-                            let row = found.action(action).ok_or("an action")?;
-                            strategy[action * hands.len() + index] = row[place];
-                        }
-                    }
-                }
-                self.game.lock(full_node, &dealt, &strategy)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns what the other player wins in the whole game of the flop
-    /// with a best response against the strategy that the player is set
-    /// to, in chips.
-    fn best_response(&self) -> f64 {
-        self.game.best_response_values()[self.player.opponent().index()]
-    }
-}
-
-/// Walks a line of the flop in the tree of the job and returns the node at
-/// which the turn card is dealt, and the first node of the turn.
-fn turn_start(tree: &BetTree, line: &[Action]) -> Fallible<(NodeId, NodeId)> {
-    let mut node = 0;
-    for played in line {
-        let NodeKind::Decision {
-            actions, children, ..
-        } = tree.nodes()[node].kind()
-        else {
-            return Err("the line leaves the tree".into());
-        };
-        let index = actions.iter().position(|action| action == played);
-        node = children[index.ok_or("an action of the tree")?];
-    }
-    let NodeKind::Chance { child } = tree.nodes()[node].kind() else {
-        return Err("the line does not lead to the turn".into());
-    };
-    Ok((node, *child))
-}
-
-/// The largest error of a stored value at the start of the turn after a
-/// line of a flop: half a step of the precision over the range of the
-/// values of the block.
-fn value_error(library: &Library, flop: [Card; 3], dealt_at: NodeId) -> Fallible<f64> {
-    let (canonical, _) = reisko_cards::canonical_flop(flop);
-    let node = u32::try_from(dealt_at)?;
-    let key = Key::new(canonical.map(Card::id), node, BlockKind::TURN_VALUES)?;
-    let Lookup::Found(block) = library.reader().block(&key)? else {
-        return Err("the pack holds the values".into());
-    };
-    let values = ValueBlock::parse(&block)?.decode()?;
-    let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    Ok(Precision::Bits16.value_error() * (high - low))
-}
-
-/// How much more the other player can win in the whole game of a flop
-/// against a safe re-solve of one turn than against the stored solution,
-/// in chips: what the stored numbers and the accuracy of the re-solve
-/// allow.
-///
-/// The re-solve holds every hand of the other player to its stored value
-/// at the start of the turn. Three things can let a hand win more:
-///
-/// - A stored value is too high by up to half a step of its precision
-///   over the range of the values of its block.
-/// - A stored frequency is off by up to half a step, and the values were
-///   computed for the exact frequencies. A hand wins or loses at most the
-///   pot and both stacks, 400 chips, and a player has at most two
-///   decisions on a line of the flop. The factor 8 covers both players of
-///   a pair of hands and both directions.
-/// - The re-solve ends at an exploitability above zero. The other player
-///   gains at most twice that, because the exploitability is the mean of
-///   the gains of both players.
-///
-/// All three are in chips at the start of the turn. The turn card is one
-/// of 45 that the two hands leave, so in the whole game they count with
-/// 1/45 at most.
-fn bound(library: &Library, flop: [Card; 3], dealt_at: NodeId, safe: &TurnSolve) -> Fallible<f64> {
-    let values = value_error(library, flop, dealt_at)?;
-    let frequencies = 8.0 * 400.0 * Precision::Bits16.frequency_error(2);
-    let accuracy = 2.0 * safe.report().exploitability();
-    Ok((values + frequencies + accuracy) / 45.0)
-}
-
-/// A turn of the rough job: the line of the flop and the turn card, and
-/// the player whose solve from the ranges is known to be exploited.
-type RoughTurn = (&'static [Action], &'static str, Option<Position>);
-
-#[test]
-fn a_safe_re_solve_is_not_more_exploitable_after_the_stored_flop_strategy() -> TestResult {
-    let library = rough_library()?;
-    let job = library.job();
-    let flop = job.flops()[0];
-    // The solve of the job again: the stored solution with its strategy of
-    // the turn and the river, which the pack does not hold.
-    let mut solved =
-        Solver::with_memory_limit(job.subgame(flop)?, Discount::dcfr(), job.memory_limit())?;
-    solved.solve(&job.solve_options());
-    let mut games = [
-        Stored::new(&library, &solved, Position::OutOfPosition)?,
-        Stored::new(&library, &solved, Position::InPosition)?,
-    ];
-    let options = LiveOptions::new().with_solve_options(
-        SolveOptions::new()
-            .with_target(0.000_02)
-            .with_max_iterations(2_000),
-    );
-    let turns: [RoughTurn; 3] = [
-        (&[Check, Check], "Jc", Some(Position::InPosition)),
-        (&[Bet(75), Call], "8d", Some(Position::OutOfPosition)),
-        (&[Check, Bet(75), Call], "2h", None),
-    ];
-    let mut exploited = 0;
-    for (line, turn, weak) in turns {
-        let turn: Card = turn.parse()?;
-        let (dealt_at, start) = turn_start(job.tree(), line)?;
-        let safe = solved_turn(&library, (flop, turn), line, &options)?;
-        assert_eq!(safe.kind(), ReferenceKind::SafeResolve);
-        assert!(safe.report().converged());
-        let from_ranges = options.with_ranges_only(true);
-        let ranges = solved_turn(&library, (flop, turn), line, &from_ranges)?;
-        assert_eq!(ranges.kind(), ReferenceKind::LiveSolve);
-        assert!(ranges.report().converged());
-        // About 0.0006 chips, of a pot of 100.
-        let allowed = bound(&library, flop, dealt_at, &safe)?;
-        assert!(allowed > 0.000_1 && allowed < 0.001, "{allowed}");
-        for stored in &mut games {
-            let player = stored.player;
-            // What the other player wins with a best response against the
-            // stored solution, and then with the strategy of this turn
-            // replaced by each of the two solves.
-            let before = stored.best_response();
-            stored.set_turn(start, turn, Some(&safe))?;
-            let with_safe = stored.best_response() - before;
-            stored.set_turn(start, turn, Some(&ranges))?;
-            let with_ranges = stored.best_response() - before;
-            stored.set_turn(start, turn, None)?;
-            assert_eq!(stored.best_response().to_bits(), before.to_bits());
-
-            // The safe re-solve gives the other player nothing beyond the
-            // bound.
-            assert!(
-                with_safe <= allowed,
-                "{line:?} {turn} {player:?}: {with_safe} above {allowed}"
-            );
-            // The solve from the ranges has no such bound. On two of the
-            // turns the other player wins 0.02 chips more against it, more
-            // than 20 times the bound, by playing the flop in another way
-            // than the ranges assume.
-            if weak == Some(player) {
-                assert!(
-                    with_ranges > 20.0 * allowed && with_ranges > 0.02,
-                    "{line:?} {turn} {player:?}: {with_ranges}, allowed {allowed}"
-                );
-                assert!(with_safe < with_ranges / 100.0);
-                exploited += 1;
-            }
-        }
-    }
-    assert_eq!(exploited, 2);
     Ok(())
 }
 
@@ -759,5 +390,192 @@ fn a_safe_re_solve_keeps_the_limits_of_its_options() -> TestResult {
         assert!(report.exploitability_share() <= 0.02);
     }
     assert!(solve.report().converged());
+    Ok(())
+}
+
+/// Walks a line of the flop in the tree of a job and returns the node at
+/// which the turn card is dealt.
+fn dealt_at(tree: &BetTree, line: &[Action]) -> Fallible<NodeId> {
+    let mut node = 0;
+    for played in line {
+        let NodeKind::Decision {
+            actions, children, ..
+        } = tree.nodes()[node].kind()
+        else {
+            return Err("the line leaves the tree".into());
+        };
+        let index = actions.iter().position(|action| action == played);
+        node = children[index.ok_or("an action of the tree")?];
+    }
+    Ok(node)
+}
+
+/// Returns the reason why the turn after a line is not solved.
+fn not_covered(
+    library: &Library,
+    spot: ([Card; 3], Card),
+    line: &[Action],
+    options: &LiveOptions,
+) -> Fallible<NotCovered> {
+    match library.solve_turn(spot.0, line, spot.1, options, |_| false)? {
+        TurnSolved::NotCovered(reason) => Ok(reason),
+        TurnSolved::Covered(solve) => Err(format!("solved as {:?}", solve.kind()).into()),
+    }
+}
+
+#[test]
+fn a_line_that_one_player_never_takes_is_named_and_not_solved() -> TestResult {
+    let library = library()?;
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let ids = reisko_cards::canonical_flop(flop).0.map(Card::id);
+    let spot = (flop, "2h".parse()?);
+    let line = [Check, Bet(50), Call];
+    assert_eq!(
+        solved_turn(&library, spot, &line, &limits(40))?.kind(),
+        ReferenceKind::SafeResolve
+    );
+
+    // The same pack, in which the player in position never bets after a
+    // check: every hand checks behind. The player out of position still
+    // checks and calls with a range, and the pack holds the values of
+    // every hand of the other player after that line.
+    let behind = library.decision(&[Check]).ok_or("a decision")?;
+    let node = u32::try_from(behind.node())?;
+    let check = behind.actions().iter().position(|action| *action == Check);
+    let check = check.ok_or("a check")?;
+    let never_bets = |key: Key, block: &[u8]| {
+        if (key.flop(), key.node(), key.kind()) == (ids, node, BlockKind::FREQUENCIES) {
+            with_one_action(ids, block, check, |_| true).ok()
+        } else {
+            Some(block.to_vec())
+        }
+    };
+    let changed = rewritten(&pack_path()?, "safe-one-player", never_bets)?;
+    let one = Library::new(PackReader::open(&changed)?)?;
+
+    // A safe re-solve of the player who takes the line is possible and is
+    // not built: the reason says so.
+    assert_eq!(
+        not_covered(&one, spot, &line, &limits(40))?,
+        NotCovered::UnreachedByOnePlayer
+    );
+    // A solve from the ranges has no range to solve from, with the values
+    // or without them.
+    let from_ranges = limits(40).with_ranges_only(true);
+    assert_eq!(
+        not_covered(&one, spot, &line, &from_ranges)?,
+        NotCovered::Unreached
+    );
+    let lock = Lock::spread(&[], &[0.5, 0.5]);
+    let locked = one.solve_turn_locked(spot.0, &line, spot.1, &[lock], &limits(40), |_| false)?;
+    assert!(matches!(
+        locked,
+        TurnSolved::NotCovered(NotCovered::Unreached)
+    ));
+    let plain = Library::new(PackReader::open(&plain_path()?)?)?;
+    assert_eq!(
+        solved_turn(&plain, spot, &line, &limits(40))?.kind(),
+        ReferenceKind::LiveSolve
+    );
+    let changed = rewritten(&plain_path()?, "safe-one-player-plain", never_bets)?;
+    let plain = Library::new(PackReader::open(&changed)?)?;
+    assert_eq!(
+        not_covered(&plain, spot, &line, &limits(40))?,
+        NotCovered::Unreached
+    );
+    // The lines that both players take are solved as before.
+    assert_eq!(
+        solved_turn(&one, spot, &[Check, Check], &limits(40))?.kind(),
+        ReferenceKind::SafeResolve
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pack_that_states_the_values_and_lacks_them_is_damaged() -> TestResult {
+    let library = library()?;
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let ids = reisko_cards::canonical_flop(flop).0.map(Card::id);
+    let spot = (flop, "2h".parse()?);
+    let line = [Check, Check];
+    let missing = dealt_at(library.job().tree(), &line)?;
+    let node = u32::try_from(missing)?;
+    // The pack without the block of the values after two checks. Its job
+    // still states the values.
+    let changed = rewritten(&pack_path()?, "safe-missing", |key, block| {
+        let dropped = (key.flop(), key.node(), key.kind()) == (ids, node, BlockKind::TURN_VALUES);
+        (!dropped).then(|| block.to_vec())
+    })?;
+    let damaged = Library::new(PackReader::open(&changed)?)?;
+    assert!(damaged.job().turn_values());
+
+    // The solve is not silently one from the ranges.
+    let error = damaged.solve_turn(spot.0, &line, spot.1, &limits(40), |_| false);
+    assert!(
+        matches!(error, Err(StudyError::MissingTurnValues { node }) if node == missing),
+        "{error:?}"
+    );
+    assert_eq!(
+        StudyError::MissingTurnValues { node: 7 }.to_string(),
+        "the pack is damaged: its job states the values at the start of the turn, and the \
+         block of the node 7 is missing"
+    );
+    // A caller who asks for a solve from the ranges gets one, and a line
+    // whose block is there is re-solved safely.
+    let from_ranges = limits(40).with_ranges_only(true);
+    assert_eq!(
+        solved_turn(&damaged, spot, &line, &from_ranges)?.kind(),
+        ReferenceKind::LiveSolve
+    );
+    assert_eq!(
+        solved_turn(&damaged, spot, &[Bet(50), Call], &limits(40))?.kind(),
+        ReferenceKind::SafeResolve
+    );
+    Ok(())
+}
+
+#[test]
+fn stored_values_that_no_hand_can_have_are_an_error() -> TestResult {
+    let library = library()?;
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let ids = reisko_cards::canonical_flop(flop).0.map(Card::id);
+    let spot = (flop, "2h".parse()?);
+    let line = [Check, Check];
+    let dealt = dealt_at(library.job().tree(), &line)?;
+    let node = u32::try_from(dealt)?;
+    // The job has a pot of 100 and stacks of 400, so no hand is worth
+    // more than 900 chips or less than 0.
+    for (name, shift) in [("high", 1e6), ("huge", 1e300), ("low", -1_000.0)] {
+        let moved = |key: Key, block: &[u8]| {
+            if (key.flop(), key.node(), key.kind()) != (ids, node, BlockKind::TURN_VALUES) {
+                return Some(block.to_vec());
+            }
+            let values = ValueBlock::parse(block).ok()?.decode().ok()?;
+            let values: Vec<f64> = values.iter().map(|value| value + shift).collect();
+            ValueBlock::encode(&values, TURN_VALUE_COLUMNS, Precision::Bits16).ok()
+        };
+        let changed = rewritten(&pack_path()?, &format!("safe-values-{name}"), moved)?;
+        let damaged = Library::new(PackReader::open(&changed)?)?;
+        let error = damaged.solve_turn(spot.0, &line, spot.1, &limits(40), |_| false);
+        let (node, value, limit) = match error {
+            Err(StudyError::InvalidTurnValue { node, value, limit }) => (node, value, limit),
+            other => return Err(format!("{name}: {other:?}").into()),
+        };
+        assert_eq!(node, dealt);
+        assert!((limit - 900.0).abs() < 1e-9);
+        assert!(!(0.0..=901.0).contains(&value), "{name}: {value}");
+        let message = StudyError::InvalidTurnValue { node, value, limit }.to_string();
+        assert!(
+            message.starts_with("the pack is damaged: the value "),
+            "{message}"
+        );
+        assert!(message.ends_with("is not from 0 to 900 chips"), "{message}");
+        // A solve from the ranges does not read the values.
+        let from_ranges = limits(40).with_ranges_only(true);
+        assert_eq!(
+            solved_turn(&damaged, spot, &line, &from_ranges)?.kind(),
+            ReferenceKind::LiveSolve
+        );
+    }
     Ok(())
 }

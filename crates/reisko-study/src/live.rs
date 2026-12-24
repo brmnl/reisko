@@ -8,8 +8,8 @@ use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position, Street};
 use crate::canonical::{CanonicalSpot, Weighted, renamed_hand};
 use crate::category::HandCategory;
 use crate::evaluate::{
-    Asked, Evaluated, NotCovered, OffTree, Place, Reference, ReferenceKind, Translation, assemble,
-    resolve, results,
+    Asked, Evaluated, NotCovered, OffTree, Origin, Place, Reference, ReferenceKind, Translation,
+    assemble, resolve, results,
 };
 use crate::library::{DecisionPoint, Library, StudyError};
 use crate::lock::Lock;
@@ -195,20 +195,71 @@ impl LaterSpot {
 ///
 /// The strategy of a player is solved in a game in which the other player
 /// holds every hand of the range of the job and may end the hand for the
-/// value that the stored solution gave that hand. Played after the stored
-/// strategy of the flop, the strategy cannot be exploited more than the
-/// stored solution, up to the accuracy of the re-solve and of the stored
-/// numbers. The method gives the strategy of one player at a time, so a
-/// safe re-solve is two solves. They run in turns, one check interval at
-/// a time, and each ends at its own target.
+/// value that the stored solution gave that hand. The method gives the
+/// strategy of one player at a time, so a safe re-solve is two solves.
+/// They run in turns, one check interval at a time, and each ends at its
+/// own target.
 ///
-/// The two strategies are then put into the game from the ranges. The
+/// ### The guarantee and its slack
+///
+/// Played after the stored strategy of the flop, the strategy of a player
+/// cannot be exploited more than the stored solution, up to a slack. On a
+/// turn that is reached, the other player can win more than against the
+/// stored solution by at most:
+///
+/// - twice the accuracy of the re-solve, in chips. A solve that reached
+///   its target is accurate to the target times the pot at the start of
+///   the turn, so this part is at most twice the target times that pot.
+///   With the default target of 0.3 percent it is 0.6 percent of the pot
+///   of the turn, on every turn.
+/// - the error of the stored numbers: half a step of the precision of a
+///   value over the range of the values of its block, and the error of
+///   the stored frequencies.
+///
+/// So a safe re-solve with a loose target can be more exploitable than
+/// the stored solution, and more than a solve from the ranges with the
+/// same target. Decision record 0020 of the repository has measured
+/// numbers. A tighter target makes the slack smaller.
+///
+/// ### The numbers of a safe re-solve
+///
+/// The two strategies are put into the game from the ranges. The
 /// frequencies, the values and the weights of the result are those of the
 /// two strategies played against each other from the ranges at the start
-/// of the turn. [`TurnSolve::report`] and the exploitability of the
-/// reference are those of the less accurate of the two solves, in its
-/// game with the choice to end the hand. [`TurnSolve::re_solves`] returns
-/// both reports.
+/// of the turn. A value of an action is the value against the re-solved
+/// strategy of the other player. A safe strategy need not be a best
+/// response to that strategy, so actions that a hand mixes can differ in
+/// value.
+///
+/// A safe re-solve states two numbers about itself, each under its own
+/// name:
+///
+/// - [`TurnSolve::re_solve_accuracy_share`]: the larger exploitability of
+///   the two solves, each in its own game with the choice to end the hand.
+///   The target is compared with this number, and the slack of the
+///   guarantee follows from it. [`TurnSolve::report`] is the report of
+///   that solve, and [`TurnSolve::re_solves`] returns both.
+/// - [`TurnSolve::exploitability_share`]: the exploitability of the two
+///   strategies against each other in the game from the ranges, with
+///   [`TurnSolve::values`] and [`TurnSolve::gains`]. A safe re-solve does
+///   not minimize it, and it can be far above the target. It is the
+///   number that fits the values and the frequencies of an evaluation.
+///
+/// ### A line that one player never takes
+///
+/// If the stored strategy takes the line of the flop with one player and
+/// never with the other, the result is
+/// [`NotCovered::UnreachedByOnePlayer`]. The player who takes the line
+/// could be re-solved alone, with the stored values of the other. This
+/// version does not do that.
+///
+/// ### A pack that does not hold what it states
+///
+/// A pack whose job states the values and that lacks the block of a line
+/// is an error, [`StudyError::MissingTurnValues`], and not a solve from
+/// the ranges. A stored value that no hand can have, one that is not
+/// finite or not from 0 to the pot and both stacks of the job, is the
+/// error [`StudyError::InvalidTurnValue`].
 ///
 /// ## A solve from the ranges
 ///
@@ -218,7 +269,7 @@ impl LaterSpot {
 /// as they are, and it can differ from what the full solution would play
 /// on the turn. Nothing bounds how much it can be exploited after the
 /// stored strategy of the flop. The exploitability of the reference is
-/// what the solve reached within its own game.
+/// what the solve reached within its own game, the game from the ranges.
 ///
 /// A solve with locks, [`Library::solve_turn_locked`], is always a solve
 /// from the ranges: [`ReferenceKind::LockedSolve`]. A lock declares a
@@ -278,6 +329,9 @@ impl LaterSpot {
 pub struct TurnSolve {
     solver: Solver,
     report: SolveReport,
+    /// What the strategies of the result give in the game from the
+    /// ranges. For a solve from the ranges it is the report of the solve.
+    played: SolveReport,
     /// The reports of the two solves of a safe re-solve: first the one
     /// that gave the strategy of the player out of position.
     re_solves: Option<[SolveReport; 2]>,
@@ -324,10 +378,14 @@ pub(crate) struct Fixed {
 /// a time, until each has reached its target, was stopped or is at the
 /// iteration limit. Returns the report of each.
 ///
-/// A solve is asked to go on to the next multiple of the check interval,
-/// so its checks are at the same iterations as in a single call, and the
-/// result does not depend on the steps. A time limit of the caller ends
-/// both solves after about the same number of iterations.
+/// The exploitability of a solve is checked once at its start and once
+/// after every step: at the multiples of the check interval and at the
+/// limit. A single call checks at the same iterations, so the result does
+/// not depend on the steps.
+///
+/// `stop` is asked before every iteration of either solve, with the
+/// number of iterations that this one of the two has run. A time limit of
+/// the caller ends both solves after about the same number of iterations.
 fn solve_in_turns(
     solvers: &mut [Solver; 2],
     options: &SolveOptions,
@@ -335,24 +393,50 @@ fn solve_in_turns(
 ) -> [SolveReport; 2] {
     let interval = options.check_interval().max(1);
     let limit = options.max_iterations();
-    let done = |report: &SolveReport| report.converged() || report.stopped();
-    let mut next = interval.min(limit);
+    let done = |report: &SolveReport| {
+        report.converged() || report.stopped() || report.iterations() >= limit
+    };
+    // The check at the start: a call with a limit of no iterations runs
+    // nothing and reports.
+    let start = options.with_max_iterations(0);
     let [first, second] = solvers;
-    let part = options.with_max_iterations(next);
     let mut reports = [
-        first.solve_until(&part, &mut stop),
-        second.solve_until(&part, &mut stop),
+        first.solve_until(&start, |_| false),
+        second.solve_until(&start, |_| false),
     ];
-    while next < limit && !reports.iter().all(done) {
+    let mut next = 0_u64;
+    while !reports.iter().all(done) {
         next = next.saturating_add(interval).min(limit);
-        let part = options.with_max_iterations(next);
         for (solver, report) in [&mut *first, &mut *second].into_iter().zip(&mut reports) {
             if !done(report) {
-                *report = solver.solve_until(&part, &mut stop);
+                *report = run_to(solver, options, next, &mut stop);
             }
         }
     }
     reports
+}
+
+/// Runs a solve on to a number of iterations, which is a multiple of the
+/// check interval or the limit, and checks its exploitability there, once.
+/// If `stop` says so before an iteration, the solve ends there with a
+/// report that is marked as stopped.
+fn run_to(
+    solver: &mut Solver,
+    options: &SolveOptions,
+    next: u64,
+    mut stop: impl FnMut(u64) -> bool,
+) -> SolveReport {
+    while solver.iterations() < next {
+        if stop(solver.iterations()) {
+            // A call that is stopped before its first iteration runs
+            // nothing, and its report says that it was stopped.
+            let ahead = options.with_max_iterations(solver.iterations().saturating_add(1));
+            return solver.solve_until(&ahead, |_| true);
+        }
+        solver.run(1);
+    }
+    // The limit of this call is reached, so it runs nothing and reports.
+    solver.solve_until(&options.with_max_iterations(next), |_| false)
 }
 
 /// Puts the strategies of the two solves of a safe re-solve into the game
@@ -465,12 +549,12 @@ impl TurnSolve {
                     ReferenceKind::LockedSolve
                 },
                 exploitability_share: Some(report.exploitability_share()),
-                solver_version: env!("CARGO_PKG_VERSION").to_owned(),
-                generated: generated.to_owned(),
-                job: job.to_owned(),
+                re_solve_accuracy_share: None,
+                origin: Origin::new(env!("CARGO_PKG_VERSION"), generated, job),
             },
             solver,
             report,
+            played: report,
             re_solves: None,
             locks: start.locks.len(),
             board: [start.flop[0], start.flop[1], start.flop[2], start.turn],
@@ -554,6 +638,10 @@ impl TurnSolve {
         let reports = solve_in_turns(&mut pair, &options.solve, stop);
         let mut solver = Solver::new(whole, Discount::dcfr());
         put_together(&mut solver, &pair)?;
+        // What the two strategies give against each other from the
+        // ranges: the values and the best responses of the game that the
+        // answers are read from. The call runs no iteration.
+        let played = solver.solve_until(&options.solve.with_max_iterations(0), |_| false);
         // The less accurate of the two solves stands for the re-solve.
         let report = if reports[1].exploitability() > reports[0].exploitability() {
             reports[1]
@@ -563,13 +651,13 @@ impl TurnSolve {
         Ok(Some(TurnSolve {
             reference: Reference {
                 kind: ReferenceKind::SafeResolve,
-                exploitability_share: Some(report.exploitability_share()),
-                solver_version: env!("CARGO_PKG_VERSION").to_owned(),
-                generated: generated.to_owned(),
-                job: job.to_owned(),
+                exploitability_share: Some(played.exploitability_share()),
+                re_solve_accuracy_share: Some(report.exploitability_share()),
+                origin: Origin::new(env!("CARGO_PKG_VERSION"), generated, job),
             },
             solver,
             report,
+            played,
             re_solves: Some(reports),
             locks: 0,
             board: [start.flop[0], start.flop[1], start.flop[2], start.turn],
@@ -596,10 +684,57 @@ impl TurnSolve {
     ///
     /// The values, the gains and the exploitability of each report are
     /// those of its game with the choice to end the hand, and not what the
-    /// players win on the turn.
+    /// players win on the turn. See [`TurnSolve::report`] for what they
+    /// are.
     #[must_use]
     pub const fn re_solves(&self) -> Option<&[SolveReport; 2]> {
         self.re_solves.as_ref()
+    }
+
+    /// Returns the expected result of each player in chips when both play
+    /// the strategies of the result from the ranges at the start of the
+    /// turn, the player out of position first. The values include the pot
+    /// at the start of the turn, so without rake they sum to that pot.
+    ///
+    /// These are the values of the game that every evaluation and every
+    /// range view is read from, for both kinds of live solve.
+    #[must_use]
+    pub const fn values(&self) -> [f64; 2] {
+        self.played.values()
+    }
+
+    /// Returns what each player gains in chips with a best response on the
+    /// turn and the river against the strategy of the other, from the
+    /// ranges at the start of the turn. With locks the locked decisions
+    /// stay as they are.
+    #[must_use]
+    pub const fn gains(&self) -> [f64; 2] {
+        self.played.gains()
+    }
+
+    /// Returns the exploitability of the strategies of the result against
+    /// each other in the game from the ranges at the start of the turn, as
+    /// a share of the pot at that point: the mean of the two
+    /// [`TurnSolve::gains`]. It is the number that the reference of every
+    /// evaluation states: see [`Reference::exploitability_share`].
+    ///
+    /// For a solve from the ranges this is what the solve reached. A safe
+    /// re-solve does not minimize it, and its number can be far above the
+    /// target of the solve. See the section on a safe re-solve of
+    /// [`TurnSolve`].
+    #[must_use]
+    pub fn exploitability_share(&self) -> f64 {
+        self.played.exploitability_share()
+    }
+
+    /// Returns the accuracy of a safe re-solve as a share of the pot at
+    /// the start of the turn: the larger exploitability of its two solves,
+    /// each in its own game with the choice to end the hand. It is `None`
+    /// for a solve from the ranges. See
+    /// [`Reference::re_solve_accuracy_share`].
+    #[must_use]
+    pub const fn re_solve_accuracy_share(&self) -> Option<f64> {
+        self.reference.re_solve_accuracy_share
     }
 
     /// Returns the solver with the solved subgame: its board, its hands
@@ -628,8 +763,10 @@ impl TurnSolve {
     /// strategies of the re-solve put in. It has run no iteration. Its
     /// values, its gains and its exploitability are those of the two
     /// strategies against each other from the ranges at the start of the
-    /// turn. The guarantee of a safe re-solve is about play after the
-    /// stored strategy of the flop, and not about this exploitability.
+    /// turn, which [`TurnSolve::values`], [`TurnSolve::gains`] and
+    /// [`TurnSolve::exploitability_share`] return. The guarantee of a safe
+    /// re-solve is about play after the stored strategy of the flop, and
+    /// not about this exploitability.
     #[must_use]
     pub const fn solver(&self) -> &Solver {
         &self.solver
@@ -677,10 +814,28 @@ impl TurnSolve {
     /// are. The gain of the player who is not locked is what a best
     /// response still wins against the declared strategy.
     ///
+    /// # A safe re-solve
+    ///
     /// A safe re-solve is two solves. This is the report of the one with
-    /// the larger exploitability, in its game with the choice to end the
-    /// hand. If it reached the target, both did.
+    /// the larger exploitability. If it reached the target, both did.
     /// [`TurnSolve::re_solves`] returns both reports.
+    ///
+    /// Every number of such a report is a number of the game that the
+    /// solve was run in, in which one player may end the hand for a
+    /// stored value before the turn is played:
+    ///
+    /// - The iterations, the target and whether the solve was stopped are
+    ///   those of the run.
+    /// - The exploitability is the accuracy of the re-solve in that game.
+    ///   It is not the exploitability of the strategies of the result
+    ///   against each other. That is [`TurnSolve::exploitability_share`].
+    /// - The value of the player with the stored values counts the stored
+    ///   value for every hand that ends the hand. The value of the other
+    ///   player counts nothing against these hands. So the two values do
+    ///   not sum to the pot. In a solve in which the first player ends
+    ///   the hand with almost every hand, the value of the other player
+    ///   is close to 0. They are not what the players win on the turn.
+    ///   That is [`TurnSolve::values`].
     #[must_use]
     pub const fn report(&self) -> &SolveReport {
         &self.report
@@ -1064,9 +1219,18 @@ impl Library {
     /// cards. See the section on the order of the suits of [`TurnSolve`].
     ///
     /// `line` holds the actions of the flop in the sizes of the tree, and
-    /// must lead to the turn. `stop` is called with the number of iterations before each check
-    /// of the exploitability, and ends the solve when it returns `true`.
-    /// It is how a caller sets a time limit.
+    /// must lead to the turn.
+    ///
+    /// `stop` is asked before every iteration, with the number of
+    /// iterations that the solve has run, and ends the solve when it
+    /// returns `true`. It is how a caller sets a time limit. A safe
+    /// re-solve is two solves that run in turns, one check interval at a
+    /// time. `stop` is then asked before every iteration of either, with
+    /// the number of iterations of the one that is about to run: with the
+    /// default interval of 10 it sees 0 to 9 for the first solve, 0 to 9
+    /// for the second, 10 to 19 for the first, and so on. When it returns
+    /// `true`, that solve ends. The other one is asked again when it is
+    /// its turn.
     ///
     /// # Errors
     ///
@@ -1152,6 +1316,21 @@ impl Library {
             Ok(ranges) => ranges,
             Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
         };
+        // A safe re-solve needs the values of the pack. Locks and the
+        // options can rule it out.
+        let safe = locks.is_empty() && !options.ranges_only && self.job().turn_values();
+        // A line that the stored strategy never takes with a player has no
+        // ranges to solve from. With the values, the player who does take
+        // the line could be re-solved alone, which is not built.
+        let never = [ranges[0].is_empty(), ranges[1].is_empty()];
+        if never[0] || never[1] {
+            let reason = if safe && never[0] != never[1] {
+                NotCovered::UnreachedByOnePlayer
+            } else {
+                NotCovered::Unreached
+            };
+            return Ok(TurnSolved::NotCovered(reason));
+        }
         let tree = BetTree::build(&config)?;
         let start = Start {
             flop,
@@ -1161,10 +1340,11 @@ impl Library {
         };
         let info = self.reader().manifest().info();
         let source = (info.generated(), self.job().name());
-        // A safe re-solve needs the values of the pack. Locks and the
-        // options can rule it out.
-        let fixed = if locks.is_empty() && !options.ranges_only {
-            self.fixed(flop, last, turn)?
+        let fixed = if safe {
+            match self.fixed(flop, last, turn)? {
+                Ok(fixed) => Some(fixed),
+                Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
+            }
         } else {
             None
         };
@@ -1181,19 +1361,30 @@ impl Library {
     }
 
     /// Returns what a safe re-solve of the turn needs besides the ranges,
-    /// or `None` if the pack does not hold the values at the start of the
-    /// turn. `node` is the node at which the turn card is dealt.
+    /// for a pack whose job states the values at the start of the turn.
+    /// `node` is the node at which the turn card is dealt.
+    ///
+    /// The values are checked where they are read: each is finite and from
+    /// 0 to the pot and both stacks of the job, with one step of their
+    /// precision over that range as the tolerance. A hand can always
+    /// check and fold from the start of the turn on, so its best response
+    /// value is not below 0, and it cannot win more than all chips.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudyError::MissingTurnValues`] if the pack does not hold
+    /// the block, and [`StudyError::InvalidTurnValue`] if a value is not
+    /// one that a hand can have.
     fn fixed(
         &self,
         flop: [Card; 3],
         node: NodeId,
         turn: Card,
-    ) -> Result<Option<Fixed>, StudyError> {
-        // The manifest states whether the pack carries the values.
-        if !self.job().turn_values() {
-            return Ok(None);
-        }
-        let node = u32::try_from(node).unwrap_or(u32::MAX);
+    ) -> Result<Result<Fixed, NotCovered>, StudyError> {
+        let config = self.job().tree().config();
+        let limit = f64::from(config.starting_pot()) + 2.0 * f64::from(config.effective_stack());
+        let tolerance = 2.0 * self.job().value_precision().value_error() * limit;
+        let key_node = u32::try_from(node).unwrap_or(u32::MAX);
         let mut held = [Vec::new(), Vec::new()];
         let mut values = [Vec::new(), Vec::new()];
         for player in Position::ALL {
@@ -1207,24 +1398,29 @@ impl Library {
                 .filter(|(hand, _)| HandPlace::locate(flop, *hand).is_ok())
                 .collect();
             let cards: Vec<[Card; 2]> = hands.iter().map(|(hand, _)| *hand).collect();
-            let found = match self.reader().turn_values_of(flop, node, turn, &cards)? {
+            let found = match self.reader().turn_values_of(flop, key_node, turn, &cards)? {
                 Lookup::Found(found) => found,
-                Lookup::NotCovered | Lookup::Unsupported => return Ok(None),
+                // The job states the values, and the pack holds the flop.
+                Lookup::NotCovered => return Err(StudyError::MissingTurnValues { node }),
+                Lookup::Unsupported => return Ok(Err(NotCovered::Unsupported)),
             };
-            values[player.index()] = cards
-                .iter()
-                .zip(&found)
-                .map(|(hand, pair)| (*hand, pair[player.index()]))
-                .collect();
+            for (hand, pair) in cards.iter().zip(&found) {
+                let value = pair[player.index()];
+                if !(value.is_finite() && value >= -tolerance && value <= limit + tolerance) {
+                    return Err(StudyError::InvalidTurnValue { node, value, limit });
+                }
+                values[player.index()].push((*hand, value));
+            }
             held[player.index()] = hands;
         }
-        Ok(Some(Fixed { held, values }))
+        Ok(Ok(Fixed { held, values }))
     }
 
     /// Returns, for both players, the hands of the range that can be held
     /// on a flop and a turn card, each with its weight in the range times
     /// how often the stored strategy takes the actions of the player on a
-    /// line of the flop. Hands that never take the line are left out.
+    /// line of the flop. Hands that never take the line are left out, so
+    /// the range of a player who never takes the line is empty.
     fn reaches(
         &self,
         flop: [Card; 3],
@@ -1280,9 +1476,6 @@ impl Library {
                 if reach > 0.0 {
                     range.push((hand, reach));
                 }
-            }
-            if range.is_empty() {
-                return Ok(Err(NotCovered::Unreached));
             }
         }
         Ok(Ok(ranges))

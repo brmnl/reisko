@@ -164,6 +164,63 @@ pub(crate) fn generated(
     Ok((path, job))
 }
 
+/// Writes a pack from the blocks of another pack, with the same manifest.
+/// `change` returns the block to store for a key, or `None` to leave the
+/// block out. The checksums and the hashes of the new pack are valid, so
+/// only a check of its content can tell that it was changed.
+pub(crate) fn rewritten(
+    source: &std::path::Path,
+    name: &str,
+    change: impl Fn(Key, &[u8]) -> Option<Vec<u8>>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(source)?;
+    let pack = reisko_store::Pack::parse(&bytes)?;
+    let stated = pack.manifest().info();
+    let mut info = PackInfo::new(stated.solver_version(), stated.generated())
+        .with_settings(stated.settings().clone())
+        .with_license(stated.license())
+        .with_origin(stated.generated_by(), stated.job());
+    for (flop, share) in stated.exploitabilities() {
+        info = info.with_exploitability(flop, share);
+    }
+    let mut writer = PackWriter::new();
+    for (key, block) in pack.blocks() {
+        if let Some(block) = change(key, block) {
+            writer.add(key, block)?;
+        }
+    }
+    let path = path(name);
+    write(&path, &writer.finish(&info)?)?;
+    Ok(path)
+}
+
+/// Returns the block of frequencies of a decision with the hands that
+/// `picks` names moved to one action: they take the action at `index` and
+/// no other. A hand is named by its two cards as the block lists them, in
+/// ascending order of their identifiers.
+pub(crate) fn with_one_action(
+    flop: [u8; 3],
+    block: &[u8],
+    index: usize,
+    picks: impl Fn([u8; 2]) -> bool,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let parsed = FrequencyBlock::parse(block)?;
+    let actions = parsed.actions();
+    let mut frequencies = parsed.decode()?;
+    let hands = reisko_store::hands(flop).ok_or("the hands of the flop")?;
+    for (hand, row) in hands.iter().zip(frequencies.chunks_exact_mut(actions)) {
+        if picks(*hand) {
+            row.fill(0.0);
+            row[index] = 1.0;
+        }
+    }
+    Ok(FrequencyBlock::encode(
+        &frequencies,
+        actions,
+        parsed.precision(),
+    )?)
+}
+
 /// The job with a bet size on the turn, with a second flop of two suits
 /// and with the values for a safe re-solve of the turn.
 pub(crate) fn job_with_turn_values() -> Result<String, String> {

@@ -489,6 +489,9 @@ The manifest holds the job, so a pack states whether it carries the values.
 `inspect` and `coverage` show it, and `verify` checks the values like every
 other number of the pack. Every answer of a solve of the turn says whether
 it is a safe re-solve with the values or a solve from the ranges alone.
+[Decisions of the turn and the river](#decisions-of-the-turn-and-the-river)
+says what a safe re-solve guarantees, with which slack, and what it does
+not do yet.
 
 A reader of a version that does not know this kind of block skips it, and
 its lookups of decisions give the same numbers. The commands of such a
@@ -1106,9 +1109,11 @@ The checks, in this order:
    [the values at the start of the turn](#the-values-at-the-start-of-the-turn),
    every flop also has a block of them for every line of the flop that
    leads to the turn, with 98 values for each of the 1,176 hands and the
-   precision of the values of the job. A flop has no other block. Every
-   block decodes, and none is stored in an encoding that this version does
-   not read. The manifest states an exploitability for every flop.
+   precision of the values of the job. Each of these values is one that a
+   hand can have: from 0 to the pot and both stacks of the job. A flop has
+   no other block. Every block decodes, and none is stored in an encoding
+   that this version does not read. The manifest states an exploitability
+   for every flop.
 4. **Report.** If `<PACK>.report.json` exists, it is of the same job, it
    states the date and the solver version of the manifest, it lists the
    flops of the pack, and it states the exploitability of the manifest for
@@ -1457,6 +1462,7 @@ answers with a nearby spot instead.
 | `selected` | The selected action is not an action of the decision. |
 | `unsupported` | The pack holds the decision in an encoding that this version does not read. |
 | `unreached` | With `--turn`: no hand of a player takes the line of the flop. |
+| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy takes the line of the flop with one player and never with the other. The player who takes the line could be re-solved alone, with the stored values of the other. Such a re-solve is not built yet. With `--from-ranges` the reason is `unreached`. |
 | `ended` | With `--turn`: the line ends the hand, or goes on where the tree has no decision. |
 | `river` | With `--turn`: the decision is on the river, and `--river` was not given. |
 
@@ -1493,16 +1499,9 @@ as the kind of its reference, and the text says it in words.
   [the values at the start of the turn](#the-values-at-the-start-of-the-turn),
   the turn is re-solved with them. The strategy of a player is solved in a
   game in which the other player holds every hand of the range of the job
-  and may take the stored value of the hand instead of playing on. Played
-  after the stored strategy of the flop, this strategy cannot be exploited
-  more than the stored solution, up to the accuracy of the re-solve and of
-  the stored numbers. The method is the re-solving of Burch, Johanson and
-  Bowling (2014). It gives the strategy of one player at a time, so the
-  command makes two solves. The frequencies and the values of the result
-  are those of the two strategies played against each other from the
-  ranges at the start of the turn. The exploitability, the iterations and
-  the target of the reference are those of the less accurate of the two
-  solves, in its game with the choice to take the stored value.
+  and may take the stored value of the hand instead of playing on. The
+  method is the re-solving of Burch, Johanson and Bowling (2014). It gives
+  the strategy of one player at a time, so the command makes two solves.
 - **A solve from ranges.** Without the values, or with `--from-ranges`,
   the turn is solved from the ranges alone. This is not a safe re-solve.
   Its strategy is a best reply to the ranges as they are, and it can
@@ -1522,6 +1521,69 @@ With `--river`, the line of the turn must lead to the river. A line of the
 turn that stops at a decision does not. The result then has the reason
 `line` with the street `turn`, whatever `--river-line` and `--select` say,
 and it writes the line of the river as it was given.
+
+#### What a safe re-solve guarantees
+
+Played after the stored strategy of the flop, the re-solved strategy of a
+player cannot be exploited more than the stored solution, up to a slack. On
+a turn that is reached, the other player can win more than against the
+stored solution by at most:
+
+- twice the accuracy of the re-solve. A solve that reached its target is
+  accurate to the target times the pot at the start of the turn. With the
+  default `--target` of 0.003 the slack is 0.6 percent of the pot of the
+  turn, on every turn;
+- the error of the stored numbers: half a step of the precision of a value
+  over the range of the values of its block, and the error of the stored
+  frequencies.
+
+So a safe re-solve with the default target can be more exploitable than
+the stored solution, and more than a solve from ranges with the same
+target. [Decision record 0020](decisions/0020-values-for-safe-re-solving-are-a-setting-of-the-job.md)
+has measured numbers for both. A smaller `--target` makes the slack
+smaller and the solve longer.
+
+#### The numbers of a safe re-solve
+
+The two strategies are put into the game from the ranges at the start of
+the turn. The frequencies and the values of the result are those of the two
+strategies played against each other there. The value of an action is the
+value against the re-solved strategy of the other player. A safe strategy
+need not be a best response to that strategy, so actions that a hand mixes
+can differ in value, and the loss of a selected action is measured in the
+same way. The text says so in the line `values: ...`.
+
+The reference states two numbers, each under its own name:
+
+- `re_solve_accuracy_share`, in the text "accuracy of the re-solve in its
+  own game": the larger exploitability of the two solves, each in its game
+  with the choice to take the stored value. The target is compared with
+  this number, `converged` and the iterations belong to it, and the slack
+  above follows from it.
+- `exploitability_share`, in the text "exploitability of the two
+  strategies against each other from the ranges": half of what both
+  players gain together, each with a best response on the turn and the
+  river, in the game that the frequencies and the values are of. A safe
+  re-solve does not minimize this number. It can be far above the target:
+  for a solution of the flop that stopped far from its target, 0.6
+  percent of the pot where the accuracy was 0.002 percent.
+
+For a solve from ranges the two are the same game, and
+`re_solve_accuracy_share` is `null`.
+
+#### What a safe re-solve does not do
+
+- If the stored strategy takes the line of the flop with one player and
+  never with the other, the spot is not covered, with the reason
+  `unreached_by_one_player`. The player who takes the line could be
+  re-solved alone, with that player's range and the stored values of the
+  other. This version does not do that.
+- A pack whose job states the values and that lacks the block of a line is
+  damaged. The command fails with a message that says so, and does not
+  fall back to a solve from ranges. `--from-ranges` still solves.
+- A stored value that no hand can have is an error of the same kind: one
+  that is not finite, below 0, or above the pot and both stacks of the
+  job. `verify` makes the same check on every block of these values.
 
 ## `reisko range`
 
@@ -2472,6 +2534,7 @@ A decision:
       "solver_version": "0.1.0",
       "generated": "2026-12-23",
       "exploitability_share": 0.0010440236189766387,
+      "re_solve_accuracy_share": null,
       "iterations": null,
       "converged": null
     }
@@ -2510,7 +2573,7 @@ A spot that is not covered:
 | `line` | The actions of the flop. It is the resolved line while the line is in the tree: every action is named as the tree names it, with its chips. From the first action that the tree does not have at its place, it holds the actions as they were written. So an action that was translated keeps its chips here. |
 | `turn`, `turn_line`, `river`, `river_line` | The cards and the lines of the later streets. `null` for a street that was not given. A line is `null` also if the turn was not solved. If the line of the turn does not lead to the river, the line of the river is as it was given, and an action without chips has `null` for them. |
 | `covered` | Whether the spot is covered. One of `not_covered` and `evaluation` is `null`. |
-| `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
+| `not_covered.reason` | `flop`, `line`, `after_the_flop`, `hand`, `selected`, `unsupported`, `unreached`, `unreached_by_one_player`, `ended` or `river`. See [the reasons](#spots-that-are-not-covered). A later version can add reasons. |
 | `not_covered.street`, `.place` | For the reason `line`: the street of the line, and the place of the action in it, counted from 0. The place is the number of actions of the line if the line stops too early. `null` for other reasons. |
 | `not_covered.text` | The reason as a sentence. |
 | `evaluation.node`, `.player`, `.pot` | The node of the decision in the betting tree, who acts, and the chips in the pot. For a later street the node is that of the tree of the solve of the turn. |
@@ -2522,8 +2585,9 @@ A spot that is not covered:
 | `evaluation.approximate` | `true` if a size was translated. |
 | `evaluation.reference.kind` | `stored` for the solution of the pack, `safe_resolve` for a safe re-solve of the turn with the values of the pack, `live_solve` for a solve of the turn from ranges. A later version can add kinds. |
 | `evaluation.reference.job`, `.solver_version`, `.generated` | The name of the job, the version of the solver that made the reference, and the date of the pack. |
-| `evaluation.reference.exploitability_share` | The exploitability that the solve reached, as a share of the pot at its start. `null` if the manifest does not state it. For a safe re-solve it is the larger one of its two solves, each in its game with the choice to take the stored value. |
-| `evaluation.reference.iterations`, `.converged` | The iterations of a solve of the turn and whether it reached its target. For a safe re-solve they are those of the solve with the larger exploitability. `null` for a stored solution. |
+| `evaluation.reference.exploitability_share` | The exploitability of the reference in the game that the frequencies and the values are of, as a share of the pot at the start of that game: the game of the flop for a stored solution, and the game from the ranges at the start of the turn for a solve of the turn of either kind. `null` if the manifest does not state it. A safe re-solve does not minimize this number: see [the numbers of a safe re-solve](#the-numbers-of-a-safe-re-solve). |
+| `evaluation.reference.re_solve_accuracy_share` | For a safe re-solve: the larger exploitability of its two solves, each in its own game with the choice to take the stored value, as a share of the pot at the start of the turn. The target is compared with it. `null` for every other kind. |
+| `evaluation.reference.iterations`, `.converged` | The iterations of a solve of the turn and whether it reached its target. For a safe re-solve they are those of the less accurate of its two solves. `null` for a stored solution. |
 
 ### Range
 

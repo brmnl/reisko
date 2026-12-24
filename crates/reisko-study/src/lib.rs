@@ -34,13 +34,17 @@
 //! Decisions of the turn and the river are evaluated against a live solve:
 //! [`Library::solve_turn`] solves the rest of the hand for the ranges that
 //! the stored strategy brings to the turn. If the pack holds the values of
-//! the hands at the start of the turn, the solve is a safe re-solve, whose
-//! strategy cannot be exploited more than the stored solution. If not, it
-//! is a solve from the ranges alone, without that bound. Every result
-//! states which one it is: [`TurnSolve::kind`] and [`ReferenceKind`]. See
-//! [`TurnSolve`] for what each kind is and is not. A live solve runs in a
-//! canonical order of the suits, so a spot and the same spot with its
-//! suits renamed give the same bits.
+//! the hands at the start of the turn, the solve is a safe re-solve. Its
+//! strategy cannot be exploited more than the stored solution, up to a
+//! slack: on a turn that is reached, twice the target of the re-solve
+//! times the pot of the turn, and the error of the stored numbers. With a
+//! loose target it can be more exploitable than the stored solution. If
+//! the pack does not hold the values, the solve is a solve from the ranges
+//! alone, without any such bound. Every result states which one it is:
+//! [`TurnSolve::kind`] and [`ReferenceKind`]. See [`TurnSolve`] for what
+//! each kind is and is not, and for the numbers that each states about
+//! itself. A live solve runs in a canonical order of the suits, so a spot
+//! and the same spot with its suits renamed give the same bits.
 //!
 //! [`Library::solve_turn_locked`] does the same with decisions that are
 //! fixed to a declared strategy, a [`Lock`] each: node locking. The result

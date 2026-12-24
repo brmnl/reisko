@@ -310,6 +310,31 @@ fn check_value_block(
         .map_err(|error| error.to_string())
 }
 
+/// Checks that every value of a block of values at the start of the turn
+/// is one that a hand can have: finite and from 0 to the pot and both
+/// stacks of the job, with one step of the precision over that range as
+/// the tolerance. A live solve makes the same check when it reads the
+/// values. Returns what is wrong.
+fn check_turn_values(pack: &Pack<'_>, job: &Job, ids: [u8; 3], node: u32) -> Result<(), String> {
+    let config = job.tree().config();
+    let limit = f64::from(config.starting_pot()) + 2.0 * f64::from(config.effective_stack());
+    let tolerance = 2.0 * job.value_precision().value_error() * limit;
+    let values = Key::new(ids, node, BlockKind::TURN_VALUES)
+        .ok()
+        .and_then(|key| pack.block(&key))
+        .and_then(|bytes| ValueBlock::parse(bytes).ok()?.decode().ok())
+        .ok_or_else(|| String::from("the block is missing"))?;
+    let outside = values.iter().find(|value| {
+        !(value.is_finite() && **value >= -tolerance && **value <= limit + tolerance)
+    });
+    match outside {
+        Some(value) => Err(format!(
+            "the block holds the value {value}, and a value is from 0 to {limit} chips"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Says that a flop does not have the number of blocks of the job:
 /// two for every decision, and one for every line to the turn if the job
 /// asks for the values at the start of the turn.
@@ -356,7 +381,8 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
         }
         for node in &turn_nodes {
             let place = (*ids, *node, BlockKind::TURN_VALUES);
-            let stored = check_value_block(pack, job, place, TURN_VALUE_COLUMNS);
+            let stored = check_value_block(pack, job, place, TURN_VALUE_COLUMNS)
+                .and_then(|()| check_turn_values(pack, job, *ids, *node));
             if let Err(reason) = stored {
                 let reason = format!("values at the start of the turn: {reason}");
                 problems.add("blocks", Some(flop), Some(*node), reason);

@@ -15,8 +15,8 @@ use reisko_cards::Card;
 use reisko_cli::Job;
 use reisko_reader::{Lookup, PackReader};
 use reisko_store::{
-    BlockKind, HANDS_PER_FLOP, Key, Pack, PackInfo, PackWriter, Precision, TURN_CARDS,
-    TURN_VALUE_COLUMNS, ValueBlock, hand_index, turn_index,
+    BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, PackInfo, PackWriter, Precision,
+    TURN_CARDS, TURN_VALUE_COLUMNS, ValueBlock, hand_index, turn_index,
 };
 use reisko_study::{Library, LiveOptions, ReferenceKind};
 use reisko_tree::Action;
@@ -531,14 +531,46 @@ fn evaluate_states_a_safe_re_solve_or_a_solve_from_the_ranges() -> TestResult {
         assert_eq!(reference["kind"], json!(name));
         assert_eq!(reference["iterations"], json!(solve.report().iterations()));
         assert_eq!(reference["converged"], json!(solve.report().converged()));
+        // The exploitability is that of the game from the ranges, for both
+        // kinds. The accuracy of a safe re-solve has a field of its own.
         assert_eq!(
             number(reference, "/exploitability_share")?.to_bits(),
-            solve.report().exploitability_share().to_bits()
+            solve.exploitability_share().to_bits()
         );
         let shown = reisko_on("evaluate", &[&pack], &format!("{spot} {flag}"))?;
         assert_eq!(shown.status, Some(0), "{shown:?}");
         assert!(shown.stdout.contains(source), "{shown:?}");
+        let accuracy = "accuracy of the re-solve in its own game ";
+        let played = "exploitability of the two strategies against each other from the ranges ";
+        let values = "\nvalues: those of the actions against the re-solved strategy of the other \
+                      player; a safe strategy need not be a best response to it, so actions that \
+                      it mixes can differ in value\n";
+        if let Some(share) = solve.re_solve_accuracy_share() {
+            assert_eq!(
+                number(reference, "/re_solve_accuracy_share")?.to_bits(),
+                share.to_bits()
+            );
+            for part in [accuracy, played, values] {
+                assert!(shown.stdout.contains(part), "{part}: {shown:?}");
+            }
+        } else {
+            assert_eq!(reference["re_solve_accuracy_share"], Value::Null);
+            for part in [accuracy, played, values] {
+                assert!(!shown.stdout.contains(part), "{part}: {shown:?}");
+            }
+            assert!(shown.stdout.contains(", exploitability "), "{shown:?}");
+        }
     }
+    // The stored solution of the flop has no such number.
+    let stored = reisko_on(
+        "evaluate",
+        &[&pack],
+        "--flop Ks7d4c --hand QhQd --line check --json",
+    )?
+    .json()?;
+    let reference = &stored["evaluation"]["reference"];
+    assert_eq!(reference["kind"], json!("stored"));
+    assert_eq!(reference["re_solve_accuracy_share"], Value::Null);
 
     // The flag belongs to a solve of the turn.
     let alone = reisko_on(
@@ -593,5 +625,160 @@ fn a_part_with_the_values_of_many_lines_is_read_back() -> TestResult {
     assert_eq!(blocks_of(&bytes, BlockKind::TURN_VALUES)?, 3 * 5);
     let (run, value) = verify(&pack, "--sample 0")?;
     assert_eq!(run.status, Some(0), "{value}");
+    Ok(())
+}
+
+/// Runs `evaluate` on a decision of the turn after a line of the flop
+/// `Ks7d4c`, with more arguments.
+fn evaluate_turn(pack: &Path, line: &str, arguments: &str) -> TestResult<Run> {
+    let spot = format!("--flop Ks7d4c --hand QhQd --line {line} --turn 2h {arguments}");
+    reisko_on("evaluate", &[pack], &spot)
+}
+
+#[test]
+fn a_line_that_one_player_never_takes_is_named_by_evaluate() -> TestResult {
+    let directory = directory("turn-values-one-player")?;
+    let job_file = job_with_values(&directory)?;
+    let pack = directory.join("valued.pack");
+    result(&generate(&job_file, &pack, "")?)?;
+    let bytes = fs::read(&pack)?;
+    let info = statement(Pack::parse(&bytes)?.manifest().info());
+    let library = Library::new(PackReader::open(&pack)?)?;
+
+    // The same pack, in which the player in position checks every hand
+    // behind and never bets. The line with that bet has the range of one
+    // player and the stored values of the other.
+    let behind = library.decision(&[Action::Check]).ok_or("a decision")?;
+    let node = u32::try_from(behind.node())?;
+    let check = behind
+        .actions()
+        .iter()
+        .position(|action| *action == Action::Check);
+    let check = check.ok_or("a check")?;
+    let one = rebuilt(&bytes, &info, |key, block| {
+        if (key.node(), key.kind()) != (node, BlockKind::FREQUENCIES) {
+            return Some(block.to_vec());
+        }
+        let parsed = FrequencyBlock::parse(block).ok()?;
+        let mut frequencies = parsed.decode().ok()?;
+        for row in frequencies.chunks_exact_mut(parsed.actions()) {
+            row.fill(0.0);
+            row[check] = 1.0;
+        }
+        FrequencyBlock::encode(&frequencies, parsed.actions(), parsed.precision()).ok()
+    })?;
+    let path = directory.join("one.pack");
+    fs::write(&path, one)?;
+
+    let found = evaluate_turn(&path, "check,bet:50,call", "--json")?.json()?;
+    assert_eq!(found["covered"], json!(false));
+    assert_eq!(
+        found["not_covered"]["reason"],
+        json!("unreached_by_one_player")
+    );
+    let shown = evaluate_turn(&path, "check,bet:50,call", "")?;
+    assert_eq!(shown.status, Some(0), "{shown:?}");
+    let reason = "not covered: the stored strategy takes the line of the flop with one player \
+                  and never with the other; the pack holds the values at the start of the turn, \
+                  but a safe re-solve for one player alone is not built yet\n";
+    assert!(shown.stdout.contains(reason), "{shown:?}");
+    // A solve from the ranges has nothing to start from.
+    let found = evaluate_turn(&path, "check,bet:50,call", "--from-ranges --json")?.json()?;
+    assert_eq!(found["not_covered"]["reason"], json!("unreached"));
+    // The line that both players take is re-solved safely.
+    let found = evaluate_turn(&path, "check,check", "--turn-line check --json")?.json()?;
+    assert_eq!(
+        found["evaluation"]["reference"]["kind"],
+        json!("safe_resolve")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pack_that_does_not_hold_what_it_states_is_named_as_damaged() -> TestResult {
+    let directory = directory("turn-values-damaged")?;
+    let job_file = job_with_values(&directory)?;
+    let pack = directory.join("valued.pack");
+    result(&generate(&job_file, &pack, "")?)?;
+    let bytes = fs::read(&pack)?;
+    let report = fs::read(with_suffix(&pack, ".report.json"))?;
+    let info = statement(Pack::parse(&bytes)?.manifest().info());
+    let write = |name: &str, bytes: &[u8]| -> TestResult<PathBuf> {
+        let path = directory.join(format!("{name}.pack"));
+        fs::write(&path, bytes)?;
+        fs::write(with_suffix(&path, ".report.json"), &report)?;
+        Ok(path)
+    };
+
+    // The blocks of the values are gone, and the job still states them.
+    // `evaluate` does not fall back to a solve from the ranges.
+    let without = rebuilt(&bytes, &info, |key, block| {
+        (key.kind() != BlockKind::TURN_VALUES).then(|| block.to_vec())
+    })?;
+    let path = write("without", &without)?;
+    let run = evaluate_turn(&path, "check,check", "")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    let damaged = "the pack is damaged: its job states the values at the start of the turn, and \
+                   the block of the node ";
+    assert!(run.stderr.contains(damaged), "{run:?}");
+    assert_eq!(run.stdout, "");
+    // The caller can still ask for a solve from the ranges.
+    let found = evaluate_turn(
+        &path,
+        "check,check",
+        "--turn-line check --from-ranges --json",
+    )?
+    .json()?;
+    assert_eq!(
+        found["evaluation"]["reference"]["kind"],
+        json!("live_solve")
+    );
+
+    // Values that no hand can have, with valid checksums: every value is
+    // a million chips too high. The job has a pot of 100 and stacks of
+    // 150, so a hand is worth 0 to 400 chips.
+    let high = rebuilt(&bytes, &info, |key, block| {
+        if key.kind() != BlockKind::TURN_VALUES {
+            return Some(block.to_vec());
+        }
+        let values = ValueBlock::parse(block).ok()?.decode().ok()?;
+        let values: Vec<f64> = values.iter().map(|value| value + 1e6).collect();
+        ValueBlock::encode(&values, TURN_VALUE_COLUMNS, Precision::Bits16).ok()
+    })?;
+    let path = write("high", &high)?;
+    let run = evaluate_turn(&path, "check,check", "")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert!(
+        run.stderr.contains("the pack is damaged: the value "),
+        "{run:?}"
+    );
+    assert!(
+        run.stderr.contains(" is not from 0 to 400 chips"),
+        "{run:?}"
+    );
+    // `verify` finds them without a new solve.
+    let (run, value) = verify(&path, "--sample 0")?;
+    assert_eq!(run.status, Some(1));
+    let found = problems(&value)?;
+    // One problem for each of the three lines to the turn of each of the
+    // three flops. A flop with a problem does not count for the report.
+    let blocks: Vec<&(String, String)> = found
+        .iter()
+        .filter(|(check, _)| check == "blocks")
+        .collect();
+    assert_eq!(blocks.len(), 9, "{found:?}");
+    for (_, reason) in blocks {
+        assert!(
+            reason.starts_with("values at the start of the turn: the block holds the value "),
+            "{reason}"
+        );
+        assert!(
+            reason.ends_with(", and a value is from 0 to 400 chips"),
+            "{reason}"
+        );
+    }
+    // The pack as it was generated passes.
+    let (run, _) = verify(&pack, "--sample 0")?;
+    assert_eq!(run.status, Some(0));
     Ok(())
 }

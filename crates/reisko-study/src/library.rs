@@ -33,6 +33,35 @@ pub enum StudyError {
         /// The number of values that the pack holds for a hand.
         found: usize,
     },
+    /// The job of the pack states that the pack holds the values at the
+    /// start of the turn, and the pack holds the flop without the block of
+    /// these values for a line. The pack is damaged, or it was not written
+    /// from its job. A live solve does not fall back to a solve from the
+    /// ranges then, because the pack claims more than it holds.
+    #[error(
+        "the pack is damaged: its job states the values at the start of the turn, and the block \
+         of the node {node} is missing"
+    )]
+    MissingTurnValues {
+        /// The number of the node at which the turn card is dealt.
+        node: NodeId,
+    },
+    /// A stored value at the start of the turn is not a value that a hand
+    /// can have: it is not finite, below 0, or above the pot and both
+    /// stacks of the job. The pack is damaged.
+    #[error(
+        "the pack is damaged: the value {value} at the start of the turn at the node {node} is \
+         not from 0 to {limit} chips"
+    )]
+    InvalidTurnValue {
+        /// The number of the node at which the turn card is dealt.
+        node: NodeId,
+        /// The value that the pack holds.
+        value: f64,
+        /// The largest value that a hand can have: the pot and both
+        /// stacks of the job.
+        limit: f64,
+    },
     /// The line of a lock does not lead to a decision of the live solve.
     #[error("the lock {lock} does not name a decision of the turn or the river: {reason:?}")]
     Lock {
