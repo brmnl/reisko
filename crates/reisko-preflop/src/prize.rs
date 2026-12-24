@@ -160,56 +160,19 @@ impl Worth {
             })
             .collect();
         // The whole pot is handed out, so that no chips leave the table.
+        // A taker whose range loses on average takes no part of what a
+        // class of another taker leaves.
         let pot: f64 = paid.iter().sum();
+        let means: Vec<f64> = means.iter().map(|mean| mean.max(0.0)).collect();
         let total: f64 = means.iter().sum();
         let mut values = Vec::with_capacity(takers.len());
         for (index, (&taker, gets)) in takers.iter().zip(gets).enumerate() {
-            let others = total - means[index];
-            let count = f64::from(u8::try_from(takers.len().saturating_sub(1)).unwrap_or(1));
             let mut own = vec![0.0; CLASSES];
             for (class, (value, get)) in own.iter_mut().zip(gets).enumerate() {
                 if !wanted(index, class) {
                     continue;
                 }
-                // What the class does not get goes to the others. A class
-                // that gets more than the pot wins chips that the others
-                // had behind, so the rest is then negative. No stack falls
-                // below zero and no chips are created: a seat loses at
-                // most what it has behind, and what it cannot pay is
-                // carried by the other seats, and at last by the class.
-                // A class that gets less than nothing loses chips from
-                // behind, at most all of them.
-                let get = get.max(-base[taker]);
-                let rest = pot - get;
-                let parts: Vec<f64> = (0..takers.len())
-                    .map(|other| {
-                        if other == index {
-                            0.0
-                        } else if others > 0.0 {
-                            means[other] / others
-                        } else {
-                            1.0 / count
-                        }
-                    })
-                    .collect();
-                let mut finals = base.clone();
-                if rest >= 0.0 {
-                    finals[taker] += get;
-                    for (&seat, part) in takers.iter().zip(&parts) {
-                        finals[seat] += rest * part;
-                    }
-                } else {
-                    let behind: Vec<f64> = takers
-                        .iter()
-                        .enumerate()
-                        .map(|(other, &seat)| if other == index { 0.0 } else { base[seat] })
-                        .collect();
-                    let (losses, unpaid) = losses(-rest, &behind, &parts);
-                    finals[taker] += get - unpaid;
-                    for (&seat, loss) in takers.iter().zip(&losses) {
-                        finals[seat] -= loss;
-                    }
-                }
+                let finals = after_flop(&base, takers, index, *get, pot, &means);
                 *value = self.of(&finals)?[taker];
             }
             values.push(own);
@@ -225,6 +188,63 @@ impl Worth {
         }
         Ok((values, self.of(&finals)?))
     }
+}
+
+/// Returns the chips of every seat after a flop on which one taker gets
+/// `get` chips from the pot.
+///
+/// `base` holds what every seat has behind, `takers` the seats that see
+/// the flop, `index` the place of the taker among them, and `means` what
+/// each taker gets on average, none below 0. What the taker does not get
+/// goes to the others in proportion to their averages. A taker that gets
+/// more than the pot wins chips that the others had behind, and one that
+/// gets less than nothing loses chips from behind. No stack falls below
+/// zero and no chips are created: a seat loses at most what it has behind,
+/// and what it cannot pay is carried by the other seats, and at last by
+/// the taker.
+fn after_flop(
+    base: &[f64],
+    takers: &[usize],
+    index: usize,
+    get: f64,
+    pot: f64,
+    means: &[f64],
+) -> Vec<f64> {
+    let taker = takers[index];
+    let others: f64 = means.iter().sum::<f64>() - means[index];
+    let count = f64::from(u8::try_from(takers.len().saturating_sub(1)).unwrap_or(1));
+    let parts: Vec<f64> = (0..takers.len())
+        .map(|other| {
+            if other == index {
+                0.0
+            } else if others > 0.0 {
+                means[other] / others
+            } else {
+                1.0 / count
+            }
+        })
+        .collect();
+    let get = get.max(-base[taker]);
+    let rest = pot - get;
+    let mut finals = base.to_vec();
+    if rest >= 0.0 {
+        finals[taker] += get;
+        for (&seat, part) in takers.iter().zip(&parts) {
+            finals[seat] += rest * part;
+        }
+    } else {
+        let behind: Vec<f64> = takers
+            .iter()
+            .enumerate()
+            .map(|(other, &seat)| if other == index { 0.0 } else { base[seat] })
+            .collect();
+        let (losses, unpaid) = losses(-rest, &behind, &parts);
+        finals[taker] += get - unpaid;
+        for (&seat, loss) in takers.iter().zip(&losses) {
+            finals[seat] -= loss;
+        }
+    }
+    finals
 }
 
 /// Splits a loss among seats in proportion to `parts`, where no seat loses
@@ -271,6 +291,68 @@ fn losses(loss: f64, behind: &[f64], parts: &[f64]) -> (Vec<f64>, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flop_keeps_every_stack_and_all_chips_for_any_values() {
+        // Stacks, payments and values from a fixed sequence of numbers:
+        // values from below nothing to above all chips, and averages of
+        // the other takers that are 0 or more, as `flop` passes them.
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u32::try_from(state % u64::from(below)).unwrap()
+        };
+        for _ in 0..20_000 {
+            let seats = 2 + next(5);
+            let base: Vec<f64> = (0..seats).map(|_| f64::from(next(12))).collect();
+            let pot = 1.0 + f64::from(next(15));
+            let get = f64::from(next(60)) - 20.0;
+            let means: Vec<f64> = (0..seats)
+                .map(|_| (f64::from(next(9)) - 2.0).max(0.0))
+                .collect();
+            let takers: Vec<usize> = (0..base.len()).collect();
+            let index = usize::try_from(next(seats)).unwrap();
+            let finals = after_flop(&base, &takers, index, get, pot, &means);
+            let before: f64 = base.iter().sum::<f64>() + pot;
+            let after: f64 = finals.iter().sum();
+            assert!(
+                (before - after).abs() < 1e-9,
+                "{base:?} {pot} {get} {means:?}"
+            );
+            assert!(
+                finals.iter().all(|chips| *chips >= -1e-9),
+                "{base:?} {pot} {get} {means:?}: {finals:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_taker_that_loses_on_average_does_not_break_a_tournament() {
+        // Three seats with 3, 10 and 10 chips paid 2 each. The first gets
+        // less than nothing with every hand, which a source of position
+        // values may say. A class of the second that gets nothing, and one
+        // that gets more than the pot, both leave every stack at 0 or more.
+        let worth = Worth::new(&[3, 10, 10], &tournament(&[], &[50.0, 30.0, 20.0])).unwrap();
+        let mut second = vec![3.5; CLASSES];
+        second[0] = 0.0;
+        second[1] = 9.0;
+        let ones = vec![1.0; CLASSES];
+        let (values, seats) = worth
+            .flop(
+                &[2.0, 2.0, 2.0],
+                &[0, 1, 2],
+                &[vec![-0.5; CLASSES], second, vec![3.0; CLASSES]],
+                &[&ones, &ones, &ones],
+                |taker, class| taker == 1 && class < 2,
+            )
+            .unwrap();
+        assert!(values[1][0].is_finite() && values[1][1].is_finite());
+        assert!(values[1][0] < values[1][1]);
+        // What the seats win and lose on average sums to nothing.
+        assert!(seats.iter().sum::<f64>().abs() < 1e-9, "{seats:?}");
+    }
 
     #[test]
     fn a_loss_is_split_without_a_seat_paying_more_than_it_has() {
