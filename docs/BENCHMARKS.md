@@ -196,3 +196,38 @@ under a higher load.
 |---|---|---|
 | Heads-up, 2 to 25 big blinds, chips or ICM, to a millionth of the blinds | Under 1 s | 5 to 11 ms |
 | Three players, 5 to 20 big blinds, 50,000 sampled deals | Under 1 s | 0.15 to 0.4 s in chips, 0.4 to 0.8 s with ICM |
+
+### The sample of deals by the number of seats
+
+A game of three or more players is solved on a sample of deals. The default
+sample grows with the seats: 50,000 deals for three players, 100,000 for
+four, 200,000 for five and 400,000 for six to nine. Measured on 2026-12-24
+with a release build on one thread, with equal stacks of 10 big blinds, no
+ante and chips as the value, under a load average of 8 to 12:
+
+| Seats | Deals | Iterations to the target | Time | Largest gain on 400,000 other deals |
+|---|---|---|---|---|
+| 3 | 50,000 | 20 | 0.2 s | 0.026 big blinds |
+| 4 | 100,000 | 20 | 0.9 s | 0.051 |
+| 5 | 200,000 | 20 | 3.6 s | 0.062 |
+| 6 | 400,000 | 20 | 19 s | 0.083 |
+| 7 | 400,000 | 30 | 57 s | 0.119 |
+| 8 | 400,000 | 40 | 5.2 minutes | 0.153 |
+| 9 | 400,000 | 50 | 16 minutes | 0.174 |
+
+The target is the default: no seat gains more than one hundredth of the
+blinds, 0.015 big blinds, on the deals of the solve. With the 50,000 deals
+of three players, a solve of six or of nine seats did not reach it within
+the default limit of 200 iterations, in 19 seconds and 10 minutes. The
+larger sample needs fewer iterations, so it costs little time.
+
+The last column shows the limit of a sample. A best response that is
+computed on other deals finds a larger gain than the solve states, and the
+gain grows with the seats, because each decision sees a smaller part of the
+deals. It is an upper estimate: that best response is itself fitted to the
+deals it is measured on. More deals reduce it slowly for many seats. With
+six seats it was 0.109 big blinds for 50,000 deals and 0.083 for 400,000.
+The numbers come from a program outside the repository that calls
+`MultiwayGame::solve` and `MultiwayGame::evaluate` with a second seed. The
+test `six_seats_need_the_larger_sample_to_reach_the_target` repeats the
+comparison for six seats.
