@@ -528,7 +528,7 @@ reisko resume packs/button.pack.work --max-flops 100
 |---|---|---|
 | `<JOB>` | required | The job file. Its name has 1 to 230 bytes and no control character or path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
-| `--work <DIR>` | `<PACK>.work` | The work directory. It is not the path of the pack or of its report. |
+| `--work <DIR>` | `<PACK>.work` | The work directory. It is not at or below the path of the pack or of its report, and neither of them lies inside it. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. It replaces `solve.threads` of the job. |
 | `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. |
@@ -538,11 +538,13 @@ reisko resume packs/button.pack.work --max-flops 100
 | `--pretty` | off | Indent the JSON. |
 
 The job is read and checked in full before anything runs, including the
-memory of its largest flop. The path of the pack is checked before anything
+memory of its largest flop. The name of the job file is checked next,
+before any file is created. The path of the pack is checked before anything
 runs too:
 
 - A pack or a report `<PACK>.report.json` that exists is not replaced
-  without `--overwrite`.
+  without `--overwrite`. Anything at the path counts as a file that
+  exists, also a link that leads nowhere.
 - Neither the path of the pack nor that of the report is a directory, and
   the directory of the pack exists.
 - A file can be created next to the pack. For this the file with the
@@ -553,7 +555,16 @@ runs too:
   them, the pack is refused here, before anything is solved. The file is
   created like every temporary file of a run: a file or a link of that
   name is removed first, and no link is followed.
-- The work directory is not at the path of the pack or of its report.
+- The work directory and the pack do not get in the way of each other.
+  The work directory is not at or below the path of the pack or of its
+  report, and neither of the two lies inside the work directory, under any
+  name. `resume` checks the same for its work directory and its `--out`.
+  The paths are compared as the file system resolves them when the command
+  starts: the part of a path that exists with every link followed, and the
+  rest as it is written. A path that goes up with `..` from a directory
+  that does not exist is refused, because where it leads is known only
+  when that directory is there. A link that is put into one of the paths
+  later, while the command runs, is not seen by this check.
 - When the pack is written at the end, a pack or a report that appeared in
   the meantime is not replaced without `--overwrite`, and nothing is
   written. The run then fails, and the work directory keeps the solved
@@ -561,9 +572,10 @@ runs too:
   are two steps, so a file that appears between them is replaced.
 - With `--overwrite`, the pack is written first. The report of the pack
   that was there is replaced or removed only when the new pack is in place,
-  so a pack that could not be replaced keeps its report. A report of the
-  replaced pack never stays next to the new one: it is removed also if the
-  new report cannot be written.
+  so a pack that could not be replaced keeps its report. If the new report
+  cannot be written, the report of the replaced pack is removed, so that it
+  does not stay next to the new pack. A run that is killed between the two
+  files cannot do that: see below.
 
 A file is written under a temporary name and renamed when it is complete.
 A temporary name ends with the number of the process and `.tmp`, and the
@@ -579,18 +591,44 @@ temporary file is removed if writing fails.
   `<PACK>.report.json.<number>.tmp`. `merge` has no work directory and
   writes its temporary files in this way too.
 - A temporary file with the number of the running process is a leftover of
-  an earlier process with that number, and the run replaces it. A file
-  with another number may belong to a run that is alive, and it is never
-  touched.
+  an earlier process with that number, and the run replaces it. Next to
+  the pack, a file with another number may belong to a run that is alive,
+  and it is never touched. Inside the work directory the run holds the
+  lock, so no other run is alive there: when the job is finished, the
+  temporary files of every number are removed with the directory.
 - An error of writing names the path that could not be written: the
   temporary file, or the file that it was to be renamed to. The work
   directory must be writable to finish a job, also if every flop is solved,
   because the pack is written there first.
 
-A run that is killed can leave a temporary file behind: in the work
-directory, or next to the pack in the two cases above and during the check
-of the path. Such a file is never read. It is safe to delete when no run
-uses the pack or the work directory.
+A run that is killed leaves what it had written at that moment:
+
+- A temporary file: in the work directory, or next to the pack in the two
+  cases above and during the check of the path. Such a file is never read.
+  It is safe to delete when no run uses the pack or the work directory.
+- The work directory with the flops that were solved. `resume` goes on
+  from it.
+- With `--overwrite`, the new pack next to the report of the pack that it
+  replaced, if the run is killed between the two files. `verify` then
+  fails, because the report states another job or another date.
+  `reisko resume <WORK> --overwrite` writes both again from the parts,
+  without a solve.
+- The pack without a report, if no report was there before. `resume` with
+  `--overwrite` writes both again in the same way.
+- The complete pack and its report next to the work directory, or to what
+  is left of it, if the run is killed while it removes the directory.
+  `resume` then finishes without a solve, as long as the directory still
+  has its `job.json`. If only the file `lock` is left, `resume` cannot tell
+  which job the directory was for, and says how to check the pack: see
+  [the work directory](#the-work-directory).
+- A work directory with nothing but an empty file `lock`, if the run is
+  killed while it creates the directory. `generate` takes it like an empty
+  directory.
+
+The result is written to standard output when the pack is in place and the
+work directory is removed. If it cannot be written, for example because a
+limit on the size of a file is reached, the exit status is 1, and the pack
+and its report are complete all the same.
 
 Then:
 
@@ -662,30 +700,81 @@ complete. A work directory can be copied to another machine, with all of
 its files.
 
 The file `lock` is the mark of a work directory. A directory is taken as
-one only if it has a regular file `lock` with exactly that line. A link or
-any other kind of file of that name is not opened. The run that creates a
-work directory writes the file, and it does so only in a directory that it
-just made or that is empty. A run writes nothing into a directory that it
-refuses, and it removes files only from a directory with the mark.
+one only if it has a regular file `lock` with exactly that line. The run
+that creates a work directory writes the file, and it does so only in a
+directory that it just made or that is empty. A run writes nothing into a
+directory that it refuses, and it removes files only from a directory with
+the mark.
+
+A run reads `lock`, `state.json`, `job.json` and the parts only if they are
+regular files. A link, a pipe or any other kind of file of such a name is
+not read. For `lock`, `state.json` and `job.json` the directory is then
+refused. A part of another kind counts as damaged, and its flop is solved
+again. The same holds for a part that is larger than a part of the job can
+be: eight bytes for every action of every decision of the flop and each of
+the 1,176 hands, and one mebibyte more. Such a part is not read to its end.
+A directory with the name of a part is the one exception: a part cannot
+take its place, so the run stops before it solves anything, with one line
+that names the directory.
+
+The kind of a file is looked at before the file is opened, and checked
+again on the file that was opened. Nothing is written through a link. The
+two looks are not one step: someone who can change the work directory while
+a run starts can put a pipe at a name in the moment between them. The run
+then waits for a writer of the pipe and holds the lock for as long.
+
+The mark is checked when a run starts. The run then holds the lock file
+open. Before every file that it writes into the directory, and before every
+file that it removes, it checks that the file it holds is still the file
+`lock` of the directory: before `job.json`, before `state.json`, before
+each part, before the pack and, on its own, before the report, which are
+both written inside the directory first. If the directory was moved away,
+removed or exchanged for another one in the meantime, the run stops with
+the exit status 1 and one line that says so, and it writes and removes
+nothing at the path. This check and the write after it are two steps too,
+so an exchange in the moment between them is not seen. The check knows the
+lock file by its number in the file system: a directory whose `lock` is a
+hard link to the lock file of the run passes it. On a system other than
+Unix the check sees only whether a regular file `lock` is there.
 
 One run uses a work directory at a time. A second `generate` or `resume`
-on the same directory ends with the exit status 1 and a message that says
-that the work directory is in use. A run that only looks at a directory
-holds the lock for a moment, so a lock that is held is tried again for
-about a quarter of a second first. The operating system drops the lock
-when a process ends, so a run that was killed leaves no lock behind. The
-file `lock` stays, and by itself it locks nothing.
+on the same directory ends with the exit status 1. Its message depends on
+the moment:
+
+- "the work directory is in use by another run", if the first run goes on.
+  A run that only looks at a directory holds the lock for a moment, so a
+  lock that is held is tried again for about a quarter of a second first.
+- "another run removed the work directory while this run waited for it",
+  if the first run finishes within that quarter of a second.
+- "exists already; give --overwrite to replace it", if the first run has
+  finished and its pack is there.
+- "this job was started before", for a `generate`, if the first run has
+  ended and left the work directory. If the first run was for another job,
+  the message is "the directory holds another job" with the name of that
+  job.
+
+The same holds for two runs that start on a directory with nothing but an
+empty file `lock`: one of them takes the directory, and the other gets one
+of these messages. A work directory that is a link to nothing is not in
+use by anyone: it is refused as a path that is not a work directory.
+
+The operating system drops the lock when a process ends, so a run that was
+killed leaves no lock behind. The file `lock` stays, and by itself it locks
+nothing.
 
 Some file systems have no locks. On such a file system a run writes one
 warning to standard error and goes on without a lock. Then it is for the
 user to see that only one run uses the work directory.
 
 `generate` does not touch a directory that exists. If it is the work
-directory of the same job, the message says to go on with `reisko resume`.
-If it holds another job, the message names that job. There are two
-exceptions:
+directory of the same job, the message says to go on with `reisko resume`
+and gives the command. If it holds another job, the message names that job.
+There are three exceptions:
 
 - A directory that is empty is used as if it were new.
+- A directory with nothing but an empty regular file `lock` is that of a
+  run that was killed between creating the file and writing the mark. It is
+  taken like an empty directory, and the mark is written into the file.
 - A directory with the mark and without `state.json` is that of a run that
   was killed right after its start, or while it removed the directory. It
   holds no solved flop, and `generate` starts the job over in it. Such a
@@ -694,9 +783,35 @@ exceptions:
 
 Every other directory is refused, and nothing in it is touched: a
 directory without the mark, also if it holds a file `job.json`, and a
-directory with the mark and a file that is none of the above. `resume`
-cannot go on without `state.json`. For a directory that `generate` starts
-over in, it says to start the job again with `generate`.
+directory with the mark and a file that is none of the above.
+
+`resume` looks at the path of the pack before it solves anything. If the
+pack and the report of the job are complete there, the job is finished:
+`resume` solves nothing, writes nothing, removes the work directory and
+ends with the exit status 0 and the usual result. This is what a run leaves
+that was killed while it removed its work directory, and what a run with
+`--keep-work` leaves. It holds with `--overwrite` too, and also for a
+directory that has lost its `state.json` on the way and still has its
+`job.json`. With `--strict`, a pack in place that holds a flop above the
+target is an error that says so, and the directory is kept. The pack counts
+as the output of the job if it is a valid pack
+that states the job, the version of the tool and every flop with all of its
+blocks, with the date and the name of the job file of `state.json` if that
+file is there, and if the report next to it agrees with it. The pack is
+read once for this.
+
+Without `state.json` and without the complete pack of the job, `resume`
+cannot go on. For a directory that `generate` starts over in, it says to
+start the job again with `generate`. `generate` does not look for a pack
+that is in place: with `--overwrite` it solves every flop again.
+
+A directory with nothing but its file `lock` does not say which job it was
+for. A run that is stopped at the very end of the removal leaves it next to
+its complete pack, and so does a run that is stopped right after it created
+the directory. If something is at the path of the pack, `resume` does not
+guess: it ends with the exit status 1 and says that the pack may be
+complete, to check it with `reisko verify`, and to remove the directory if
+it is. It removes nothing. `generate` says that the pack exists already.
 
 When a job is finished, the run removes its files from the work directory
 and then the directory. This holds only for a directory with the mark. The
@@ -710,14 +825,20 @@ files of a job are those with these names:
 
 The parts and the temporary files are removed first, then `state.json`,
 then `job.json`, and `lock` last, while the run still holds the lock. A run
-that is killed on the way leaves a directory that `resume` can finish, or
-one that `generate` starts over in.
+that is killed on the way leaves the complete pack and its report, and a
+directory that `resume` finishes without a solve while `job.json` is still
+there. With only `lock` left, `resume` says how to check the pack and that
+the directory can be removed, as described above.
 
 An entry that no run wrote stays, and so does the directory. The same
 holds if a file of the job cannot be removed: the removal stops there. The
 pack is in place by then, so the run succeeds with the exit status 0. It
 writes a warning to standard error that names the entry in the way, and
-the field `work` of the result names the directory that is left.
+the field `work` of the result names the directory that is left. A
+directory that is empty and still cannot be removed stays too, and the
+warning then gives the error of the system. That is so for the current
+directory, as with `--work .`, and for a work directory that is a link to
+a directory.
 
 ### The report
 
@@ -765,11 +886,19 @@ reisko resume packs/button.pack.work
 
 The job, the date and the name of the job file are read from the work
 directory, so the job file is not needed again. Every part is checked in
-full. A part is reported and solved again if it is damaged, if it belongs
-to another flop or to another job, if it states another version of the
-solver or another date than the work directory, or if it holds a block in
-an encoding that this version does not read. A flop that was being solved
-when a run stopped starts again.
+full. A part is reported and solved again if it is damaged, if it is not a
+regular file or too large for a part of the job, if it belongs to another
+flop or to another job, if it states another version of the solver or
+another date than the work directory, or if it holds a block in an encoding
+that this version does not read. A flop that was being solved when a run
+stopped starts again.
+
+A message that says to go on with `resume` gives the whole command. It
+holds `--out <PACK>` if the name of the work directory does not end with
+`.work`, as after `generate --work mywork`, because `resume` cannot tell
+the path of the pack from such a name. The paths in the command are shown
+as they are. A path with a space, or with another character that a shell
+reads in its own way, has to be quoted when the command is typed.
 
 The name of the job file in `state.json` goes into the manifest of the
 pack. A state file whose name is not the name of a file, by the rule for
@@ -801,7 +930,7 @@ reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pac
 | `<JOB>` | required | The job file. |
 | `--parts <COUNT>` | required | The number of parts, at most the number of flops of the job. |
 | `--out-dir <DIR>` | required | The directory for the job files of the parts. It is created if it does not exist. |
-| `--overwrite` | off | Replace job files of parts that exist. |
+| `--overwrite` | off | Replace job files of parts that exist. Anything at the path of a part counts, also a link that leads nowhere. |
 | `--pretty` | off | Indent the JSON. |
 
 A part is a job file: the job with every default filled in and some of its
@@ -812,8 +941,18 @@ job file and the names of its parts follow the rule for the job file of
 directory of the parts, so a part that it writes is never refused for its
 name. The limit of 230 bytes leaves room for the temporary name under which
 a part is written, on a file system whose names have at most 255 bytes. The
-name of a part is longer than that of the job file by the number of the
-part, 17 bytes for up to 9 parts. The flops are
+name of a part is the name of the job file without its extension, then
+`.part-<number>-of-<count>.json`, with the number written in as many digits
+as the count. For a job file that ends with `.json` and up to 9 parts, the
+name of a part is 12 bytes longer than that of the job file: a job file
+with a name of 218 bytes can be split, and one of 219 bytes cannot. With 10
+to 99 parts it is 14 bytes longer.
+
+The parts are written one after another. If writing fails on the way, the
+parts that were written before stay. The same command with `--overwrite`
+writes all of them again.
+
+The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.

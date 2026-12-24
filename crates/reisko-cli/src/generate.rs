@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use reisko_cards::Card;
 use reisko_cli::Job;
 use reisko_job::{FlopError, SolvedFlop};
-use reisko_store::Key;
+use reisko_store::{Key, Pack};
 use serde::{Deserialize, Serialize};
 
 use crate::SCHEMA;
@@ -25,13 +25,11 @@ use crate::cli::{GenerateArgs, ResumeArgs, RunArgs};
 use crate::date;
 use crate::error::CliError;
 use crate::input;
+use crate::packs::{read_report, report_problems};
 use crate::work::{
-    Outcome, Part, SOLVER_VERSION, WorkDir, create_own, flop_name, shown, temporary_path,
-    write_output,
+    Opened, Outcome, Part, SOLVER_VERSION, WORK_SUFFIX, WorkDir, blocks_per_flop, create_own,
+    flop_name, pack_of, part_limit, present, resume_command, shown, temporary_path, write_output,
 };
-
-/// The end of the name of a work directory, after the name of its pack.
-const WORK_SUFFIX: &str = ".work";
 
 /// The end of the name of the report of a pack, after the name of the pack.
 const REPORT_SUFFIX: &str = ".report.json";
@@ -115,60 +113,156 @@ pub(crate) fn generate(args: &GenerateArgs) -> Result<GenerateOutput, CliError> 
         name.push(WORK_SUFFIX);
         PathBuf::from(name)
     });
-    // A work directory at the path of the pack or of its report would be
-    // found when the pack is written, after the solve.
-    for (output, what) in [
-        (&args.out, "pack"),
-        (&report_path(&args.out), "report of the pack"),
-    ] {
-        if same_path(&work, output) {
-            return Err(CliError::Work {
-                path: shown(&work),
-                reason: format!(
-                    "the work directory has the path of the {what}; give another directory with \
-                     --work"
-                ),
-            });
-        }
-    }
-    check_output(&args.out, args.run.overwrite)?;
+    // The name of the job file is checked first, with its own message and
+    // before any file is created.
     let date = args.date.clone().unwrap_or_else(date::today);
-    // The name of the job file is checked with its own message first.
     let job_file = input::file_name(&args.job);
     crate::work::check_job_file(&job_file).map_err(|reason| CliError::Work {
         path: job_file.escape_debug().to_string(),
         reason: format!("{reason}; rename the job file"),
     })?;
     crate::work::check_statement(&job, &args.job, &date)?;
-    let work = WorkDir::create(&work, job, &input::file_name(&args.job), &date)?;
+    check_places(&work, &args.out)?;
+    check_output(&args.out, args.run.overwrite)?;
+    let work = WorkDir::create(&work, job, &job_file, &date, &args.out)?;
     run(&work, &args.out, &args.run)
 }
 
 /// Goes on with a job from its work directory.
 pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
-    let work = WorkDir::open(&args.work)?;
+    let opened = WorkDir::open(&args.work)?;
     let out = match &args.out {
         Some(out) => out.clone(),
         // The work directory of `x.pack` is `x.pack.work` unless another
-        // one was given. The name is the last part of the path, also if a
-        // separator follows it, as the completion of a shell writes it.
-        None => args
-            .work
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(WORK_SUFFIX))
-            .filter(|pack| !pack.is_empty())
-            .map(|pack| args.work.with_file_name(pack))
-            .ok_or_else(|| CliError::Work {
-                path: shown(&args.work),
-                reason: format!(
-                    "the name does not end with {WORK_SUFFIX}; give the path of the pack with \
-                     --out"
-                ),
-            })?,
+        // one was given.
+        None => pack_of(&args.work).ok_or_else(|| CliError::Work {
+            path: shown(&args.work),
+            reason: format!(
+                "the name does not end with {WORK_SUFFIX}; give the path of the pack with --out"
+            ),
+        })?,
+    };
+    check_places(&args.work, &out)?;
+    let work = match opened {
+        Opened::Work(work) => {
+            // The pack of this job can be in place already: a run that was
+            // killed while it removed the work directory left it so.
+            let found = in_place(&work.job, &out).filter(|found| {
+                found.date == work.state.date && found.job_file == work.state.job_file
+            });
+            if let Some(found) = found {
+                return finish_in_place(&work, &out, &args.run, &found);
+            }
+            *work
+        }
+        Opened::Unstarted { lock, job, alone } => {
+            // Without a state, the directory is that of a job whose pack
+            // is written, or that of a job that never got to a flop.
+            let found = job.and_then(|job| Some((in_place(&job, &out)?, job)));
+            let Some((found, job)) = found else {
+                // With nothing but its lock file, the directory does not
+                // say which job it was for. A run that was stopped at the
+                // very end of the removal leaves it next to its pack.
+                if alone && present(&out) {
+                    return Err(CliError::Work {
+                        path: shown(&args.work),
+                        reason: format!(
+                            "the directory holds nothing but its lock file, and {} exists; a \
+                             run may have written that pack and stopped while it removed the \
+                             directory; check the pack with `reisko verify`, and remove the \
+                             directory if the pack is complete",
+                            shown(&out)
+                        ),
+                    });
+                }
+                return Err(WorkDir::start_again(&args.work));
+            };
+            let work = WorkDir::finished(&args.work, lock, *job, &found.job_file, &found.date);
+            return finish_in_place(&work, &out, &args.run, &found);
+        }
     };
     check_output(&out, args.run.overwrite)?;
     run(&work, &out, &args.run)
+}
+
+/// Returns a path as the file system resolves it, also if it does not
+/// exist yet: the part that exists with every link followed, and the rest
+/// as it is written, with `.` taken out. A directory that a run creates is
+/// a real directory, so the rest resolves as it is written.
+///
+/// # Errors
+///
+/// Returns an error for a path that goes up with `..` from a directory that
+/// does not exist. Where such a path leads is known only when the directory
+/// is there, and a link behind it can lead anywhere.
+fn resolved(path: &Path) -> Result<PathBuf, CliError> {
+    use std::path::Component;
+    let written = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut place = PathBuf::new();
+    let mut exists = true;
+    for component in written.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if exists => {
+                place.pop();
+            }
+            Component::ParentDir => {
+                return Err(CliError::Work {
+                    path: shown(path),
+                    reason: String::from(
+                        "the path goes up with `..` from a directory that does not exist; \
+                         write the path without it",
+                    ),
+                });
+            }
+            Component::Normal(name) => {
+                place.push(name);
+                exists = exists && present(&place);
+                if exists && let Ok(real) = fs::canonicalize(&place) {
+                    place = real;
+                }
+            }
+            other => place.push(other),
+        }
+    }
+    Ok(place)
+}
+
+/// Refuses a work directory and a pack that get in the way of each other,
+/// before anything is solved: a work directory at or below the path of the
+/// pack or of its report, and a pack or a report inside the work directory.
+/// The paths are compared as the file system resolves them.
+fn check_places(work: &Path, out: &Path) -> Result<(), CliError> {
+    let place = resolved(work)?;
+    for (output, what) in [
+        (out.to_owned(), "pack"),
+        (report_path(out), "report of the pack"),
+    ] {
+        let output = resolved(&output)?;
+        let reason = if place == output {
+            format!(
+                "the work directory has the path of the {what}; give another directory with \
+                 --work"
+            )
+        } else if place.starts_with(&output) {
+            format!(
+                "the work directory is below the path of the {what}; give another directory \
+                 with --work"
+            )
+        } else if output.starts_with(&place) {
+            format!(
+                "the path of the {what} is inside the work directory; give a path outside of \
+                 it with --out"
+            )
+        } else {
+            continue;
+        };
+        return Err(CliError::Work {
+            path: shown(work),
+            reason,
+        });
+    }
+    Ok(())
 }
 
 /// Refuses to replace a pack or its report that exists, unless that was
@@ -190,7 +284,8 @@ pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> 
             reason: String::from("the path of the report of the pack is a directory"),
         });
     }
-    if !overwrite && let Some(existing) = [out, &report].into_iter().find(|path| path.exists()) {
+    // Any entry at a path counts, also a link that leads nowhere.
+    if !overwrite && let Some(existing) = [out, &report].into_iter().find(|path| present(path)) {
         return Err(CliError::Exists(shown(existing)));
     }
     let parent = out.parent().filter(|parent| !parent.as_os_str().is_empty());
@@ -212,20 +307,6 @@ pub(crate) fn check_output(out: &Path, overwrite: bool) -> Result<(), CliError> 
     })
 }
 
-/// Returns `true` if two paths name the same place. The paths are compared
-/// as they are written, from the current directory, and as the file system
-/// resolves them if both exist.
-fn same_path(first: &Path, second: &Path) -> bool {
-    let written = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    if written(first) == written(second) {
-        return true;
-    }
-    match (fs::canonicalize(first), fs::canonicalize(second)) {
-        (Ok(first), Ok(second)) => first == second,
-        _ => false,
-    }
-}
-
 /// Writes a pack and its report, if there is one, to their paths.
 ///
 /// Without `overwrite`, a pack or a report that appeared since the start of
@@ -236,20 +317,26 @@ fn same_path(first: &Path, second: &Path) -> bool {
 /// next to the new one: it is removed also if the new report cannot be
 /// written.
 pub(crate) fn write_outputs(
-    work: Option<&Path>,
+    work: Option<&WorkDir>,
     out: &Path,
     pack: &[u8],
     report: Option<&str>,
     overwrite: bool,
 ) -> Result<(), CliError> {
     let report_file = report_path(out);
-    if !overwrite && let Some(existing) = [out, &report_file].into_iter().find(|path| path.exists())
+    if !overwrite && let Some(existing) = [out, &report_file].into_iter().find(|path| present(path))
     {
         return Err(CliError::Exists(shown(existing)));
     }
-    write_output(work, out, pack, overwrite)?;
+    // With a work directory, each file goes through it, and the directory
+    // is checked before each of the two.
+    let write = |path: &Path, bytes: &[u8]| match work {
+        Some(work) => work.write_output(path, bytes, overwrite),
+        None => write_output(None, path, bytes, overwrite),
+    };
+    write(out, pack)?;
     let written = match report {
-        Some(report) => write_output(work, &report_file, report.as_bytes(), overwrite),
+        Some(report) => write(&report_file, report.as_bytes()),
         None => Ok(()),
     };
     if overwrite && (report.is_none() || written.is_err()) {
@@ -286,7 +373,7 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
     let threads = threads(args.threads);
     let mut log = Log::new();
 
-    let mut outcomes = parts(work, &mut log);
+    let mut outcomes = parts(work, &mut log)?;
     let found = outcomes.iter().flatten().count();
     log.line(&format!(
         "{}: {}, {found} found in the work directory, {} to solve with {}",
@@ -327,20 +414,51 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
 
     let complete = solved.len() == flops.len();
     let mut written = None;
-    let mut kept = Some(shown(work.path()));
+    let mut removed = false;
     if complete {
-        let (bytes, removed) = finish(work, out, args, &solved, &mut log)?;
-        written = Some((bytes, report_path(out)));
-        if removed {
-            kept = None;
-        }
+        let bytes = write_pack(work, out, args, &solved, &mut log)?;
+        written = Some(bytes);
+        removed = clean_up(work, args, &mut log)?;
     } else {
         log.line(&format!(
-            "the job is not complete; go on with `reisko resume {}`",
-            shown(work.path())
+            "the job is not complete; go on with `{}`",
+            resume_command(work.path(), out)
         ));
     }
+    let done = Done {
+        threads,
+        solved_now,
+        written,
+        removed,
+    };
+    Ok(output(work, out, &solved, &done))
+}
 
+/// What a run did, for its result.
+struct Done {
+    threads: usize,
+    /// The number of flops that this run solved.
+    solved_now: usize,
+    /// The number of bytes of the pack, if the job is complete.
+    written: Option<u64>,
+    /// Whether the work directory was removed.
+    removed: bool,
+}
+
+/// Returns the result of a run.
+fn output(
+    work: &WorkDir,
+    out: &Path,
+    solved: &[([Card; 3], Outcome)],
+    done: &Done,
+) -> GenerateOutput {
+    let job = &work.job;
+    let target = job.solve_options().target();
+    let missed: Vec<String> = solved
+        .iter()
+        .filter(|(_, outcome)| !outcome.converged)
+        .map(|(flop, _)| flop_name(*flop))
+        .collect();
     let shares = (!solved.is_empty()).then(|| Shares {
         target,
         worst: solved
@@ -349,77 +467,209 @@ fn run(work: &WorkDir, out: &Path, args: &RunArgs) -> Result<GenerateOutput, Cli
             .fold(0.0, f64::max),
         mean: solved.iter().map(|(_, done)| done.share).sum::<f64>() / count(solved.len()),
     });
-    Ok(GenerateOutput {
+    GenerateOutput {
         schema: SCHEMA,
         kind: "generate",
         job: job.name().to_owned(),
-        complete,
-        work: kept,
-        pack: written.as_ref().map(|_| shown(out)),
-        report: written.as_ref().map(|(_, report)| shown(report)),
-        pack_bytes: written.as_ref().map(|(bytes, _)| *bytes),
-        threads,
+        complete: done.written.is_some(),
+        work: (!done.removed).then(|| shown(work.path())),
+        pack: done.written.map(|_| shown(out)),
+        report: done.written.map(|_| shown(&report_path(out))),
+        pack_bytes: done.written,
+        threads: done.threads,
         flops: FlopCounts {
-            count: flops.len(),
+            count: job.flops().len(),
             solved: solved.len(),
-            solved_in_this_run: solved_now,
+            solved_in_this_run: done.solved_now,
             missed_target: missed.len(),
             missed,
         },
         exploitability_share: shares,
+    }
+}
+
+/// The complete output of a job that is in place: see [`in_place`].
+struct InPlace {
+    /// The number of bytes of the pack.
+    bytes: u64,
+    /// The date and the name of the job file that the pack states.
+    date: String,
+    job_file: String,
+    /// What the flops reached, in the order of the job, as the report
+    /// says.
+    solved: Vec<([Card; 3], Outcome)>,
+}
+
+/// Looks at the pack and the report at a path, and returns what they hold
+/// if they are the complete output of a job: the pack is valid, it states
+/// the job, this version of the solver and all flops with all blocks, and
+/// the report next to it agrees with it. A run that was killed after it
+/// wrote both left them so.
+///
+/// The pack is read once and nothing is solved. Anything that does not fit
+/// gives `None`, and the files are then treated as any pack at the path.
+fn in_place(job: &Job, out: &Path) -> Option<InPlace> {
+    let regular = |path: &Path| {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+    };
+    let flops = job.flops();
+    let limit = part_limit(job).saturating_mul(u64::try_from(flops.len()).ok()?);
+    if regular(out)?.len() > limit {
+        return None;
+    }
+    regular(&report_path(out))?;
+    let bytes = fs::read(out).ok()?;
+    let pack = Pack::parse(&bytes).ok()?;
+    let info = pack.manifest().info();
+    let same_job = info.settings() == &job.to_value()
+        && info.solver_version() == SOLVER_VERSION
+        && info.license() == job.license()
+        && info.generated_by() == job.generated_by();
+    let complete = pack.entries().len() == flops.len() * blocks_per_flop(job)
+        && crate::packs::unreadable(pack.entries()).is_none();
+    if !same_job || !complete {
+        return None;
+    }
+    let mut shares = Vec::with_capacity(flops.len());
+    for flop in flops {
+        shares.push((*flop, info.exploitability(flop.map(Card::id))?));
+    }
+    let report = read_report(out).ok()??;
+    if !report_problems(&report, job, info, &shares).is_empty() {
+        return None;
+    }
+    let mut solved = Vec::with_capacity(flops.len());
+    for (flop, share) in shares {
+        let name = flop_name(flop);
+        let reported = report.flops.iter().find(|reported| reported.flop == name)?;
+        solved.push((
+            flop,
+            Outcome {
+                iterations: reported.iterations,
+                share,
+                converged: reported.converged,
+            },
+        ));
+    }
+    Some(InPlace {
+        bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        date: info.generated().to_owned(),
+        job_file: info.job().to_owned(),
+        solved,
     })
 }
 
-/// Writes the pack and the report of a job whose flops are all solved, and
-/// removes the work directory unless it is to be kept. Returns the number
-/// of bytes of the pack, and whether the work directory was removed.
-fn finish(
+/// Finishes a job whose pack and report are in place: nothing is solved or
+/// written, and the work directory is removed unless it is to be kept.
+fn finish_in_place(
+    work: &WorkDir,
+    out: &Path,
+    args: &RunArgs,
+    found: &InPlace,
+) -> Result<GenerateOutput, CliError> {
+    let mut log = Log::new();
+    log.line(&format!(
+        "{}: {} and its report are complete; nothing is solved or written",
+        work.job.name(),
+        shown(out)
+    ));
+    if args.strict
+        && let Some((flop, outcome)) = found.solved.iter().find(|(_, outcome)| !outcome.converged)
+    {
+        // The pack is written already, so the message of a strict run
+        // that writes none does not fit.
+        return Err(CliError::Work {
+            path: shown(out),
+            reason: format!(
+                "the pack is complete, and its flop {} reached {} of the pot, above the target \
+                 of {}; with --strict the work directory {} is kept",
+                flop_name(*flop),
+                percent(outcome.share),
+                percent(work.job.solve_options().target()),
+                shown(work.path())
+            ),
+        });
+    }
+    let removed = clean_up(work, args, &mut log)?;
+    let done = Done {
+        threads: threads(args.threads),
+        solved_now: 0,
+        written: Some(found.bytes),
+        removed,
+    };
+    Ok(output(work, out, &found.solved, &done))
+}
+
+/// Removes the work directory of a job whose pack is in place, unless it
+/// is to be kept. Returns whether the directory was removed. A directory
+/// that cannot be removed is a warning that names what is in the way: the
+/// run has done its work.
+///
+/// # Errors
+///
+/// Returns an error if the directory is not the one of this run any more.
+fn clean_up(work: &WorkDir, args: &RunArgs, log: &mut Log) -> Result<bool, CliError> {
+    if args.keep_work {
+        return Ok(false);
+    }
+    let left = work.remove()?;
+    if let Some(reason) = &left {
+        log.line(&format!(
+            "warning: {}: the work directory is left behind: {reason}",
+            shown(work.path())
+        ));
+    }
+    Ok(left.is_none())
+}
+
+/// Writes the pack and the report of a job whose flops are all solved.
+/// Returns the number of bytes of the pack.
+fn write_pack(
     work: &WorkDir,
     out: &Path,
     args: &RunArgs,
     solved: &[([Card; 3], Outcome)],
     log: &mut Log,
-) -> Result<(u64, bool), CliError> {
+) -> Result<u64, CliError> {
     let pack = work.assemble()?;
     let report_text = report_text(work, solved)?;
-    write_outputs(
-        Some(work.path()),
-        out,
-        &pack,
-        Some(&report_text),
-        args.overwrite,
-    )?;
+    // The pack and the report are written inside the work directory first.
+    write_outputs(Some(work), out, &pack, Some(&report_text), args.overwrite)?;
     log.line(&format!(
         "wrote {} with {} bytes and {}",
         shown(out),
         pack.len(),
         shown(&report_path(out))
     ));
-    let bytes = u64::try_from(pack.len()).unwrap_or(u64::MAX);
-    if args.keep_work {
-        return Ok((bytes, false));
-    }
-    // The pack is in place, so the run has done its work. A work directory
-    // that cannot be removed is said and named.
-    let removed = work.remove();
-    if let Err(reason) = &removed {
-        log.line(&format!(
-            "warning: {}: the work directory is left behind: {reason}",
-            shown(work.path())
-        ));
-    }
-    Ok((bytes, removed.is_ok()))
+    Ok(u64::try_from(pack.len()).unwrap_or(u64::MAX))
 }
 
 /// Returns what the work directory holds for every flop of the job, in the
 /// order of the job. A part that cannot be used is reported and counts as
 /// missing.
-fn parts(work: &WorkDir, log: &mut Log) -> Vec<Option<Outcome>> {
+///
+/// # Errors
+///
+/// Returns an error for a directory with the name of a part. The part of
+/// the flop could not be written, so nothing is solved.
+fn parts(work: &WorkDir, log: &mut Log) -> Result<Vec<Option<Outcome>>, CliError> {
     let mut outcomes = Vec::with_capacity(work.job.flops().len());
     for flop in work.job.flops() {
         outcomes.push(match work.part(*flop) {
             Part::Valid(outcome) => Some(outcome),
             Part::Missing => None,
+            Part::Blocked => {
+                return Err(CliError::Work {
+                    path: shown(&work.part_path(*flop)),
+                    reason: format!(
+                        "a directory has the name of the part of the flop {}, so the part \
+                         cannot be written; remove the directory",
+                        flop_name(*flop)
+                    ),
+                });
+            }
             Part::Damaged(reason) => {
                 log.line(&format!(
                     "{}: the part in the work directory cannot be used ({reason}); the flop is \
@@ -430,7 +680,7 @@ fn parts(work: &WorkDir, log: &mut Log) -> Vec<Option<Outcome>> {
             }
         });
     }
-    outcomes
+    Ok(outcomes)
 }
 
 /// Fails if a flop missed the target of the job. Only a strict run asks.
