@@ -8,6 +8,8 @@
 //!   the Independent Chip Model.
 //! - `reisko solve postflop` solves a heads-up subgame that starts on the
 //!   flop, the turn or the river.
+//! - `reisko solve preflop` solves the round before the flop for two to nine
+//!   players. It prints text, or JSON with `--json`.
 //!
 //! The command `estimate` reads a job file and predicts the memory, the
 //! storage and the time of the job on this machine. The command `generate`
@@ -45,6 +47,7 @@ mod output;
 mod packs;
 mod parse;
 mod postflop;
+mod preflop;
 mod pushfold;
 mod split;
 mod verify;
@@ -118,6 +121,10 @@ fn run(command: &Command) -> Result<(), CliError> {
         Command::Solve { spot } => match spot {
             Spot::Pushfold(args) => output::json(&pushfold::solve(args)?, args.output.pretty),
             Spot::Postflop(args) => output::json(&postflop::solve(args)?, args.output.pretty),
+            Spot::Preflop(args) => {
+                let result = preflop::solve(args)?;
+                show(&args.view, &result, || result.text())
+            }
         },
     }
 }

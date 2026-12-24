@@ -16,8 +16,9 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage` and `diff` write text for people. With
-  `--json` or `--pretty` they write JSON like the other commands.
+- `verify`, `inspect`, `coverage`, `diff` and `solve preflop` write text
+  for people. With `--json` or `--pretty` they write JSON like the other
+  commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
@@ -34,7 +35,7 @@ their defaults with `--help`, and a short form with `-h`.
 
 The same arguments give the same output on every run of `solve`. It reads
 no clock and no file. Its only randomness is the seeded sample of deals of a
-push/fold game of three or more players. `estimate` reads its job file, and
+push/fold game or a preflop tree of three or more players. `estimate` reads its job file, and
 it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
 `generate` and `resume` read the clock for the date of the generation,
@@ -163,6 +164,122 @@ estimated 128 bytes per node, is refused in the same way.
 
 A river subgame is small. A flop subgame with wide ranges and raises can
 need many gigabytes and hours. See [the benchmarks](BENCHMARKS.md).
+
+## `reisko solve preflop`
+
+Solves the round before the flop for two to nine players.
+
+The betting tree is built from the table and the raise sizes. A player who
+faces a bet folds, calls or raises. Seats are in the order in which they
+act: with three or more players the first seat is the one after the big
+blind, and the last two seats are the small blind and the big blind. With
+two players the first seat is the small blind.
+
+A tree of two players is solved on the 169 hand classes, and the result
+states its exploitability. A tree of three or more players is solved on a
+seeded sample of deals. Such a game can have many equilibria, so the result
+states what each seat could gain by deviating.
+
+```sh
+# Two players with 20 big blinds each.
+reisko solve preflop --stack 2000
+
+# The decision of the big blind after a raise, as JSON.
+reisko solve preflop --stack 2000 --line raise --json
+
+# Three players with unequal stacks on 20,000 sampled deals, with four threads.
+reisko solve preflop --stacks 1500,2500,4000 --deals 20000 --seed 1 --threads 4
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--stack <CHIPS>` | required | The stack of every seat in chips, before blinds and antes are posted. In place of `--stacks`. |
+| `--stacks <LIST>` | required | The stacks of the seats in the order in which they act. Two to nine whole numbers separated by commas. In place of `--stack`. |
+| `--players <COUNT>` | 2, or the number of stacks | The number of players, from 2 to 9. |
+| `--small-blind <CHIPS>` | 50 | The small blind in chips. |
+| `--big-blind <CHIPS>` | 100 | The big blind in chips. |
+| `--ante <CHIPS>` | 0 | The ante that every seat posts. |
+| `--straddle <CHIPS>` | none | A straddle that the first seat posts. It is larger than the big blind and needs three or more players. The first seat then acts last. |
+| `--limp` | off | Allow a call of the big blind before anyone has raised. |
+| `--open-sizes <LIST>` | 2.5 | The sizes of an open raise, as multiples of the bet that is raised. Numbers above 1 separated by commas, or `none`. An open of 2.5 over a big blind of 100 is a raise to 250. |
+| `--three-bet-sizes <LIST>` | 3 | The sizes of a 3-bet, in the same form. |
+| `--four-bet-sizes <LIST>` | 2.3 | The sizes of a 4-bet. After a 4-bet the only raise is an all-in. |
+| `--per-caller <NUMBER>` | 1 | What a raise grows by for every player who already called, as a multiple of the bet that is raised. |
+| `--no-all-in` | off | Do not offer an all-in next to the sized raises at every decision. A sized raise that the stack does not cover is an all-in in any case. |
+| `--max-nodes <COUNT>` | 2000000 | The largest number of nodes of the tree. A larger tree is refused. |
+| `--payouts <LIST>` | none | Prizes of a tournament, starting with first place. With payouts a stack is worth its prize equity under the Independent Chip Model, and the values of the result are in the unit of the payouts. |
+| `--other-stacks <LIST>` | none | Stacks of the tournament players who are not in the hand, in chips. Needs `--payouts`. |
+| `--position-edge <SHARE>` | 0 | A setting of the model for a flop of two players: the share of the equity that the player out of position gives up, from 0 to 1. |
+| `--rake <RATE>` | 0 | A setting of the model: the share of a pot that reaches the flop that the house takes, from 0 to 1. |
+| `--rake-cap <CHIPS>` | no cap | The largest rake in chips. Needs `--rake`. |
+| `--target <BLINDS>` | 0.001 for two players, 0.01 for more | The target in big blinds: the exploitability for two players, and the largest gain of a seat from deviating for more. |
+| `--max-iterations <COUNT>` | 5000 for two players, 300 for more | Largest number of iterations. |
+| `--deals <COUNT>` | 50000 | Number of sampled deals. Only for three or more players. |
+| `--seed <NUMBER>` | 0 | Seed of the sample of deals. Only for three or more players. |
+| `--threads <COUNT>` | 1 | Number of threads, from 1 to 1,024. The result does not depend on it. Only for three or more players. |
+| `--memory-limit <SIZE>` | 2GiB | Largest memory of the solve, as a number of bytes with an optional unit as for `solve postflop`. A solve that needs more is refused before it starts. Only for three or more players. |
+| `--line <ACTIONS>` | none | Show the decision after these actions and no other. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The raise sizes are those of every seat. The library takes sizes per seat,
+and this command does not offer that yet. `--deals`, `--seed`, `--threads`
+and `--memory-limit` are rejected for two players, whose solver does not
+use them. A table that is not valid, a tree above `--max-nodes` and a solve
+above `--memory-limit` are reported in one line, with the exit status 1.
+
+### Lines that reach the flop
+
+A line ends with a fold, with a showdown after an all-in, or on the flop. A
+fold and a showdown are settled exactly. A flop is valued by the equity
+model of `reisko-values`: each hand gets the share of the pot that it wins
+at a showdown against the ranges of the other players, with the settings
+`--position-edge`, `--rake` and `--rake-cap`. This is a model and not a
+solution. It knows nothing of the betting after the flop, in which strong
+ranges and position win more than their equity.
+
+The result says how the ends of the lines were valued: the numbers of
+lines that are exact, solved and modeled, and one word for the flops.
+`none` means that no line reaches the flop, as in a tree with all-in and
+fold only. `modeled` means that the flops are valued by the model. The
+exploitability and the gains of a result are exact within the model.
+Values from a library of packs are not offered by this command yet.
+
+### The text
+
+```text
+table: 2 players, stacks 2000 2000, blinds 50/100
+raises: open 2.5, 3-bet 3, 4-bet 2.3, 1 per caller; all-in on, limping off
+tree: 23 nodes, 8 decisions; the lines end in 8 folds, 4 showdowns and 3 flops
+solver: the 169 hand classes; 50 iterations, target of 0.001 big blinds reached
+values by seat in chips: -12.843 12.843
+gains from deviating by seat: 0.091 0.067; exploitability, the mean of the two gains: 0.079
+leaves: 12 exact, 0 solved, 3 modeled; the flops are valued by the equity model, which is a model and not a solution
+decisions: for each action the share of all hands that take it, and the hand classes that take it more than half of the time
+node 0, line -: seat 0 acts, pot 150
+  fold          48.0 percent  J4s-J2s, T6s-T2s, 95s-92s, 85s-82s, 75s-72s, 64s-62s, 52s+, 42s+, 32s, Q4o-Q2o, J7o-J2o, T8o-T2o, 92o+, 82o+, 72o+, 62o+, 52o+, 42o+, 32o
+  raise:250     31.3 percent  66+, A9s+, K2s+, QTs+, Q8s-Q2s, J7s-J5s, KTo-K2o, QTo-Q5o, J9o-J8o
+  all_in:2000   20.7 percent  55-22, A8s-A2s, Q9s, J8s+, T7s+, 96s+, 86s+, 76s, 65s, A2o+, KJo+, QJo, JTo, T9o
+7 more decisions are not shown; show one with --line, such as --line raise:250, or all of them with --json
+```
+
+- A value is what a seat wins or loses per hand on average, in chips, or
+  in prize equity with `--payouts`. A gain is what a seat could win more by
+  switching to its best strategy while the others keep theirs.
+- An action is written as in a line: `fold`, `check`, `call`, `raise:250`
+  or `all_in:2000`. The number is the chips that the bet of the player
+  totals after the action.
+- For each action the text states the share of all 1,326 hands that take
+  it, and in range notation the hand classes that take it more than half
+  of the time. A class that mixes three actions evenly is in no range. The
+  JSON has the frequency of every action for every class.
+- A tree can have many decisions. The text shows the first decision of
+  each seat: the decisions that only folds lead to. Its last line says how
+  many decisions are not shown. `--line` shows one other decision, and
+  `--json` writes all of them.
+
+A line for `--line` is the actions from the start of the hand, separated by
+commas. The chips of a raise or an all-in are needed only if the decision
+has more than one such action.
 
 ## Job files
 
@@ -1079,6 +1196,103 @@ The example is shortened where it shows `"..."`.
 
 The entries of a path have the fields `action` and `amount` with the same
 meaning as those of an action.
+
+### Preflop
+
+The result of `reisko solve preflop --stack 2000 --line raise --pretty`,
+with the lists shortened:
+
+```json
+{
+  "schema": 1,
+  "kind": "preflop",
+  "settings": {
+    "stacks": [2000, 2000],
+    "small_blind": 50,
+    "big_blind": 100,
+    "ante": 0,
+    "straddle": null,
+    "limp": false,
+    "all_in": true,
+    "open_sizes": [2.5],
+    "three_bet_sizes": [3.0],
+    "four_bet_sizes": [2.3],
+    "per_caller": 1.0,
+    "max_nodes": 2000000,
+    "payouts": null,
+    "other_stacks": [],
+    "position_edge": 0.0,
+    "rake": 0.0,
+    "rake_cap": null,
+    "target": 0.001,
+    "max_iterations": 5000,
+    "deals": null,
+    "seed": null
+  },
+  "tree": { "nodes": 23, "decisions": 8, "folds": 8, "showdowns": 4, "flops": 3 },
+  "report": {
+    "solver": "classes",
+    "iterations": 50,
+    "converged": true,
+    "unit": "chips",
+    "values": [-12.842681028553345, 12.842681028553288],
+    "gains": [0.09123012710008638, 0.06736361770698096],
+    "exploitability": 0.07929687240353367,
+    "leaves": { "exact": 12, "solved": 0, "modeled": 3 },
+    "flop_values": "modeled"
+  },
+  "hands": ["AA", "AKs", "AQs", "..."],
+  "decisions": [
+    {
+      "node": 2,
+      "seat": 1,
+      "line": [{ "action": "raise", "amount": 250 }],
+      "pot": 350,
+      "actions": [
+        { "action": "fold", "amount": null },
+        { "action": "call", "amount": null },
+        { "action": "raise", "amount": 750 },
+        { "action": "all_in", "amount": 2000 }
+      ],
+      "frequencies": [
+        [5.824111822947003e-6, 5.8241118229470055e-6, "..."],
+        [5.824111822947003e-6, 5.8241118229470055e-6, "..."],
+        [0.025945300885844274, 0.0016969794856227921, "..."],
+        [0.9740430508905098, 0.9982913722907314, "..."]
+      ],
+      "values": [
+        [-100.0, -100.0, "..."],
+        [176.06728318054172, 84.49976861573873, "..."],
+        [530.7399567872784, 254.43948137829528, "..."],
+        [539.9129655707775, 269.0103327447554, "..."]
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `settings` | The settings that the result depends on, with the defaults filled in. `payouts` is `null` when a stack is worth its chips. `rake_cap` is `null` for a rake without a cap. `deals` and `seed` are `null` for two players. The number of threads and the memory limit do not change the result and are not listed. |
+| `tree` | The number of nodes of the betting tree, and how many of them are decisions, folds, showdowns and flops. |
+| `report.solver` | `classes` for two players, who are solved on the 169 hand classes, and `sample` for three or more, who are solved on sampled deals. |
+| `report.iterations`, `report.converged` | The iterations that were run, and whether the target was reached. |
+| `report.unit` | `chips`, or `prize_equity` with `--payouts`. It is the unit of the values, the gains and the exploitability. |
+| `report.values` | What each seat wins or loses per hand on average. |
+| `report.gains` | What each seat gains by switching to its best strategy while the others keep theirs. |
+| `report.exploitability` | For two players the mean of the two gains. For three or more players the largest gain. |
+| `report.leaves` | How the ends of the lines were valued: `exact` for folds and showdowns, `solved` for flops valued by solved play, `modeled` for flops valued by a model. |
+| `report.flop_values` | `none` if no line reaches the flop, `modeled` if the flops are valued by the equity model. `solved` and `mixed` are for sources of values that this command does not offer yet. |
+| `hands` | The names of the 169 hand classes, in the order of the frequencies and the values. |
+| `decisions[]` | Every decision of the tree in the order of its nodes, or the one decision of `--line`. |
+| `decisions[].node`, `.seat`, `.pot` | The number of the node, the seat that acts, and the chips in the pot with the antes. |
+| `decisions[].line` | The actions that lead to the decision from the start of the hand. `amount` is the chips that the bet of the player totals after a raise or an all-in, and `null` for the other actions. |
+| `decisions[].actions` | The actions of the decision, in the order of the tree. |
+| `decisions[].frequencies` | One list per action: how often each hand class takes the action. The frequencies of a class sum to one over the actions. |
+| `decisions[].values` | One list per action: the value of the action for each hand class, in the unit of the report. It is what the player wins or loses on average from the start of the hand, with the blinds and antes that the player posted counted as lost. |
+
+A result with every decision of a large tree is large: 169 frequencies and
+169 values for every action of every decision.
 
 ### Estimate
 
