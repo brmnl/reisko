@@ -5,7 +5,7 @@ use reisko_cards::Card;
 use reisko_cfr::{Discount, DiscountFactors};
 use reisko_tree::{Action, NodeId, NodeKind, Position};
 
-use crate::hands::{Hands, Removal, fold_values, showdown_values};
+use crate::hands::{Hands, Removal, TRAIL, fold_values, showdown_values};
 use crate::store::{Block, Rounding, Store};
 use crate::{PostflopError, Subgame};
 
@@ -223,6 +223,11 @@ pub struct Solver {
     pending: Option<DiscountFactors>,
     /// The decisions with a fixed strategy, by node and board.
     locked: BTreeSet<(NodeId, usize)>,
+    /// For every node, the working memory that a walk below it needs. See
+    /// [`stack_lens`].
+    stack_lens: Vec<usize>,
+    /// The working memory of the iterations.
+    work: Workspace,
 }
 
 impl Solver {
@@ -300,7 +305,14 @@ impl Solver {
             offset
         });
         let root = Store::zeroed(subgame.storage(), root_len.fixed, root_len.weight_fixed);
+        let hands = subgame.hands[0].len().max(subgame.hands[1].len());
+        let cards = subgame
+            .contexts
+            .first()
+            .map_or(0, |start| start.children.len());
         Solver {
+            stack_lens: stack_lens(&steps, hands, cards),
+            work: Workspace::default(),
             subgame,
             discount,
             steps,
@@ -367,6 +379,7 @@ impl Solver {
         Plan {
             subgame: &self.subgame,
             steps: &self.steps,
+            stack_lens: &self.stack_lens,
             threads: self.threads,
             choice: self.choice,
             pending: self.pending,
@@ -384,13 +397,14 @@ impl Solver {
                 let plan = Plan {
                     subgame: &self.subgame,
                     steps: &self.steps,
+                    stack_lens: &self.stack_lens,
                     threads: self.threads,
                     choice: self.choice,
                     pending: self.pending,
                     iteration: self.iterations,
                     locked: &self.locked,
                 };
-                plan.update_root(&mut self.root, &mut self.branches, player);
+                plan.update_root(&mut self.root, &mut self.branches, &mut self.work, player);
             }
             // The discount of this iteration is applied when the next one
             // updates the stored values. Until then they are too large by
@@ -686,7 +700,11 @@ impl Solver {
                 Step::Chance { .. } => {
                     let next = *contexts.get(depth + 1)?;
                     let card = plan.dealt_card(*contexts.get(depth)?, next);
-                    reach = without(&reach, hands, card);
+                    for (reach, &mask) in reach.iter_mut().zip(&hands.masks) {
+                        if mask & card != 0 {
+                            *reach = 0.0;
+                        }
+                    }
                     depth += 1;
                 }
                 Step::Decision { .. } | Step::Fold(_) | Step::Showdown(_) => {}
@@ -722,7 +740,7 @@ impl Solver {
         let board = self.subgame.contexts[context].dealt;
         let mut solved = Vec::with_capacity(targets.len() * own.len());
         for &target in targets {
-            let below = plan.walk(store, branches, (target, context), player, &reach);
+            let below = plan.walk_from(store, branches, (target, context, player), &reach);
             let below = if best_response {
                 below.best
             } else {
@@ -1096,6 +1114,7 @@ struct Pair {
 pub(crate) struct Plan<'a> {
     subgame: &'a Subgame,
     steps: &'a [Step],
+    stack_lens: &'a [usize],
     threads: usize,
     choice: Option<Offset>,
     pending: Option<DiscountFactors>,
@@ -1119,14 +1138,11 @@ impl Plan<'_> {
         }
     }
 
-    /// Returns the factor that the discount of the last iteration applies
-    /// to a stored regret.
-    fn regret_discount(&self, regret: f32) -> f64 {
-        match self.pending {
-            Some(factors) if regret > 0.0 => factors.positive,
-            Some(factors) => factors.negative,
-            None => 1.0,
-        }
+    /// Returns the factors that the discount of the last iteration applies
+    /// to a stored regret above 0 and to any other stored regret.
+    fn regret_discounts(&self) -> (f64, f64) {
+        self.pending
+            .map_or((1.0, 1.0), |factors| (factors.positive, factors.negative))
     }
 
     /// Returns the factor that the discount of the last iteration applies
@@ -1135,23 +1151,37 @@ impl Plan<'_> {
         self.pending.map_or(1.0, |factors| factors.strategy)
     }
 
+    /// Returns the length of the stacks of a walk from the root: the values
+    /// at the root and what the visits take.
+    fn stack_len(&self) -> usize {
+        let hands = &self.subgame.hands;
+        2 * hands[0].len().max(hands[1].len()) + self.stack_lens.first().copied().unwrap_or(0)
+    }
+
     /// One CFR update of a player from the start of the subgame.
     ///
     /// In a re-solve one player first chooses for each hand between a fixed
     /// value and playing the subgame. The choice is a decision with two
     /// actions, stored behind the decisions of the starting street.
-    fn update_root(&self, root: &mut Store, branches: &mut [Store], player: Position) {
+    fn update_root(
+        &self,
+        root: &mut Store,
+        branches: &mut [Store],
+        work: &mut Workspace,
+        player: Position,
+    ) {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
+        work.prepare(self.stack_len(), self.threads);
+        let (playing, stack) = work.main.split_at_mut(own.len());
+        let mut fork = Fork {
+            stores: branches,
+            stacks: &mut work.threads,
+        };
+        let at = (0, 0, player);
         let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice) else {
-            self.update(
-                root,
-                Some(branches),
-                (0, 0),
-                player,
-                &own.weights,
-                &other.weights,
-            );
+            let reach = (own.weights.as_slice(), other.weights.as_slice());
+            self.update(root, Some(&mut fork), at, reach, playing, stack);
             return;
         };
         let hands = fixed.values.len();
@@ -1168,30 +1198,21 @@ impl Plan<'_> {
         if player != fixed.player {
             // The other player comes to the subgame with the hands that
             // play.
-            self.update(
-                root,
-                Some(branches),
-                (0, 0),
-                player,
-                &own.weights,
-                &scaled(&other.weights),
-            );
+            let reach_other = scaled(&other.weights);
+            let reach = (own.weights.as_slice(), reach_other.as_slice());
+            self.update(root, Some(&mut fork), at, reach, playing, stack);
             return;
         }
-        let playing = self.update(
-            root,
-            Some(branches),
-            (0, 0),
-            player,
-            &scaled(&own.weights),
-            &other.weights,
-        );
+        let reach_own = scaled(&own.weights);
+        let reach = (reach_own.as_slice(), other.weights.as_slice());
+        self.update(root, Some(&mut fork), at, reach, playing, stack);
         // The fixed value counts against the hands of the other player that
         // fit the hand, like every value of an update.
         let removal = Removal::new(other, &other.weights);
         let ending: Vec<f64> = (0..hands)
             .map(|hand| fixed.values[hand] * removal.compatible(own, hand, &other.weights))
             .collect();
+        let (positive, negative) = self.regret_discounts();
         root.regrets.modify(
             range.numbers.clone(),
             self.rounding(0, player, false),
@@ -1200,8 +1221,8 @@ impl Plan<'_> {
                     let value = end[hand] * ending[hand] + play[hand] * playing[hand];
                     for (action, below) in [ending[hand], playing[hand]].into_iter().enumerate() {
                         let regret = &mut regrets[action * hands + hand];
-                        let kept = f64::from(*regret) * self.regret_discount(*regret);
-                        *regret = narrow(kept + below - value);
+                        let discount = if *regret > 0.0 { positive } else { negative };
+                        *regret = narrow(f64::from(*regret) * discount + below - value);
                     }
                 }
             },
@@ -1224,8 +1245,9 @@ impl Plan<'_> {
     fn walk_root(&self, root: &Store, branches: &[Store], player: Position) -> Pair {
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
+        let at = (0, 0, player);
         let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice) else {
-            return self.walk(root, Some(branches), (0, 0), player, &other.weights);
+            return self.walk_from(root, Some(branches), at, &other.weights);
         };
         let hands = fixed.values.len();
         let strategy = normalized(&root.sums.read(&choice_block(offset, hands)), 2, hands);
@@ -1237,9 +1259,9 @@ impl Plan<'_> {
                 .zip(play)
                 .map(|(weight, probability)| weight * probability)
                 .collect();
-            return self.walk(root, Some(branches), (0, 0), player, &reach);
+            return self.walk_from(root, Some(branches), at, &reach);
         }
-        let mut pair = self.walk(root, Some(branches), (0, 0), player, &other.weights);
+        let mut pair = self.walk_from(root, Some(branches), at, &other.weights);
         let removal = Removal::new(other, &other.weights);
         for hand in 0..hands {
             let ending = fixed.values[hand] * removal.compatible(own, hand, &other.weights);
@@ -1287,75 +1309,106 @@ impl Plan<'_> {
         1.0 / f64::from(cards.max(1))
     }
 
-    /// Calls `work` with every branch store and its index, on the configured
-    /// number of threads. Returns the results in the order of the branches.
-    fn fan_out<S: Send, R: Send, W>(&self, branches: &mut [S], work: W) -> Vec<R>
-    where
-        W: Fn(&mut S, usize) -> R + Sync,
-    {
-        let threads = self.threads.min(branches.len()).max(1);
-        if threads == 1 {
-            return branches
-                .iter_mut()
-                .enumerate()
-                .map(|(index, store)| work(store, index))
-                .collect();
+    /// Deals the next card of a board: adds the values below every next
+    /// card and scales them by the probability of a card.
+    ///
+    /// `at` is the board and the player. `values` gets the values of the
+    /// player, as one list with a value for every hand or as two such
+    /// lists. `visit` writes the values below one next card that is solved.
+    /// It gets a store, the index of the card, the place for the values and
+    /// a stack.
+    ///
+    /// The first card after the start has one store per card, in `fork`,
+    /// and the configured number of threads share the cards. The values
+    /// below all cards are kept until the threads are done, and are added
+    /// up in the order of the cards. So the result does not depend on the
+    /// number of threads. A later card works with `store`, card by card.
+    fn deal<S: Send>(
+        &self,
+        store: &mut S,
+        fork: Option<&mut Fork<'_, S>>,
+        at: (usize, Position),
+        values: &mut [f64],
+        stack: &mut [f64],
+        visit: impl Fn(&mut S, usize, &mut [f64], &mut [f64]) + Sync,
+    ) {
+        let (context, player) = at;
+        let count = self.subgame.contexts[context].children.len();
+        let width = values.len();
+        values.fill(0.0);
+        if count == 0 || width == 0 {
+            return;
         }
-        let count = branches.len();
-        let size = count.div_ceil(threads);
-        let work = &work;
-        thread::scope(|scope| {
-            let handles: Vec<_> = branches
-                .chunks_mut(size)
-                .enumerate()
-                .map(|(chunk, stores)| {
-                    scope.spawn(move || {
-                        stores
-                            .iter_mut()
-                            .enumerate()
-                            .map(|(index, store)| work(store, chunk * size + index))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            let mut results = Vec::with_capacity(count);
-            for handle in handles {
-                match handle.join() {
-                    Ok(part) => results.extend(part),
-                    Err(panic) => std::panic::resume_unwind(panic),
+        if let Some(fork) = fork {
+            let (rows, stack) = stack.split_at_mut(count * width);
+            let threads = self.threads.min(count).min(fork.stacks.len());
+            if threads > 1 {
+                let size = count.div_ceil(threads);
+                let visit = &visit;
+                thread::scope(|scope| {
+                    let chunks = fork
+                        .stores
+                        .chunks_mut(size)
+                        .zip(rows.chunks_mut(size * width));
+                    for ((chunk, (stores, rows)), stack) in
+                        chunks.enumerate().zip(&mut *fork.stacks)
+                    {
+                        scope.spawn(move || {
+                            let rows = stores.iter_mut().zip(rows.chunks_exact_mut(width));
+                            for (index, (store, below)) in rows.enumerate() {
+                                visit(store, chunk * size + index, below, stack);
+                            }
+                        });
+                    }
+                });
+            } else {
+                let rows = fork.stores.iter_mut().zip(rows.chunks_exact_mut(width));
+                for (index, (store, below)) in rows.enumerate() {
+                    visit(store, index, below, stack);
                 }
             }
-            results
-        })
+            for (index, below) in rows.chunks_exact_mut(width).enumerate() {
+                self.add_below((context, index, player), below, values);
+            }
+        } else {
+            let (below, stack) = stack.split_at_mut(width);
+            for index in 0..count {
+                visit(store, index, below, stack);
+                self.add_below((context, index, player), below, values);
+            }
+        }
+        let probability = self.deal_probability(context);
+        for value in values {
+            *value *= probability;
+        }
     }
 
-    /// Adds the values below every next card and scales them by the
-    /// probability of a card. `below` holds the values of a player for every
-    /// next card that is solved.
+    /// Adds the values below one next card of a board to the values of the
+    /// board. `at` is the board, the index of the card among the next cards
+    /// that are solved, and the player. `below` and `values` hold one or two
+    /// lists with a value for every hand of the player.
     ///
     /// A card that is not solved has the values of the card that stands for
     /// it, with the hands renamed by the symmetry between the two. This
     /// holds because the reach of both players is symmetric too: the
     /// strategies start symmetric and every update keeps them so. See
     /// [`Plan::even_out`].
-    fn merge(&self, context: usize, player: Position, mut below: Vec<Vec<f64>>) -> Vec<f64> {
+    fn add_below(&self, at: (usize, usize, Position), below: &mut [f64], values: &mut [f64]) {
+        let (context, index, player) = at;
         let own = &self.subgame.hands[player.index()];
         let current = &self.subgame.contexts[context];
-        let mut values = vec![0.0; own.len()];
-        for ((&next, below), members) in current
-            .children
-            .iter()
-            .zip(&mut below)
-            .zip(&current.members)
-        {
+        let card = self.dealt_card(context, current.children[index]);
+        let lists = below
+            .chunks_exact_mut(own.len())
+            .zip(values.chunks_exact_mut(own.len()));
+        for (below, values) in lists {
             // A hand that holds the card is not dealt on this board.
-            let card = self.dealt_card(context, next);
             for (below, &mask) in below.iter_mut().zip(&own.masks) {
                 if mask & card != 0 {
                     *below = 0.0;
                 }
             }
-            for &(_, symmetry) in members {
+            for &(_, symmetry) in &current.members[index] {
                 if symmetry == 0 {
                     for (value, below) in values.iter_mut().zip(below.iter()) {
                         *value += below;
@@ -1368,72 +1421,37 @@ impl Plan<'_> {
                 }
             }
         }
-        let probability = self.deal_probability(context);
-        for value in &mut values {
-            *value *= probability;
-        }
-        values
     }
 
-    /// Returns the value of a showdown for every hand of a player. Before
+    /// Computes the value of a showdown for every hand of a player. Before
     /// the river the remaining cards are dealt first.
     fn showdown(
         &self,
-        context: usize,
-        player: Position,
+        at: (usize, Position),
         payoffs: [f64; 3],
         reach_other: &[f64],
-    ) -> Vec<f64> {
-        let own = &self.subgame.hands[player.index()];
-        let other = &self.subgame.hands[player.opponent().index()];
+        values: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        let (context, player) = at;
         if let Some(sweeps) = &self.subgame.contexts[context].sweeps {
-            let mut values = vec![0.0; own.len()];
-            showdown_values(payoffs, &sweeps[player.index()], reach_other, &mut values);
-            return values;
+            showdown_values(payoffs, &sweeps[player.index()], reach_other, values, stack);
+            return;
         }
-        let below: Vec<Vec<f64>> = self.subgame.contexts[context]
-            .children
-            .iter()
-            .map(|&next| {
-                let card = self.dealt_card(context, next);
-                self.showdown(next, player, payoffs, &without(reach_other, other, card))
-            })
-            .collect();
-        self.merge(context, player, below)
-    }
-
-    /// Returns the value of a terminal node for every hand of a player, or
-    /// `None` if the node is not terminal.
-    fn terminal(
-        &self,
-        node: NodeId,
-        context: usize,
-        player: Position,
-        reach_other: &[f64],
-    ) -> Option<Vec<f64>> {
-        match &self.steps[node] {
-            Step::Fold(payoffs) => {
-                let own = &self.subgame.hands[player.index()];
-                let other = &self.subgame.hands[player.opponent().index()];
-                let mut values = vec![0.0; own.len()];
-                fold_values(
-                    payoffs[player.index()],
-                    own,
-                    other,
-                    reach_other,
-                    &mut values,
-                );
-                Some(values)
-            }
-            Step::Showdown(payoffs) => {
-                Some(self.showdown(context, player, payoffs[player.index()], reach_other))
-            }
-            Step::Decision { .. } | Step::Chance { .. } => None,
-        }
+        let other = &self.subgame.hands[player.opponent().index()];
+        let nexts = &self.subgame.contexts[context].children;
+        let visit = |(): &mut (), index: usize, below: &mut [f64], stack: &mut [f64]| {
+            let (kept, stack) = stack.split_at_mut(other.len());
+            let card = self.dealt_card(context, nexts[index]);
+            without(reach_other, other, card, kept);
+            self.showdown((nexts[index], player), payoffs, kept, below, stack);
+        };
+        self.deal(&mut (), None, at, values, stack, visit);
     }
 
     /// Gives every hand the value of the lowest hand among the hands that
-    /// a symmetry of the board maps it to.
+    /// a symmetry of the board maps it to. `values` holds one or two lists
+    /// with a value for every hand of the player.
     ///
     /// These hands are in the same situation, so their values are equal up
     /// to rounding. Making them equal bit for bit keeps regrets, strategies
@@ -1442,9 +1460,12 @@ impl Plan<'_> {
     /// that a card takes over from an equivalent card would no longer fit.
     fn even_out(&self, context: usize, player: Position, values: &mut [f64]) {
         if let Some(lowest) = &self.subgame.contexts[context].lowest {
-            for (hand, &low) in lowest[player.index()].iter().enumerate() {
-                if low != hand {
-                    values[hand] = values[low];
+            let lowest = &lowest[player.index()];
+            for values in values.chunks_exact_mut(lowest.len().max(1)) {
+                for (hand, &low) in lowest.iter().enumerate() {
+                    if low != hand {
+                        values[hand] = values[low];
+                    }
                 }
             }
         }
@@ -1455,44 +1476,43 @@ impl Plan<'_> {
     fn update(
         &self,
         store: &mut Store,
-        branches: Option<&mut [Store]>,
-        at: (NodeId, usize),
-        player: Position,
-        reach_own: &[f64],
-        reach_other: &[f64],
-    ) -> Vec<f64> {
-        let mut values = self.update_node(store, branches, at, player, reach_own, reach_other);
-        self.even_out(at.1, player, &mut values);
-        values
+        fork: Option<&mut Fork<'_, Store>>,
+        at: (NodeId, usize, Position),
+        reach: (&[f64], &[f64]),
+        values: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        self.update_node(store, fork, at, reach, values, stack);
+        self.even_out(at.1, at.2, values);
     }
 
-    /// Returns the values of every hand of a player below a node on a board.
-    /// See [`Plan::walk_node`].
-    fn walk(
+    /// Computes the values of every hand of a player below a node on a
+    /// board. See [`Plan::walk_node`].
+    fn walk<'s>(
         &self,
-        store: &Store,
-        branches: Option<&[Store]>,
-        at: (NodeId, usize),
-        player: Position,
+        store: &mut &'s Store,
+        fork: Option<&mut Fork<'_, &'s Store>>,
+        at: (NodeId, usize, Position),
         reach_other: &[f64],
-    ) -> Pair {
-        let mut pair = self.walk_node(store, branches, at, player, reach_other);
-        self.even_out(at.1, player, &mut pair.average);
-        self.even_out(at.1, player, &mut pair.best);
-        pair
+        pair: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        self.walk_node(store, fork, at, reach_other, pair, stack);
+        self.even_out(at.1, at.2, pair);
     }
 
     /// Stores the result of an update of a decision of the player: the
     /// regret of every action and the strategy that was played.
     ///
     /// `at` is the block of the decision, the board and the player. `values`
-    /// holds the value of every action and the value of the node, per hand.
-    /// `mixed` holds the strategy and the reach of the player.
+    /// holds the value of every action, action by action, and the value of
+    /// the node, per hand. `mixed` holds the strategy and the reach of the
+    /// player.
     fn record(
         &self,
         store: &mut Store,
         at: (Block, usize, Position),
-        values: (&[Vec<f64>], &[f64]),
+        values: (&[f64], &[f64]),
         mixed: (&[f64], &[f64]),
     ) {
         let (range, context, player) = at;
@@ -1501,15 +1521,20 @@ impl Plan<'_> {
         let hands = values.len();
         // Plain loops over the hands of one action, so that the compiler
         // can work on several hands at once. The discount of the last
-        // iteration is applied to the stored values on the way.
+        // iteration is applied to the stored values on the way. The
+        // closures hold the factors themselves, not references to them.
+        let (positive, negative) = self.regret_discounts();
         store.regrets.modify(
             range.numbers.clone(),
             self.rounding(context, player, false),
-            |regrets| {
-                for (regrets, below) in regrets.chunks_exact_mut(hands).zip(action_values) {
+            move |regrets| {
+                let rows = regrets
+                    .chunks_exact_mut(hands)
+                    .zip(action_values.chunks_exact(hands));
+                for (regrets, below) in rows {
                     for ((regret, below), value) in regrets.iter_mut().zip(below).zip(values) {
-                        let kept = f64::from(*regret) * self.regret_discount(*regret);
-                        *regret = narrow(kept + below - value);
+                        let discount = if *regret > 0.0 { positive } else { negative };
+                        *regret = narrow(f64::from(*regret) * discount + below - value);
                     }
                 }
             },
@@ -1517,7 +1542,7 @@ impl Plan<'_> {
         let discount = self.sum_discount();
         store
             .sums
-            .modify(&range, self.rounding(context, player, true), |sums| {
+            .modify(&range, self.rounding(context, player, true), move |sums| {
                 let rows = sums
                     .chunks_exact_mut(hands)
                     .zip(strategy.chunks_exact(hands));
@@ -1533,27 +1558,27 @@ impl Plan<'_> {
 
     /// One CFR update of a player below a node on a board.
     ///
-    /// `at` is the node and the board context. `store` holds the values of
-    /// the street of the node. `branches` holds the stores of the branches
-    /// while the visit is still on the starting street.
+    /// `at` is the node, the board context and the player. `store` holds
+    /// the values of the street of the node. `fork` holds the stores of the
+    /// branches while the visit is still on the starting street.
     ///
-    /// `reach_own` and `reach_other` hold, per hand, the range weight times
-    /// the probability that the player's own actions lead to the node. Hands
-    /// that contain a dealt card have a reach of 0. Returns the
-    /// counterfactual value of every hand of the player.
+    /// `reach` holds, per hand of the player and per hand of the other
+    /// player, the range weight times the probability that the own actions
+    /// of that player lead to the node. Hands that contain a dealt card have
+    /// a reach of 0. `values` gets the counterfactual value of every hand of
+    /// the player. `stack` is the working memory of the visit and of the
+    /// visits below it.
     fn update_node(
         &self,
         store: &mut Store,
-        mut branches: Option<&mut [Store]>,
-        at: (NodeId, usize),
-        player: Position,
-        reach_own: &[f64],
-        reach_other: &[f64],
-    ) -> Vec<f64> {
-        let (node, context) = at;
-        if let Some(values) = self.terminal(node, context, player, reach_other) {
-            return values;
-        }
+        mut fork: Option<&mut Fork<'_, Store>>,
+        at: (NodeId, usize, Position),
+        reach: (&[f64], &[f64]),
+        values: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        let (node, context, player) = at;
+        let (reach_own, reach_other) = reach;
         let own_hands = &self.subgame.hands[player.index()];
         let other_hands = &self.subgame.hands[player.opponent().index()];
         let (acting, children, offset) = match &self.steps[node] {
@@ -1564,122 +1589,132 @@ impl Plan<'_> {
             } => (*player, children, *offset),
             Step::Chance { child } => {
                 let nexts = &self.subgame.contexts[context].children;
-                let visit = |store: &mut Store, index: usize| {
-                    let next = nexts[index];
-                    let card = self.dealt_card(context, next);
-                    self.update(
-                        store,
-                        None,
-                        (*child, next),
-                        player,
-                        &without(reach_own, own_hands, card),
-                        &without(reach_other, other_hands, card),
-                    )
-                };
-                let below = match branches {
-                    // The first card after the start: one store per card.
-                    Some(branches) => self.fan_out(branches, visit),
-                    // A later card: all cards share the store of the branch.
-                    None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
-                };
-                return self.merge(context, player, below);
+                let visit =
+                    |store: &mut Store, index: usize, below: &mut [f64], stack: &mut [f64]| {
+                        let card = self.dealt_card(context, nexts[index]);
+                        let (kept_own, stack) = stack.split_at_mut(own_hands.len());
+                        let (kept_other, stack) = stack.split_at_mut(other_hands.len());
+                        without(reach_own, own_hands, card, kept_own);
+                        without(reach_other, other_hands, card, kept_other);
+                        let at = (*child, nexts[index], player);
+                        self.update(store, None, at, (kept_own, kept_other), below, stack);
+                    };
+                return self.deal(store, fork, (context, player), values, stack, visit);
             }
-            Step::Fold(_) | Step::Showdown(_) => return Vec::new(),
+            Step::Fold(payoffs) => {
+                let payoff = payoffs[player.index()];
+                return fold_values(payoff, own_hands, other_hands, reach_other, values);
+            }
+            Step::Showdown(payoffs) => {
+                let payoffs = payoffs[player.index()];
+                return self.showdown((context, player), payoffs, reach_other, values, stack);
+            }
         };
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
         let range = self.range(offset, context, actions, hands);
+        let (strategy, stack) = stack.split_at_mut(actions * hands);
+        let (scaled, stack) = stack.split_at_mut(hands);
         // A locked decision plays its fixed strategy and learns nothing.
         let locked = !self.locked.is_empty() && self.locked.contains(&(node, context));
-        let strategy = if locked {
-            normalized(&store.sums.read(&range), actions, hands)
+        if locked {
+            proportional(&store.sums.read(&range), f64::from, strategy, scaled);
         } else {
-            matched(&store.regrets.read(range.numbers.clone()), actions, hands)
-        };
+            let regrets = store.regrets.read(range.numbers.clone());
+            proportional(&regrets, positive_part, strategy, scaled);
+        }
+        values.fill(0.0);
 
         if acting != player {
             // The other player acts: their strategy scales their reach.
-            let mut values = vec![0.0; reach_own.len()];
-            for (action, &child) in children.iter().enumerate() {
-                let probabilities = &strategy[action * hands..(action + 1) * hands];
-                let reach: Vec<f64> = reach_other
-                    .iter()
-                    .zip(probabilities)
-                    .map(|(reach, probability)| reach * probability)
-                    .collect();
-                let below = self.update(
-                    store,
-                    branches.as_deref_mut(),
-                    (child, context),
-                    player,
-                    reach_own,
-                    &reach,
-                );
-                for (value, below) in values.iter_mut().zip(below) {
+            let (below, stack) = stack.split_at_mut(values.len());
+            for (&child, probabilities) in children.iter().zip(strategy.chunks_exact(hands)) {
+                scale(reach_other, probabilities, scaled);
+                let at = (child, context, player);
+                let reach = (reach_own, &*scaled);
+                self.update(store, fork.as_deref_mut(), at, reach, below, stack);
+                for (value, below) in values.iter_mut().zip(below.iter()) {
                     *value += below;
                 }
             }
-            return values;
+            return;
         }
 
-        let mut values = vec![0.0; hands];
-        let mut action_values = Vec::with_capacity(actions);
-        for (action, &child) in children.iter().enumerate() {
-            let probabilities = &strategy[action * hands..(action + 1) * hands];
-            let reach: Vec<f64> = reach_own
-                .iter()
-                .zip(probabilities)
-                .map(|(reach, probability)| reach * probability)
-                .collect();
-            let below = self.update(
-                store,
-                branches.as_deref_mut(),
-                (child, context),
-                player,
-                &reach,
-                reach_other,
-            );
-            for ((value, below), probability) in values.iter_mut().zip(&below).zip(probabilities) {
+        let (action_values, stack) = stack.split_at_mut(actions * hands);
+        let rows = strategy
+            .chunks_exact(hands)
+            .zip(action_values.chunks_exact_mut(hands));
+        for (&child, (probabilities, below)) in children.iter().zip(rows) {
+            scale(reach_own, probabilities, scaled);
+            let at = (child, context, player);
+            let reach = (&*scaled, reach_other);
+            self.update(store, fork.as_deref_mut(), at, reach, below, stack);
+            for ((value, below), probability) in
+                values.iter_mut().zip(below.iter()).zip(probabilities)
+            {
                 *value += below * probability;
             }
-            action_values.push(below);
         }
         if !locked {
             self.record(
                 store,
                 (range, context, player),
-                (&action_values, &values),
-                (&strategy, reach_own),
+                (action_values, values),
+                (strategy, reach_own),
             );
         }
-        values
     }
 
-    /// Returns the counterfactual values of every hand of a player below a
-    /// node on a board when the other player follows the average strategy:
-    /// the values when the player follows the average strategy too, and the
-    /// values when the player follows a best response.
-    ///
-    /// Both sets of values see the same reach of the other player, so they
-    /// are equal at terminal nodes and differ only through the player's own
-    /// decisions.
-    ///
-    /// `at`, `store` and `branches` are as in [`Plan::update_node`].
-    fn walk_node(
+    /// Returns the values of every hand of a player below a node on a
+    /// board, from a walk with working memory of its own. See
+    /// [`Plan::walk_node`].
+    fn walk_from(
         &self,
         store: &Store,
         branches: Option<&[Store]>,
-        at: (NodeId, usize),
-        player: Position,
+        at: (NodeId, usize, Position),
         reach_other: &[f64],
     ) -> Pair {
-        let (node, context) = at;
-        if let Some(values) = self.terminal(node, context, player, reach_other) {
-            return Pair {
-                best: values.clone(),
-                average: values,
-            };
+        let hands = self.subgame.hands[at.2.index()].len();
+        let len = 2 * hands + self.stack_lens.get(at.0).copied().unwrap_or(0);
+        let threads = if branches.is_some() { self.threads } else { 1 };
+        let mut work = Workspace::new(len, threads);
+        let (pair, stack) = work.main.split_at_mut(2 * hands);
+        let mut stores: Vec<&Store> = branches.unwrap_or_default().iter().collect();
+        let mut fork = branches.is_some().then_some(Fork {
+            stores: &mut stores,
+            stacks: &mut work.threads,
+        });
+        self.walk(&mut &*store, fork.as_mut(), at, reach_other, pair, stack);
+        let (average, best) = pair.split_at(hands);
+        Pair {
+            average: average.to_vec(),
+            best: best.to_vec(),
         }
+    }
+
+    /// Computes the counterfactual values of every hand of a player below a
+    /// node on a board when the other player follows the average strategy.
+    ///
+    /// `pair` gets two lists with a value for every hand of the player: the
+    /// values when the player follows the average strategy too, and behind
+    /// them the values when the player follows a best response.
+    ///
+    /// Both lists see the same reach of the other player, so they are equal
+    /// at terminal nodes and differ only through the player's own
+    /// decisions.
+    ///
+    /// `at`, `store`, `fork` and `stack` are as in [`Plan::update_node`].
+    fn walk_node<'s>(
+        &self,
+        store: &mut &'s Store,
+        mut fork: Option<&mut Fork<'_, &'s Store>>,
+        at: (NodeId, usize, Position),
+        reach_other: &[f64],
+        pair: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        let (node, context, player) = at;
         let own = &self.subgame.hands[player.index()];
         let other = &self.subgame.hands[player.opponent().index()];
         let (acting, children, offset) = match &self.steps[node] {
@@ -1690,113 +1725,67 @@ impl Plan<'_> {
             } => (*player, children, *offset),
             Step::Chance { child } => {
                 let nexts = &self.subgame.contexts[context].children;
-                let visit = |store: &Store, index: usize| {
-                    let next = nexts[index];
-                    let card = self.dealt_card(context, next);
-                    self.walk(
-                        store,
-                        None,
-                        (*child, next),
-                        player,
-                        &without(reach_other, other, card),
-                    )
-                };
-                let below: Vec<Pair> = match branches {
-                    Some(branches) => {
-                        let mut stores: Vec<&Store> = branches.iter().collect();
-                        self.fan_out(&mut stores, |store, index| visit(store, index))
-                    }
-                    None => (0..nexts.len()).map(|index| visit(store, index)).collect(),
-                };
-                let (average, best) = below
-                    .into_iter()
-                    .map(|pair| (pair.average, pair.best))
-                    .unzip();
-                return Pair {
-                    average: self.merge(context, player, average),
-                    best: self.merge(context, player, best),
-                };
+                let visit =
+                    |store: &mut &'s Store, index: usize, below: &mut [f64], stack: &mut [f64]| {
+                        let (kept, stack) = stack.split_at_mut(other.len());
+                        let card = self.dealt_card(context, nexts[index]);
+                        without(reach_other, other, card, kept);
+                        let at = (*child, nexts[index], player);
+                        self.walk(store, None, at, kept, below, stack);
+                    };
+                return self.deal(store, fork, (context, player), pair, stack, visit);
             }
-            Step::Fold(_) | Step::Showdown(_) => {
-                return Pair {
-                    average: Vec::new(),
-                    best: Vec::new(),
-                };
+            Step::Fold(payoffs) => {
+                let (average, best) = pair.split_at_mut(own.len());
+                fold_values(payoffs[player.index()], own, other, reach_other, average);
+                return best.copy_from_slice(average);
+            }
+            Step::Showdown(payoffs) => {
+                let (average, best) = pair.split_at_mut(own.len());
+                let payoffs = payoffs[player.index()];
+                self.showdown((context, player), payoffs, reach_other, average, stack);
+                return best.copy_from_slice(average);
             }
         };
         let hands = self.subgame.hands[acting.index()].len();
-        let actions = children.len();
-        let block = self.range(offset, context, actions, hands);
-        let strategy = normalized(&store.sums.read(&block), actions, hands);
+        let block = self.range(offset, context, children.len(), hands);
+        let (strategy, stack) = stack.split_at_mut(children.len() * hands);
+        let (scaled, stack) = stack.split_at_mut(hands);
+        proportional(&store.sums.read(&block), f64::from, strategy, scaled);
+        let (below, stack) = stack.split_at_mut(pair.len());
 
         if acting != player {
-            let mut pair = Pair {
-                average: vec![0.0; own.len()],
-                best: vec![0.0; own.len()],
-            };
-            for (action, &child) in children.iter().enumerate() {
-                let probabilities = &strategy[action * hands..(action + 1) * hands];
-                let reach: Vec<f64> = reach_other
-                    .iter()
-                    .zip(probabilities)
-                    .map(|(reach, probability)| reach * probability)
-                    .collect();
-                let below = self.walk(store, branches, (child, context), player, &reach);
-                for (value, below) in pair.average.iter_mut().zip(below.average) {
-                    *value += below;
-                }
-                for (value, below) in pair.best.iter_mut().zip(below.best) {
+            pair.fill(0.0);
+            for (&child, probabilities) in children.iter().zip(strategy.chunks_exact(hands)) {
+                scale(reach_other, probabilities, scaled);
+                let at = (child, context, player);
+                self.walk(store, fork.as_deref_mut(), at, scaled, below, stack);
+                for (value, below) in pair.iter_mut().zip(below.iter()) {
                     *value += below;
                 }
             }
-            return pair;
+            return;
         }
 
-        self.walk_own(
-            store,
-            branches,
-            at,
-            player,
-            reach_other,
-            (children, &strategy),
-        )
-    }
-
-    /// Returns the values of every hand of a player at a decision of that
-    /// player, from the values below each action. `mixed` holds the
-    /// children and the average strategy of the decision.
-    fn walk_own(
-        &self,
-        store: &Store,
-        branches: Option<&[Store]>,
-        at: (NodeId, usize),
-        player: Position,
-        reach_other: &[f64],
-        mixed: (&[NodeId], &[f64]),
-    ) -> Pair {
-        let (node, context) = at;
-        let (children, strategy) = mixed;
-        let hands = self.subgame.hands[player.index()].len();
+        // The values of the player at a decision of that player, from the
+        // values below each action.
         let locked = !self.locked.is_empty() && self.locked.contains(&(node, context));
-        let mut pair = Pair {
-            average: vec![0.0; hands],
-            best: vec![if locked { 0.0 } else { f64::NEG_INFINITY }; hands],
-        };
-        for (action, &child) in children.iter().enumerate() {
-            let below = self.walk(store, branches, (child, context), player, reach_other);
-            let probabilities = &strategy[action * hands..(action + 1) * hands];
-            for ((value, below), probability) in pair
-                .average
-                .iter_mut()
-                .zip(below.average)
-                .zip(probabilities)
+        let (average, best) = pair.split_at_mut(hands);
+        average.fill(0.0);
+        best.fill(if locked { 0.0 } else { f64::NEG_INFINITY });
+        for (&child, probabilities) in children.iter().zip(strategy.chunks_exact(hands)) {
+            let at = (child, context, player);
+            self.walk(store, fork.as_deref_mut(), at, reach_other, below, stack);
+            let (below_average, below_best) = below.split_at(hands);
+            for ((value, below), probability) in
+                average.iter_mut().zip(below_average).zip(probabilities)
             {
                 *value += below * probability;
             }
             if locked {
                 // A locked decision is not the player's to change.
                 for ((value, below), probability) in
-                    pair.best.iter_mut().zip(below.best).zip(probabilities)
+                    best.iter_mut().zip(below_best).zip(probabilities)
                 {
                     *value += below * probability;
                 }
@@ -1804,11 +1793,10 @@ impl Plan<'_> {
             }
             // A hand on a board is an information set of its own, so the
             // best response picks the best action hand by hand.
-            for (value, below) in pair.best.iter_mut().zip(below.best) {
+            for (value, &below) in best.iter_mut().zip(below_best) {
                 *value = value.max(below);
             }
         }
-        pair
     }
 }
 
@@ -1821,13 +1809,18 @@ fn choice_block(offset: Offset, hands: usize) -> Block {
     }
 }
 
-/// Returns a copy of the reach with 0 for every hand that contains the card.
-fn without(reach: &[f64], hands: &Hands, card: u64) -> Vec<f64> {
-    reach
-        .iter()
-        .zip(&hands.masks)
-        .map(|(&reach, &mask)| if mask & card == 0 { reach } else { 0.0 })
-        .collect()
+/// Copies the reach, with 0 for every hand that contains the card.
+fn without(reach: &[f64], hands: &Hands, card: u64, kept: &mut [f64]) {
+    for ((kept, &reach), &mask) in kept.iter_mut().zip(reach).zip(&hands.masks) {
+        *kept = if mask & card == 0 { reach } else { 0.0 };
+    }
+}
+
+/// Multiplies the reach of every hand by the probability of an action.
+fn scale(reach: &[f64], probabilities: &[f64], scaled: &mut [f64]) {
+    for ((scaled, reach), probability) in scaled.iter_mut().zip(reach).zip(probabilities) {
+        *scaled = reach * probability;
+    }
 }
 
 /// Stores a value as a 32-bit float.
@@ -1839,53 +1832,228 @@ pub(crate) fn narrow(value: f64) -> f32 {
     value as f32
 }
 
+/// Returns the weight of an accumulated regret in the current strategy: the
+/// regret if it is positive, and 0 otherwise.
+fn positive_part(regret: f32) -> f64 {
+    f64::from(regret).max(0.0)
+}
+
 /// Returns the current strategy from accumulated regrets, by action and then
 /// by hand: each action in proportion to its positive regret, or all actions
 /// equally if no regret is positive.
 fn matched(regrets: &[f32], actions: usize, hands: usize) -> Vec<f64> {
-    proportional(regrets, actions, hands, |regret| f64::from(regret).max(0.0))
+    let mut strategy = vec![0.0; actions * hands];
+    proportional(regrets, positive_part, &mut strategy, &mut vec![0.0; hands]);
+    strategy
 }
 
 /// Returns the average strategy from strategy sums, by action and then by
 /// hand.
 fn normalized(sums: &[f32], actions: usize, hands: usize) -> Vec<f64> {
-    proportional(sums, actions, hands, f64::from)
+    let mut strategy = vec![0.0; actions * hands];
+    proportional(sums, f64::from, &mut strategy, &mut vec![0.0; hands]);
+    strategy
 }
 
+/// Computes a strategy from stored numbers, by action and then by hand:
+/// each action of a hand in proportion to the weight of its stored number,
+/// or all actions equally if no weight of the hand is positive.
+///
+/// `totals` is working memory with one number for every hand.
 fn proportional(
     stored: &[f32],
-    actions: usize,
-    hands: usize,
     weight: impl Fn(f32) -> f64,
-) -> Vec<f64> {
+    strategy: &mut [f64],
+    totals: &mut [f64],
+) {
+    let hands = totals.len().max(1);
+    let mut actions = 0_usize;
     let mut uniform = 0.0;
-    for _ in 0..actions {
+    for _ in stored.chunks_exact(hands) {
+        actions += 1;
         uniform += 1.0;
     }
     let uniform = 1.0 / uniform;
+    // The usual numbers of actions have a loop of their own, in which the
+    // compiler knows the number of actions.
+    match actions {
+        2 => by_hand::<2>(stored, weight, strategy, (hands, uniform)),
+        3 => by_hand::<3>(stored, weight, strategy, (hands, uniform)),
+        4 => by_hand::<4>(stored, weight, strategy, (hands, uniform)),
+        5 => by_hand::<5>(stored, weight, strategy, (hands, uniform)),
+        6 => by_hand::<6>(stored, weight, strategy, (hands, uniform)),
+        _ => by_action(stored, weight, strategy, (totals, uniform)),
+    }
+}
+
+/// Computes a strategy action by action, for any number of actions. See
+/// [`proportional`]. `rest` holds the working memory and the share of an
+/// action of a hand without a positive weight.
+fn by_action(
+    stored: &[f32],
+    weight: impl Fn(f32) -> f64,
+    strategy: &mut [f64],
+    rest: (&mut [f64], f64),
+) {
+    let (totals, uniform) = rest;
+    let hands = totals.len().max(1);
     // Plain loops over the hands of one action, so that the compiler can
     // work on several hands at once.
-    let mut totals = vec![0.0; hands];
+    totals.fill(0.0);
     for row in stored.chunks_exact(hands) {
         for (total, &value) in totals.iter_mut().zip(row) {
             *total += weight(value);
         }
     }
     // One division per hand instead of one per hand and action.
-    for total in &mut totals {
+    for total in totals.iter_mut() {
         *total = if *total > 0.0 { 1.0 / *total } else { 0.0 };
     }
-    let mut strategy = Vec::with_capacity(actions * hands);
-    for row in stored.chunks_exact(hands) {
-        strategy.extend(row.iter().zip(&totals).map(|(&value, &inverse)| {
-            if inverse > 0.0 {
-                weight(value) * inverse
-            } else {
-                uniform
-            }
-        }));
+    let rows = stored
+        .chunks_exact(hands)
+        .zip(strategy.chunks_exact_mut(hands));
+    for (row, shares) in rows {
+        for ((share, &value), &inverse) in shares.iter_mut().zip(row).zip(totals.iter()) {
+            // The product is computed for every hand and kept where the
+            // hand has a positive weight, so that the loop does not branch.
+            let scaled = weight(value) * inverse;
+            *share = if inverse > 0.0 { scaled } else { uniform };
+        }
     }
-    strategy
+}
+
+/// Computes a strategy hand by hand, for a decision with `A` actions. See
+/// [`proportional`]. `rest` holds the number of hands and the share of an
+/// action of a hand without a positive weight.
+///
+/// A hand gets the same additions, the same division and the same
+/// multiplications in the same order as in [`by_action`], so the result is
+/// the same to the last bit. The division is the slow step. Here the
+/// processor works on the sums and the shares of the next hands while a
+/// division runs, which it cannot do when all divisions follow each other.
+fn by_hand<const A: usize>(
+    stored: &[f32],
+    weight: impl Fn(f32) -> f64,
+    strategy: &mut [f64],
+    rest: (usize, f64),
+) {
+    let (hands, uniform) = rest;
+    let mut rows = stored.chunks_exact(hands);
+    let rows: [&[f32]; A] = std::array::from_fn(|_| rows.next().unwrap_or_default());
+    let mut shares = strategy.chunks_exact_mut(hands);
+    let mut shares: [&mut [f64]; A] = std::array::from_fn(|_| shares.next().unwrap_or_default());
+    // Rows of one known length are read and written without a check.
+    let lengths = rows.iter().map(|row| row.len());
+    let hands = lengths
+        .chain(shares.iter().map(|row| row.len()))
+        .fold(hands, usize::min);
+    let rows = rows.map(|row| &row[..hands]);
+    let mut shares = shares.each_mut().map(|row| &mut row[..hands]);
+    for hand in 0..hands {
+        let mut total = 0.0;
+        for row in rows {
+            total += weight(row[hand]);
+        }
+        let inverse = if total > 0.0 { 1.0 / total } else { 0.0 };
+        for (row, shares) in rows.iter().zip(shares.iter_mut()) {
+            let scaled = weight(row[hand]) * inverse;
+            shares[hand] = if inverse > 0.0 { scaled } else { uniform };
+        }
+    }
+}
+
+/// The working memory of the iterations.
+///
+/// A visit of a node works on vectors with a number for every hand: a
+/// strategy, a reach, the values below every action. It splits them off a
+/// stack, a list of numbers that is allocated once, and the visits below it
+/// get the rest of the stack. So with full storage an iteration allocates
+/// nothing per node. Compact storage still unpacks the numbers of a
+/// decision into a new list.
+#[derive(Debug, Default)]
+pub(crate) struct Workspace {
+    /// The stack of the thread that starts a walk.
+    main: Vec<f64>,
+    /// A stack for every thread that works on the branches. Empty with one
+    /// thread.
+    threads: Vec<Vec<f64>>,
+}
+
+impl Workspace {
+    /// Returns working memory with stacks of `len` numbers for the given
+    /// number of threads.
+    fn new(len: usize, threads: usize) -> Workspace {
+        let mut work = Workspace::default();
+        work.prepare(len, threads);
+        work
+    }
+
+    /// Makes every stack at least `len` numbers long, for the given number
+    /// of threads.
+    fn prepare(&mut self, len: usize, threads: usize) {
+        self.threads
+            .resize_with(if threads > 1 { threads } else { 0 }, Vec::new);
+        for stack in std::iter::once(&mut self.main).chain(&mut self.threads) {
+            if stack.len() < len {
+                // A new list of zeros, not a longer one: the system hands
+                // out its memory only where a walk writes to it.
+                *stack = vec![0.0; len];
+            }
+        }
+    }
+}
+
+/// A copy of a solver starts without working memory. The memory is
+/// allocated again when the copy runs.
+impl Clone for Workspace {
+    fn clone(&self) -> Workspace {
+        Workspace::default()
+    }
+}
+
+/// What a visit on the starting street holds for the first dealt card: the
+/// store of every branch, and a stack for every thread that works on the
+/// branches.
+struct Fork<'a, S> {
+    stores: &'a mut [S],
+    stacks: &'a mut [Vec<f64>],
+}
+
+/// Returns, for every node, how many numbers a walk below the node takes
+/// from its stack at most. `hands` is the larger number of hands of the two
+/// players, and `cards` the number of first cards that are solved.
+///
+/// A decision takes its strategy, a reach and the values below its actions.
+/// A dealt card takes two reaches and the values below a card. The first
+/// card takes the values below every card instead, because threads share
+/// the cards. A showdown takes two vectors for each card that is still
+/// dealt, and the trail of a sweep. Values are counted twice: a walk for
+/// the exploitability carries two lists of them.
+fn stack_lens(steps: &[Step], hands: usize, cards: usize) -> Vec<usize> {
+    fn fill(steps: &[Step], node: NodeId, sizes: (usize, usize), lens: &mut [usize]) -> usize {
+        let (hands, cards) = sizes;
+        let len = match &steps[node] {
+            Step::Decision { children, .. } => {
+                let below = children
+                    .iter()
+                    .map(|&child| fill(steps, child, sizes, lens));
+                (2 * children.len() + 3) * hands + below.max().unwrap_or(0)
+            }
+            // Below the first card every card takes one list of values.
+            Step::Chance { child } => {
+                (2 * cards + 3) * hands + fill(steps, *child, (hands, 0), lens)
+            }
+            Step::Fold(_) => 0,
+            Step::Showdown(_) => 4 * hands + TRAIL,
+        };
+        lens[node] = len;
+        len
+    }
+    let mut lens = vec![0; steps.len()];
+    if !steps.is_empty() {
+        fill(steps, 0, (hands, cards), &mut lens);
+    }
+    lens
 }
 
 #[cfg(test)]
@@ -1893,6 +2061,37 @@ mod tests {
     use reisko_tree::{BetTree, Street, TreeConfig};
 
     use super::*;
+
+    #[test]
+    fn a_strategy_is_the_same_hand_by_hand_and_action_by_action() {
+        // Stored numbers of both signs, zeros of both signs, and hands
+        // without a positive number.
+        let hands = 37;
+        let number = |index: usize| {
+            let wave = f32::from(u16::try_from(index * 7919 % 1000).unwrap()) - 600.0;
+            match index % hands % 5 {
+                0 => -wave.abs(),
+                1 if index.is_multiple_of(3) => -0.0,
+                _ => wave / 7.0,
+            }
+        };
+        let bits = |numbers: &[f64]| -> Vec<u64> {
+            numbers.iter().map(|number| number.to_bits()).collect()
+        };
+        for actions in 1..=8_u8 {
+            let stored: Vec<f32> = (0..usize::from(actions) * hands).map(number).collect();
+            for weight in [positive_part, f64::from] {
+                let mut found = vec![f64::NAN; stored.len()];
+                proportional(&stored, weight, &mut found, &mut vec![f64::NAN; hands]);
+                let mut expected = vec![f64::NAN; stored.len()];
+                let rest = (&mut vec![f64::NAN; hands][..], 1.0 / f64::from(actions));
+                by_action(&stored, weight, &mut expected, rest);
+                assert_eq!(bits(&found), bits(&expected), "{actions} actions");
+                // Every share is a number from 0 to 1.
+                assert!(found.iter().all(|share| (0.0..=1.0).contains(share)));
+            }
+        }
+    }
 
     #[test]
     fn evening_out_gives_equivalent_hands_the_same_value() {
