@@ -18,18 +18,15 @@ pub enum Storage {
     /// that was computed. Numbers below about one billionth become 0, and
     /// numbers above about 8 billion are capped.
     ///
-    /// These limits are fixed, and the stored numbers grow with the pot and
-    /// with the weights of the ranges: a regret is a number of chips times
-    /// the weights of the hands of the other player, and the weight of a
-    /// hand in the average strategy is its weight in the range times the
-    /// probability that the player comes to the decision. Compact storage
-    /// is made for ranges with weights up to about 1 and pots up to a few
-    /// million chips. With weights of a billionth, as a range read from a
-    /// line that is almost never played can have, or with weights of 100
-    /// and a pot of a million chips, numbers fall outside the limits, and
-    /// the solve ends far from the equilibrium without an error. Scale such
-    /// ranges first: the same factor for all hands of a player changes no
-    /// strategy. Full storage has no such limits in practice.
+    /// These limits are fixed, and the stored numbers grow with the pot: a
+    /// regret is a number of chips times the weights of the hands of the
+    /// other player. The solver scales the weights of each range by a
+    /// power of two, so that the largest one is near 1, whatever the scale
+    /// of the range that was given. Compact storage is then made for pots
+    /// up to a few million chips. With a pot of a hundred million chips,
+    /// numbers fall outside the limits, and the solve ends far from the
+    /// equilibrium without an error. Full storage has no such limit in
+    /// practice.
     ///
     /// The average strategy of a hand is stored as the share of each action
     /// in steps of 1/65,535, with one 16-bit float per hand for the weight

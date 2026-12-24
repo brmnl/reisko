@@ -631,7 +631,13 @@ impl Solver {
     pub fn reach_at(&self, node: NodeId, dealt: &[Card], player: Position) -> Option<Vec<f64>> {
         let tree_node = self.subgame.tree().node(node)?;
         let located = self.locate(tree_node.street(), dealt)?;
-        let solved = self.reach_to(node, &located.contexts, player)?;
+        let mut solved = self.reach_to(node, &located.contexts, player)?;
+        // The solver works with weights times a power of two. The weights
+        // are returned in the scale of the range that was given.
+        let [first, second] = self.subgame.hands[player.index()].scale;
+        for weight in &mut solved {
+            *weight = *weight / second / first;
+        }
         Some(self.renamed(player, &located.renamings, &solved))
     }
 
