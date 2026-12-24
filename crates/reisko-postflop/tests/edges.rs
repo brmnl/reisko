@@ -106,6 +106,41 @@ fn a_hand_that_every_other_hand_blocks_has_the_value_zero() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_hand_that_fits_one_hand_of_a_tiny_weight_keeps_its_value() -> TestResult {
+    // Ace-king of hearts shares a card with the heavy hand of the other
+    // player and none with the sevens, however small their weight is.
+    let board = cards("Ts 7d 4c 3h 2s");
+    for weight in [1e-3, 1e-11, 1e-13, 1e-20, 1e-200] {
+        let other = range(&[("Ah Qd", 1.0), ("7c 7h", weight)]);
+        // Alone, the hand is a range with a deal.
+        let alone = Subgame::new(&board, &range(&[("Ah Kh", 1.0)]), &other, one_bet()?);
+        assert!(alone.is_ok(), "{weight}");
+        // Next to another hand, it is valued against the sevens: it loses
+        // the showdown and a bet that is called, and wins the pot when a
+        // bet makes them fold. Without the count of the hands one by one,
+        // a weight below a part in a trillion gave the value 0.
+        let subgame = Subgame::new(
+            &board,
+            &range(&[("Ah Kh", 1.0), ("Kc Kd", 1.0)]),
+            &other,
+            one_bet()?,
+        )?;
+        let mut solver = Solver::new(subgame, Discount::dcfr());
+        solver.run(30);
+        let values = solver.hand_values(OOP);
+        assert!(
+            values[0] > -51.0 && values[0] < 101.0 && values[0].abs() > 1e-6,
+            "{weight}: {values:?}"
+        );
+        // With a weight this small the other hand meets the ace-queen
+        // almost always. The value of ace-king does not depend on it.
+        let again = solver.hand_values_at(0, &[], OOP).ok_or("the root")?;
+        assert!((again[0] - values[0]).abs() < 1e-6, "{weight}");
+    }
+    Ok(())
+}
+
 /// Returns the node that an action of a decision node leads to.
 fn child(subgame: &Subgame, node: NodeId, action: usize) -> Option<NodeId> {
     match subgame.tree().nodes().get(node)?.kind() {

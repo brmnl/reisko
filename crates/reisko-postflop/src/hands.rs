@@ -203,21 +203,23 @@ fn sum_of(reach: &[f64], hands: &[u16]) -> f64 {
 }
 
 /// Sums of the other player's reach that account for card removal.
-pub(crate) struct Removal {
+pub(crate) struct Removal<'a> {
     /// The sum over all hands.
     total: f64,
     /// The sum over the hands that contain each card.
     by_card: [f64; Card::COUNT],
+    /// The bits of the two cards of each hand of the other player.
+    masks: &'a [u64],
 }
 
-/// The share of the total reach below which a sum of terms that cancel is
-/// taken as 0. The rounding of sums over the hands of a range stays far
-/// below it.
-const CANCELED: f64 = 1e-12;
+/// The share of the total reach below which a difference of the sums is
+/// not trusted: most of the terms have canceled, and what is left can be
+/// rounding. The hands are then counted one by one.
+const NEARLY_CANCELED: f64 = 1e-9;
 
-impl Removal {
+impl Removal<'_> {
     /// Sums the reach of the other player's hands, in total and per card.
-    pub(crate) fn new(other: &Hands, reach: &[f64]) -> Removal {
+    pub(crate) fn new<'a>(other: &'a Hands, reach: &[f64]) -> Removal<'a> {
         let mut by_card = [0.0; Card::COUNT];
         for (sum, bounds) in by_card.iter_mut().zip(other.card_start.windows(2)) {
             *sum = sum_of(reach, &other.with_card[bounds[0]..bounds[1]]);
@@ -225,6 +227,7 @@ impl Removal {
         Removal {
             total: sum(reach),
             by_card,
+            masks: &other.masks,
         }
     }
 
@@ -235,19 +238,26 @@ impl Removal {
     /// contains both, the same hand in the other player's list, is
     /// subtracted twice and added back.
     ///
-    /// When every hand of the other player shares a card with the own hand,
-    /// the terms cancel, and rounding can leave a rest that is not exactly
-    /// 0. A rest below a part in a trillion of the total reach is such a
-    /// rest and counts as 0.
+    /// When almost every hand of the other player shares a card with the
+    /// own hand, the terms cancel, and rounding can leave a rest that is
+    /// not exactly 0, or hide a small one. Where the rest is below a
+    /// billionth of the total reach, the hands that share no card are
+    /// added up one by one instead: the result is then exactly 0 if there
+    /// is none, and exact to the last bit of the sum if there are some.
     pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[f64]) -> f64 {
         let [a, b] = own.ids[index];
         let twin = own.twin[index].map_or(0.0, |twin| reach[twin]);
         let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
-        if rest > self.total * CANCELED {
-            rest
-        } else {
-            0.0
+        if rest > self.total * NEARLY_CANCELED {
+            return rest;
         }
+        let held = own.masks[index];
+        self.masks
+            .iter()
+            .zip(reach)
+            .filter(|(mask, _)| *mask & held == 0)
+            .map(|(_, reach)| reach)
+            .sum()
     }
 }
 

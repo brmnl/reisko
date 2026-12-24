@@ -163,12 +163,14 @@ impl Solver {
     /// Runs iterations until a stopping rule of the options applies, and
     /// reports what was reached.
     ///
-    /// The exploitability is computed with an exact best response when the
-    /// call starts, whenever the number of iterations is a multiple of the
-    /// check interval, and at the iteration limit. The solve stops at the
-    /// first check that finds the exploitability at or below the target, or
-    /// at the iteration limit. The report always states the exploitability
-    /// that was reached.
+    /// The exploitability is computed with an exact best response whenever
+    /// the number of iterations is a multiple of the check interval, which
+    /// includes the start of a new solve, and at the iteration limit. The
+    /// solve stops at the first check that finds the exploitability at or
+    /// below the target, or at the iteration limit. A call on a solver
+    /// that has run a number of iterations between two checks goes on to
+    /// the next check before it looks. The report always states the
+    /// exploitability that was reached.
     ///
     /// # Running in steps
     ///
