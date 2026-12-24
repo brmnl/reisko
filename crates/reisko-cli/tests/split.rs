@@ -601,6 +601,22 @@ fn merge_checks_the_name_of_the_job_file() -> TestResult {
     let packs = part_packs(&directory)?;
     let out = directory.join("merged.pack");
     // The manifest of the merged pack would record this name.
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let run = reisko_on(
+        "merge",
+        &[&tabbed, &packs[0], &packs[1]],
+        &[("--out", &out)],
+        "",
+    )?;
+    refused(
+        &run,
+        "a\\tjob.json: the name of the job file must have 1 to 255 characters, none of them a \
+         control character or a path separator; rename the job file",
+    );
+    assert!(!out.exists());
+
+    // A name with a space is the name of a file, and the manifest holds it.
     let spaced = directory.join("a job.json");
     fs::copy(TINY, &spaced)?;
     let run = reisko_on(
@@ -609,11 +625,62 @@ fn merge_checks_the_name_of_the_job_file() -> TestResult {
         &[("--out", &out)],
         "",
     )?;
+    result(&run)?;
+    let bytes = fs::read(&out)?;
+    assert_eq!(Pack::parse(&bytes)?.manifest().info().job(), "a job.json");
+    Ok(())
+}
+
+#[test]
+fn a_part_that_split_writes_is_a_job_file_that_generate_takes() -> TestResult {
+    let directory = directory("split-names")?;
+    let jobs = directory.join("parts");
+
+    // A long name of a job file, and a name with a space. The names of the
+    // parts are longer by the number of the part.
+    for name in [
+        "button-vs-big-blind-100bb-single-raised-rake-5-cap-4.json",
+        "a job.json",
+    ] {
+        let job = directory.join(name);
+        fs::copy(TINY, &job)?;
+        let run = reisko_on("split", &[&job], &[("--out-dir", &jobs)], "--parts 3")?;
+        let output = result(&run)?;
+        let stem = name.trim_end_matches(".json");
+        let part = jobs.join(format!("{stem}.part-1-of-3.json"));
+        assert_eq!(output["parts"][0]["file"], json!(part.to_string_lossy()));
+        // The part is generated like every job.
+        let pack = directory.join(format!("{stem}.pack"));
+        result(&generate(&part.to_string_lossy(), &pack, "")?)?;
+        let bytes = fs::read(&pack)?;
+        assert_eq!(
+            Pack::parse(&bytes)?.manifest().info().job(),
+            format!("{stem}.part-1-of-3.json")
+        );
+    }
+    let long = jobs.join("button-vs-big-blind-100bb-single-raised-rake-5-cap-4.part-1-of-3.json");
+    assert_eq!(long.file_name().map_or(0, std::ffi::OsStr::len), 69);
+
+    // A job file whose parts would have names that `generate` refuses is
+    // refused by `split`, before it writes anything.
+    let other = directory.join("other-parts");
+    let longest = directory.join(format!("{}.json", "x".repeat(250)));
+    fs::copy(TINY, &longest)?;
+    let run = reisko_on("split", &[&longest], &[("--out-dir", &other)], "--parts 2")?;
     refused(
         &run,
-        "a job.json: the name of the job file must have 1 to 64 letters, digits, hyphens, \
-         underscores and periods, and not start with a period; rename the job file",
+        ".part-1-of-2.json: the name of the job file must have 1 to 255 characters, none of \
+         them a control character or a path separator; the job file of a part has the name of \
+         the job file with the number of the part, so give the job file a shorter name",
     );
-    assert!(!out.exists());
+    assert!(!other.exists());
+    let tabbed = directory.join("a\tjob.json");
+    fs::copy(TINY, &tabbed)?;
+    let run = reisko_on("split", &[&tabbed], &[("--out-dir", &other)], "--parts 2")?;
+    refused(
+        &run,
+        "a\\tjob.json: the name of the job file must have 1 to 255 characters",
+    );
+    assert!(!other.exists());
     Ok(())
 }

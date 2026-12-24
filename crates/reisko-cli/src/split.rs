@@ -94,6 +94,16 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
             },
         });
     }
+    // The job file and its parts are given to `generate` and `merge`, which
+    // record their names in a manifest. A name that they would refuse is
+    // refused here, before anything is written.
+    // A name with a control character is shown with the character escaped.
+    let unnamed = |path: &Path, reason: String| CliError::Work {
+        path: shown(path).escape_debug().to_string(),
+        reason,
+    };
+    check_job_file(&input::file_name(&args.job))
+        .map_err(|reason| unnamed(&args.job, format!("{reason}; rename the job file")))?;
     let stem = args.job.file_stem().map_or_else(
         || job.name().to_owned(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -102,7 +112,14 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
     let mut files = Vec::with_capacity(count);
     for part in 0..count {
         let name = format!("{stem}.part-{:0width$}-of-{count}.json", part + 1);
-        let path = args.out_dir.join(name);
+        let path = args.out_dir.join(&name);
+        check_job_file(&name).map_err(|reason| {
+            let reason = format!(
+                "{reason}; the job file of a part has the name of the job file with the number \
+                 of the part, so give the job file a shorter name"
+            );
+            unnamed(&path, reason)
+        })?;
         if path.exists() && !args.overwrite {
             return Err(CliError::Exists(shown(&path)));
         }
@@ -321,7 +338,7 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     let job = input::job(&args.job)?;
     // The manifest of the pack records the name of the job file.
     check_job_file(&input::file_name(&args.job)).map_err(|reason| CliError::Work {
-        path: shown(&args.job),
+        path: shown(&args.job).escape_debug().to_string(),
         reason: format!("{reason}; rename the job file"),
     })?;
     check_output(&args.out, args.overwrite)?;

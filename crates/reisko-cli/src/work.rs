@@ -46,25 +46,26 @@ const TEMPORARY_SUFFIX: &str = ".tmp";
 const MAX_STATE_BYTES: u64 = 4_096;
 
 /// The longest name of a job file that a work directory and a manifest
-/// record. It is the limit of the name of a job.
-const MAX_JOB_FILE_CHARS: usize = 64;
+/// record, in characters. It is the longest name of a file on common file
+/// systems.
+pub(crate) const MAX_JOB_FILE_CHARS: usize = 255;
 
 /// Checks the name of a job file before it goes into a state file and into
-/// the manifest of a pack. The rule is that of the name of a job: 1 to 64
-/// ASCII letters, digits, hyphens, underscores and periods, not starting
-/// with a period.
+/// the manifest of a pack, which records it as a text of the origin of the
+/// data. The name is that of a file and not a path: 1 to 255 characters,
+/// none of them a control character or a path separator.
 pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
-    let plain = |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
     let valid = !name.is_empty()
-        && name.len() <= MAX_JOB_FILE_CHARS
-        && !name.starts_with('.')
-        && name.chars().all(plain);
+        && name.chars().count() <= MAX_JOB_FILE_CHARS
+        && !name
+            .chars()
+            .any(|letter| letter.is_control() || std::path::is_separator(letter));
     if valid {
         Ok(())
     } else {
         Err(format!(
-            "the name of the job file must have 1 to {MAX_JOB_FILE_CHARS} letters, digits, \
-             hyphens, underscores and periods, and not start with a period"
+            "the name of the job file must have 1 to {MAX_JOB_FILE_CHARS} characters, none of \
+             them a control character or a path separator"
         ))
     }
 }
@@ -180,7 +181,7 @@ impl WorkDir {
         };
         // The manifest of the pack records the name of the job file.
         check_job_file(job_file).map_err(|reason| CliError::Work {
-            path: job_file.chars().take(MAX_JOB_FILE_CHARS).collect(),
+            path: job_file.escape_debug().to_string(),
             reason: format!("{reason}; rename the job file"),
         })?;
         if path.exists() {
@@ -456,27 +457,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_name_of_a_job_file_is_a_plain_name() {
+    fn the_name_of_a_job_file_is_the_name_of_a_file() {
         for name in [
             "tiny.json",
             "button-vs-big-blind.json",
             "a_b.part-1-of-4.json",
             "x",
-            &"x".repeat(64),
+            // Names that the rule of an earlier version refused.
+            ".json",
+            "a job.json",
+            "tin\u{e9}.json",
+            &"x".repeat(65),
+            &"x".repeat(255),
+            &"\u{e9}".repeat(255),
         ] {
             assert_eq!(check_job_file(name), Ok(()), "{name}");
         }
         for name in [
             "",
-            ".json",
-            "a job.json",
             "jobs/tiny.json",
-            "tiny\\.json",
             "tiny\n.json",
-            "tin\u{e9}.json",
-            &"x".repeat(65),
+            "tiny\t.json",
+            "tiny\u{7f}.json",
+            &"x".repeat(256),
         ] {
-            assert!(check_job_file(name).is_err(), "{name}");
+            assert!(check_job_file(name).is_err(), "{name:?}");
+        }
+        // Every name that the earlier rule accepted is still accepted: 1 to
+        // 64 letters, digits, hyphens, underscores and periods.
+        let earlier = "ABCxyz019-_.";
+        for letter in earlier.chars() {
+            let name = format!("a{}", letter.to_string().repeat(63));
+            assert_eq!(check_job_file(&name), Ok(()), "{name}");
         }
     }
 }
