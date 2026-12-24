@@ -228,9 +228,12 @@ mod tests {
                     "{t} {exponent}"
                 );
             }
-            // Other exponents use the power function of the platform.
+            // Other exponents use the power function of the platform. Its
+            // last bit is not fixed: the same call can give another bit in
+            // another place of the same program, so only the size is
+            // compared.
             for exponent in [1.4, 0.25, -1.0, 32.5] {
-                assert_eq!(power(t, exponent).to_bits(), t.powf(exponent).to_bits());
+                assert!((power(t, exponent) / t.powf(exponent) - 1.0).abs() < 1e-14);
             }
         }
     }
