@@ -325,6 +325,41 @@ fn a_solution_holds_up_on_other_deals() -> TestResult {
 }
 
 #[test]
+fn the_default_sample_grows_with_the_seats() -> TestResult {
+    // A game of four seats is solved on 100,000 deals when the options set
+    // no number: the result is that of 100,000 deals and not that of the
+    // 50,000 deals of three seats. An evaluation uses the same default.
+    let game = chips(&[10.0; 4])?;
+    let options = MultiwayOptions::new();
+    let default = game.solve(&options);
+    let stated = game.solve(&options.with_deals(100_000));
+    let fewer = game.solve(&options.with_deals(50_000));
+    assert_eq!(default.evaluation().values(), stated.evaluation().values());
+    assert_eq!(default.iterations(), stated.iterations());
+    assert_ne!(default.evaluation().values(), fewer.evaluation().values());
+    let again = game.evaluate(default.strategy(), &options)?;
+    assert_eq!(again.values(), default.evaluation().values());
+    Ok(())
+}
+
+#[test]
+#[ignore = "two solves of six seats take about a minute"]
+fn six_seats_need_the_larger_sample_to_reach_the_target() -> TestResult {
+    // With the 400,000 deals of the default, six seats reach the default
+    // target within the default limit of iterations. With the 50,000 deals
+    // of three seats they do not.
+    let game = chips(&[10.0; 6])?;
+    let options = MultiwayOptions::new();
+    assert_eq!(options.deals_for(game.seats()), 400_000);
+    let default = game.solve(&options);
+    assert!(default.converged(), "{} iterations", default.iterations());
+    let fewer = game.solve(&options.with_deals(50_000));
+    assert!(!fewer.converged());
+    assert_eq!(fewer.iterations(), options.max_iterations());
+    Ok(())
+}
+
+#[test]
 fn the_board_and_the_equity_table_agree_for_showdowns_of_two() -> TestResult {
     // The same strategy on the same deals, with showdowns of two seats
     // settled by the equity table or by the board of each deal. The values

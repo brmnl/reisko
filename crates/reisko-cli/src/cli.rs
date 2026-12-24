@@ -884,7 +884,10 @@ pub(crate) struct PushfoldArgs {
     )]
     pub(crate) max_iterations: Option<u64>,
 
-    /// Number of sampled deals, for three or more players [default: 50000]
+    /// Number of sampled deals, for three or more players
+    ///
+    /// The default is 50000 for 3 players, 100000 for 4, 200000 for 5 and
+    /// 400000 for 6 to 9.
     #[arg(
         long,
         value_name = "COUNT",
