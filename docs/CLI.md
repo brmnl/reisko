@@ -295,7 +295,8 @@ These are rejected:
   two hands can be dealt together on a flop;
 - a flop that is not three different cards, an empty list of flops and a
   flop that is listed twice;
-- a pot of 0, sizes that are not above 0 and at most 100 pots, an invalid
+- a pot of 0, sizes that are not above 0 and at most 100 pots, a list of
+  more than 16 sizes, an invalid
   rake, threshold or smallest bet, a cap without a rate, and a betting tree
   of more than 10,000,000 nodes;
 - a target below 0, a limit of 0 and a precision other than 8 or 16 bits;
