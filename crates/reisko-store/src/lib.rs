@@ -92,10 +92,13 @@
 //! this version, and [`hand_index`] for the order of the hands in them. A
 //! reader skips blocks of a kind or an encoding that it does not know.
 //!
+//! A block has at most [`MAX_BLOCK_LEN`] bytes, which is 1 MiB.
+//!
 //! ## Manifest
 //!
 //! The manifest is JSON text in UTF-8. See [`Manifest`] for its fields. It
-//! holds the SHA-256 hashes of the index and of the blocks.
+//! holds the SHA-256 hashes of the index and of the blocks. It has at most
+//! [`MAX_MANIFEST_LEN`] bytes, which is 16 MiB.
 //!
 //! ## Integrity
 //!
@@ -170,8 +173,9 @@ mod quantize;
 pub use block::{BlockError, FrequencyBlock, HANDS_PER_FLOP, ValueBlock, hand_index, hands};
 pub use crc::crc32;
 pub use format::{
-    ALIGNMENT, BlockKind, ENTRY_LEN, Encoding, FORMAT_VERSION, HEADER_LEN, Header, IndexEntry, Key,
-    MAGIC, PackError, PackPart, find_entry, parse_index,
+    ALIGNMENT, BlockKind, ENTRY_LEN, Encoding, FORMAT_VERSION, HEADER_LEN, Header, IndexCheck,
+    IndexEntry, Key, MAGIC, MAX_BLOCK_LEN, MAX_MANIFEST_LEN, PackError, PackPart, find_entry,
+    parse_index,
 };
 #[cfg(feature = "manifest")]
 pub use manifest::{Manifest, PackInfo};

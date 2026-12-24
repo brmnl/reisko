@@ -2,6 +2,7 @@
 //!
 //! See the crate documentation for the layout of a pack.
 
+use crate::crc::Running;
 use crate::crc32;
 
 /// The first eight bytes of every pack.
@@ -356,9 +357,13 @@ impl Header {
     ///
     /// Returns [`PackError::InvalidLayout`] if the length of the blocks is
     /// not a multiple of [`ALIGNMENT`], and [`PackError::TooLarge`] if the
-    /// length of the pack does not fit in 64 bits.
+    /// manifest has more than [`MAX_MANIFEST_LEN`] bytes or the length of
+    /// the pack does not fit in 64 bits.
     pub fn new(index_count: u64, blocks_len: u64, manifest: &[u8]) -> Result<Header, PackError> {
         let manifest_len = u64::try_from(manifest.len()).map_err(|_| PackError::TooLarge)?;
+        if manifest_len > MAX_MANIFEST_LEN {
+            return Err(PackError::TooLarge);
+        }
         let header = Header {
             index_count,
             blocks_len,
@@ -391,8 +396,9 @@ impl Header {
     /// number, [`PackError::UnsupportedVersion`] for another format version,
     /// [`PackError::HeaderChecksum`] if the checksum is wrong,
     /// [`PackError::InvalidHeader`] if a fixed field or a reserved byte is
-    /// wrong, and [`PackError::InvalidLayout`] if the parts do not follow
-    /// each other as the format says.
+    /// wrong, [`PackError::InvalidLayout`] if the parts do not follow each
+    /// other as the format says, and [`PackError::TooLarge`] if the
+    /// manifest has more than [`MAX_MANIFEST_LEN`] bytes.
     pub fn parse(bytes: &[u8]) -> Result<Header, PackError> {
         let Some(header) = bytes.first_chunk::<HEADER_LEN>() else {
             return Err(PackError::Truncated {
@@ -439,11 +445,13 @@ impl Header {
             && parsed.checked_blocks_offset() == Some(blocks_offset)
             && parsed.checked_manifest_offset() == Some(manifest_offset)
             && parsed.checked_file_len() == Some(file_len);
-        if consistent {
-            Ok(parsed)
-        } else {
-            Err(PackError::InvalidLayout)
+        if !consistent {
+            return Err(PackError::InvalidLayout);
         }
+        if manifest_len > MAX_MANIFEST_LEN {
+            return Err(PackError::TooLarge);
+        }
+        Ok(parsed)
     }
 
     /// Returns the bytes of the header.
@@ -575,9 +583,12 @@ impl IndexEntry {
     /// # Errors
     ///
     /// Returns [`PackError::TooLarge`] if the block has more than
-    /// 4,294,967,295 bytes.
+    /// [`MAX_BLOCK_LEN`] bytes.
     pub fn stored(key: Key, offset: u64, block: &[u8]) -> Result<IndexEntry, PackError> {
-        let length = u32::try_from(block.len()).map_err(|_| PackError::TooLarge)?;
+        let length = u32::try_from(block.len())
+            .ok()
+            .filter(|length| *length <= MAX_BLOCK_LEN)
+            .ok_or(PackError::TooLarge)?;
         Ok(IndexEntry {
             key,
             encoding: Encoding::STORED,
@@ -591,8 +602,8 @@ impl IndexEntry {
     /// Reads one entry.
     ///
     /// Returns `None` if the key is not valid, if a reserved byte is not 0,
-    /// or if a stored block states a raw length that differs from its
-    /// length.
+    /// if the block has more than [`MAX_BLOCK_LEN`] bytes, or if a stored
+    /// block states a raw length that differs from its length.
     #[must_use]
     pub fn parse(bytes: &[u8; ENTRY_LEN]) -> Option<IndexEntry> {
         let mut fields = Fields(bytes);
@@ -613,7 +624,7 @@ impl IndexEntry {
             ..entry
         };
         let stored_as_is = entry.encoding != Encoding::STORED || entry.raw_length == entry.length;
-        (reserved == [0] && stored_as_is).then_some(entry)
+        (reserved == [0] && stored_as_is && entry.length <= MAX_BLOCK_LEN).then_some(entry)
     }
 
     /// Returns the bytes of the entry.
@@ -684,6 +695,20 @@ impl IndexEntry {
     }
 }
 
+/// The largest number of bytes of a block in a pack: 1 MiB.
+///
+/// A block of 1,176 hands with 255 numbers of 16 bits per hand has about
+/// 600,000 bytes. The limit bounds what a reader allocates for a lookup,
+/// whatever an index says.
+pub const MAX_BLOCK_LEN: u32 = 1 << 20;
+
+/// The largest number of bytes of the manifest of a pack: 16 MiB.
+///
+/// A manifest holds the settings, which are a job file of at most 1 MiB,
+/// and a few numbers per flop. The limit bounds what a reader allocates
+/// before it can check the manifest, whatever a header says.
+pub const MAX_MANIFEST_LEN: u64 = 16 << 20;
+
 /// Reads and checks the index of a pack.
 ///
 /// `bytes` holds the index: [`Header::index_len`] bytes from
@@ -713,33 +738,160 @@ pub fn parse_index(header: &Header, bytes: &[u8]) -> Result<Vec<IndexEntry>, Pac
     if crc32(bytes) != header.index_crc() {
         return Err(PackError::IndexChecksum);
     }
+    let mut check = IndexCheck::new(header);
+    check.push(bytes)?;
+    check.finish()
+}
 
-    let end = header.manifest_offset();
-    let mut next = header.blocks_offset();
-    let (chunks, _) = bytes.as_chunks::<ENTRY_LEN>();
-    let mut entries: Vec<IndexEntry> = Vec::with_capacity(chunks.len());
-    for (position, chunk) in (0..).zip(chunks) {
-        let entry = IndexEntry::parse(chunk).ok_or(PackError::InvalidEntry(position))?;
-        if entries.last().is_some_and(|last| last.key >= entry.key) {
-            return Err(PackError::IndexOrder(position));
+/// A check of the index of a pack that takes the index in parts.
+///
+/// It applies the rules of [`parse_index`] to each entry as it arrives, so
+/// a reader of a file does not have to hold the bytes of the index, and it
+/// can give up at the first entry that breaks a rule. A file that only
+/// claims a large index is then refused after its first entries. The
+/// checksum is compared at the end. An index that is damaged can therefore
+/// be refused with the error of a rule and not with
+/// [`PackError::IndexChecksum`].
+///
+/// # Examples
+///
+/// ```
+/// use reisko_store::{
+///     ALIGNMENT, BlockKind, ENTRY_LEN, Header, IndexCheck, IndexEntry, Key, parse_index,
+/// };
+///
+/// // The index of three blocks of 20 bytes, each at a multiple of the
+/// // alignment.
+/// let block = [7; 20];
+/// let step = 20_u64.next_multiple_of(ALIGNMENT);
+/// let header = Header::new(3, 3 * step, b"{}")?;
+/// let mut index = Vec::new();
+/// for node in 0..3 {
+///     let key = Key::new([0, 5, 10], node, BlockKind::VALUES)?;
+///     let offset = header.blocks_offset() + u64::from(node) * step;
+///     index.extend_from_slice(&IndexEntry::stored(key, offset, &block)?.to_bytes());
+/// }
+/// let header = header.with_index(&index);
+///
+/// // One entry at a time.
+/// let mut check = IndexCheck::new(&header);
+/// for entry in index.chunks(ENTRY_LEN) {
+///     check.push(entry)?;
+/// }
+/// assert_eq!(check.finish()?, parse_index(&header, &index)?);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct IndexCheck {
+    header: Header,
+    entries: Vec<IndexEntry>,
+    next: u64,
+    crc: Running,
+}
+
+impl IndexCheck {
+    /// Starts the check of the index of a pack with the given header.
+    #[must_use]
+    pub fn new(header: &Header) -> IndexCheck {
+        IndexCheck {
+            header: *header,
+            entries: Vec::new(),
+            next: header.blocks_offset(),
+            crc: Running::new(),
         }
-        if entry.offset < header.blocks_offset() || entry.end() > end {
-            return Err(PackError::BlockOutOfBounds(position));
-        }
-        if entry.offset < next {
-            return Err(PackError::BlockOverlap(position));
-        }
-        if entry.offset > next {
-            return Err(PackError::BlockMisplaced(position));
-        }
-        next = entry.end().next_multiple_of(ALIGNMENT);
-        entries.push(entry);
     }
-    if next == end {
-        Ok(entries)
-    } else {
-        Err(PackError::InvalidLayout)
+
+    /// Returns the number of entries that were read so far.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
+
+    /// Returns `true` if no entry was read so far.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Reads the next entries. `bytes` holds a whole number of entries of
+    /// [`ENTRY_LEN`] bytes each.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`PackError`] of the first entry that breaks a rule,
+    /// [`PackError::InvalidLayout`] if the bytes are not a whole number of
+    /// entries, [`PackError::TrailingBytes`] if there are more entries than
+    /// the header says, and [`PackError::TooLarge`] if there is no memory
+    /// for the entries.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), PackError> {
+        let (chunks, rest) = bytes.as_chunks::<ENTRY_LEN>();
+        if !rest.is_empty() {
+            return Err(PackError::InvalidLayout);
+        }
+        let read = length_of(self.entries.len());
+        let left = self.header.index_count().saturating_sub(read);
+        if length_of(chunks.len()) > left {
+            return Err(PackError::TrailingBytes(
+                (length_of(chunks.len()) - left).saturating_mul(length_of(ENTRY_LEN)),
+            ));
+        }
+        self.entries
+            .try_reserve(chunks.len())
+            .map_err(|_| PackError::TooLarge)?;
+        let end = self.header.manifest_offset();
+        for (position, chunk) in (read..).zip(chunks) {
+            let entry = IndexEntry::parse(chunk).ok_or(PackError::InvalidEntry(position))?;
+            if self
+                .entries
+                .last()
+                .is_some_and(|last| last.key >= entry.key)
+            {
+                return Err(PackError::IndexOrder(position));
+            }
+            if entry.offset < self.header.blocks_offset() || entry.end() > end {
+                return Err(PackError::BlockOutOfBounds(position));
+            }
+            if entry.offset < self.next {
+                return Err(PackError::BlockOverlap(position));
+            }
+            if entry.offset > self.next {
+                return Err(PackError::BlockMisplaced(position));
+            }
+            self.next = entry.end().next_multiple_of(ALIGNMENT);
+            self.entries.push(entry);
+        }
+        self.crc.add(bytes);
+        Ok(())
+    }
+
+    /// Ends the check and returns the entries in the order of their keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PackError::Truncated`] if fewer entries were read than
+    /// the header says, [`PackError::IndexChecksum`] if the checksum is
+    /// wrong, and [`PackError::InvalidLayout`] if the blocks do not end
+    /// where the manifest starts.
+    pub fn finish(self) -> Result<Vec<IndexEntry>, PackError> {
+        let found = length_of(self.entries.len()).saturating_mul(length_of(ENTRY_LEN));
+        let needed = self.header.index_len();
+        if found < needed {
+            return Err(PackError::Truncated { needed, found });
+        }
+        if self.crc.finish() != self.header.index_crc() {
+            return Err(PackError::IndexChecksum);
+        }
+        if self.next == self.header.manifest_offset() {
+            Ok(self.entries)
+        } else {
+            Err(PackError::InvalidLayout)
+        }
+    }
+}
+
+/// Returns a count as a 64-bit number.
+fn length_of(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// Returns the entry of a key in an index that [`parse_index`] returned, or
@@ -1182,6 +1334,89 @@ mod tests {
             check(16, &193u64.to_le_bytes()),
             Err(PackError::BlockMisplaced(0))
         );
+    }
+
+    #[test]
+    fn an_index_in_parts_is_checked_like_the_whole() {
+        let (header, index) = layout(&[10, 64, 1, 200, 33]);
+        let expected = parse_index(&header, &index).unwrap();
+        for entries in 1..=5 {
+            let mut check = IndexCheck::new(&header);
+            assert!(check.is_empty());
+            for part in index.chunks(entries * ENTRY_LEN) {
+                check.push(part).unwrap();
+            }
+            assert_eq!(check.len(), 5);
+            assert_eq!(check.finish().unwrap(), expected, "{entries}");
+        }
+
+        // Bytes that are not whole entries, too few entries and too many.
+        let mut check = IndexCheck::new(&header);
+        assert_eq!(
+            check.push(&index[..=ENTRY_LEN]),
+            Err(PackError::InvalidLayout)
+        );
+        let mut check = IndexCheck::new(&header);
+        check.push(&index[..4 * ENTRY_LEN]).unwrap();
+        assert_eq!(
+            check.clone().finish(),
+            Err(PackError::Truncated {
+                needed: 160,
+                found: 128
+            })
+        );
+        check.push(&index[4 * ENTRY_LEN..]).unwrap();
+        assert_eq!(
+            check.push(&index[..2 * ENTRY_LEN]),
+            Err(PackError::TrailingBytes(64))
+        );
+
+        // A rule is checked when its entry arrives, before the checksum.
+        let (header, wrong) = patched_index(&header, &index, ENTRY_LEN, &[0, 21, 46, 0, 0]);
+        let mut check = IndexCheck::new(&header);
+        check.push(&wrong[..ENTRY_LEN]).unwrap();
+        assert_eq!(
+            check.push(&wrong[ENTRY_LEN..2 * ENTRY_LEN]),
+            Err(PackError::IndexOrder(1))
+        );
+        // The checksum is compared at the end.
+        let mut check = IndexCheck::new(&header);
+        check.push(&index).unwrap();
+        assert_eq!(check.finish(), Err(PackError::IndexChecksum));
+    }
+
+    #[test]
+    fn blocks_and_manifests_have_a_largest_size() {
+        let largest = vec![0; MAX_BLOCK_LEN as usize];
+        let entry = IndexEntry::stored(key([0, 21, 46], 0, 1), 4_096, &largest).unwrap();
+        assert_eq!(entry.length(), MAX_BLOCK_LEN);
+        assert!(IndexEntry::parse(&entry.to_bytes()).is_some());
+        let mut larger = largest;
+        larger.push(0);
+        assert_eq!(
+            IndexEntry::stored(key([0, 21, 46], 0, 1), 4_096, &larger),
+            Err(PackError::TooLarge)
+        );
+        // An entry that states a larger block is not read.
+        let stated = IndexEntry {
+            length: MAX_BLOCK_LEN + 1,
+            raw_length: MAX_BLOCK_LEN + 1,
+            ..entry
+        };
+        assert_eq!(IndexEntry::parse(&stated.to_bytes()), None);
+
+        let manifest = vec![b' '; usize::try_from(MAX_MANIFEST_LEN).unwrap()];
+        let header = Header::new(0, 0, &manifest).unwrap();
+        assert_eq!(Header::parse(&header.to_bytes()), Ok(header));
+        let mut longer = manifest;
+        longer.push(b' ');
+        assert_eq!(Header::new(0, 0, &longer), Err(PackError::TooLarge));
+        // A header that states a longer manifest is not read.
+        let stated = Header {
+            manifest_len: MAX_MANIFEST_LEN + 1,
+            ..header
+        };
+        assert_eq!(Header::parse(&stated.to_bytes()), Err(PackError::TooLarge));
     }
 
     #[test]
