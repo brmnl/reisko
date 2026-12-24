@@ -42,6 +42,13 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
         json!({ "out_of_position": 422, "in_position": 511 })
     );
     assert_eq!(river["nodes"], json!(207));
+    assert_eq!(river["pot"], json!(550));
+    assert_eq!(river["stack"], json!(9_750));
+    // Every hand of these ranges has the weight 1.
+    assert_eq!(
+        river["weights"],
+        json!({ "out_of_position": 422.0, "in_position": 511.0 })
+    );
     assert_eq!(river["skipped"], Value::Null);
     assert_eq!(river["seconds_per_iteration"], Value::Null);
     assert_eq!(river["seconds_per_check"], Value::Null);
@@ -84,6 +91,109 @@ fn the_river_and_the_lookups_are_measured() -> TestResult {
 }
 
 #[test]
+fn the_reference_game_is_measured() -> TestResult {
+    // The river of the reference game is solved to the target that was
+    // asked for, and its turn is timed.
+    let line = "bench --quick --case reference-turn --case reference-river --target 0.005 \
+                --threads 1 --json";
+    let result = reisko(line)?.json()?;
+    let subgames = list(&result, "/subgames")?;
+    assert_eq!(subgames.len(), 2);
+    let reference = "reference: two bet sizes, two raise sizes, all-in, one raise";
+
+    // The cases are in the order of the reference game, not in the order
+    // of the command line.
+    let river = &subgames[0];
+    assert_eq!(river["case"], json!("reference-river"));
+    assert_eq!(river["board"], json!("Ks7d4c3h2s"));
+    assert_eq!(river["tree"], json!(reference));
+    assert_eq!(river["nodes"], json!(57));
+    assert_eq!(river["pot"], json!(550));
+    assert_eq!(river["stack"], json!(9_750));
+    assert_eq!(
+        river["hands"],
+        json!({ "out_of_position": 422, "in_position": 511 })
+    );
+    assert_eq!(river["solve"]["target"], json!(0.005));
+    assert_eq!(river["solve"]["converged"], json!(true));
+    assert_eq!(river["solve"]["iterations"], json!(180));
+    assert!(number(river, "/solve/exploitability_share")? <= 0.005);
+
+    // The turn after a bet and a call on the flop: a larger pot, less
+    // behind, and ranges with weights.
+    let turn = &subgames[1];
+    assert_eq!(turn["case"], json!("reference-turn"));
+    assert_eq!(turn["board"], json!("Ks7d4c3h"));
+    assert_eq!(turn["tree"], json!(reference));
+    assert_eq!(turn["nodes"], json!(270));
+    assert_eq!(turn["pot"], json!(914));
+    assert_eq!(turn["stack"], json!(9_568));
+    assert_eq!(
+        turn["hands"],
+        json!({ "out_of_position": 412, "in_position": 518 })
+    );
+    assert!((number(turn, "/weights/out_of_position")? - 288.4095).abs() < 1e-4);
+    assert!((number(turn, "/weights/in_position")? - 344.0141).abs() < 1e-4);
+    assert_eq!(turn["memory_bytes"], json!(41_815_392));
+    assert_eq!(turn["skipped"], Value::Null);
+    assert_eq!(turn["solve"], Value::Null);
+    assert!(number(turn, "/seconds_per_iteration")? > 0.0);
+    assert!(number(turn, "/seconds_per_check")? > 0.0);
+    Ok(())
+}
+
+#[test]
+fn the_flops_of_the_reference_game_state_their_memory() -> TestResult {
+    // No flop runs with the default memory limit. The result states what
+    // each of them needs.
+    let line = "bench --quick --case flop --case reference-flop-no-raises --case reference-flop \
+                --threads 1 --json";
+    let result = reisko(line)?.json()?;
+    let subgames = list(&result, "/subgames")?;
+    let expected: [(&str, &str, u64, u64); 3] = [
+        (
+            "reference-flop",
+            "reference: two bet sizes, two raise sizes, all-in, one raise",
+            2_106,
+            15_405_382_840,
+        ),
+        (
+            "reference-flop-no-raises",
+            "reference without raises: two bet sizes and all-in",
+            234,
+            1_498_135_976,
+        ),
+        (
+            "flop",
+            "two bet sizes and all-in, no raises",
+            459,
+            2_982_936_048,
+        ),
+    ];
+    assert_eq!(subgames.len(), expected.len());
+    for (flop, (case, tree, nodes, memory)) in subgames.iter().zip(expected) {
+        assert_eq!(flop["case"], json!(case));
+        assert_eq!(flop["board"], json!("Ks7d4c"), "{case}");
+        assert_eq!(flop["tree"], json!(tree), "{case}");
+        assert_eq!(flop["nodes"], json!(nodes), "{case}");
+        assert_eq!(flop["pot"], json!(550), "{case}");
+        assert_eq!(flop["stack"], json!(9_750), "{case}");
+        assert_eq!(
+            flop["hands"],
+            json!({ "out_of_position": 437, "in_position": 527 }),
+            "{case}"
+        );
+        assert_eq!(flop["memory_bytes"], json!(memory), "{case}");
+        let reason =
+            format!("the solve needs {memory} bytes, above the memory limit of 1073741824 bytes");
+        assert_eq!(flop["skipped"], json!(reason), "{case}");
+        assert_eq!(flop["solve"], Value::Null, "{case}");
+        assert_eq!(flop["peak_memory_bytes"], Value::Null, "{case}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_subgame_above_the_memory_limit_is_not_run() -> TestResult {
     let result = reisko("bench --quick --case turn --memory-limit 1MiB --threads 1 --json")?;
     let result = result.json()?;
@@ -118,11 +228,8 @@ fn a_subgame_above_the_memory_limit_is_not_run() -> TestResult {
         lines[1],
         format!("reisko {version}, quick run, 3 threads, memory limit 1.0 MiB")
     );
-    assert!(
-        lines[2].starts_with("turn: board Ks7d4c3h, 429 and 518 hands, 1716 nodes, 2"),
-        "{}",
-        lines[2]
-    );
+    let start = "turn: board Ks7d4c3h, pot 550 and 9750 behind, 429 and 518 hands, 1716 nodes, 2";
+    assert!(lines[2].starts_with(start), "{}", lines[2]);
     assert_eq!(lines[3], format!("  not run: {reason}"));
 
     // A large limit is written as it is.
@@ -157,7 +264,9 @@ fn the_river_is_solved_as_text_and_the_pack_is_removed() -> TestResult {
     assert_eq!(String::from_utf8(output.stderr)?, "");
     let stdout = String::from_utf8(output.stdout)?;
     let lines: Vec<&str> = stdout.lines().collect();
-    assert!(lines[2].starts_with("river: board Ks7d4c3h2s, 422 and 511 hands, 207 nodes, 0."));
+    let start =
+        "river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 207 nodes, 0.";
+    assert!(lines[2].starts_with(start), "{}", lines[2]);
     assert!(lines[2].ends_with(" MiB of stored values"), "{}", lines[2]);
     assert!(lines[3].starts_with("  solved to 0.2"), "{}", lines[3]);
     assert!(lines[3].contains(" percent of the pot in "), "{}", lines[3]);
@@ -269,12 +378,44 @@ fn the_lookups_open_no_file_at_a_name_that_exists() -> TestResult {
 }
 
 #[test]
+fn the_help_and_the_error_name_every_case() -> TestResult {
+    let names = [
+        "reference-river",
+        "reference-turn",
+        "reference-flop",
+        "reference-flop-no-raises",
+        "river",
+        "turn",
+        "flop",
+        "lookup",
+    ];
+    // The long help lists the cases with what they are.
+    let help = reisko("bench --help")?;
+    assert_eq!(help.status, Some(0), "{help:?}");
+    for name in names {
+        let listed = help.stdout.lines().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some(name) && words.next().is_some()
+        });
+        assert!(listed, "{name}: {}", help.stdout);
+    }
+    // The error of a case that does not exist lists them too.
+    let run = reisko("bench --case preflop")?;
+    assert_eq!(run.status, Some(2), "{run:?}");
+    let possible = format!("[possible values: {}]", names.join(", "));
+    assert!(run.stderr.contains(&possible), "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn invalid_command_lines_are_rejected() -> TestResult {
     let cases = [
         (
             "--case preflop",
             "invalid value 'preflop' for '--case <CASE>'",
         ),
+        ("--target -0.1", "expected a number of at least 0"),
+        ("--target much", "expected a number of at least 0"),
         ("--threads 0", "invalid value '0' for '--threads <COUNT>'"),
         (
             "--memory-limit much",

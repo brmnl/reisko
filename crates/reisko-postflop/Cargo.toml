@@ -21,13 +21,14 @@ bench = false
 reisko-cards = { workspace = true }
 reisko-cfr = { workspace = true }
 reisko-eval = { workspace = true }
+# The notation of the ranges of the reference game.
+reisko-ranges = { workspace = true }
 reisko-tree = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
-reisko-ranges = { workspace = true }
 
 [[bench]]
 name = "subgames"

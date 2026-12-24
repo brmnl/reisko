@@ -92,7 +92,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Simplified strategies as a setting: a version restricted to one size per decision and/or pure actions (no mixed frequencies), easier to learn from; each simplified version reports its accuracy loss against the full solution.
 - Reports the memory a tree needs before building it; refuses to exceed a configured limit.
 - Deterministic: the same input and settings give the same output on any machine.
-- Targets on an ordinary 4 to 8 core machine (to be measured and published): a typical flop subgame with two sizes in about a minute within 2 GB; a turn-and-river subgame in a few seconds on one core within 512 MB; a river subgame in under a second.
+- Speed and memory targets refer to a reference game and to stated hardware (§15): a river subgame in under a second, a turn-and-river subgame as a live solve sees it in a few seconds on one core within 512 MB, and a flop subgame in about a minute within 2 GB. The [benchmarks](BENCHMARKS.md) define the game and state what is measured.
 
 ---
 
@@ -215,17 +215,26 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 - A benchmark suite with published results on stated hardware: solve times, memory, storage sizes, lookup latency.
 - Seeded randomness everywhere results must be reproducible; snapshot tests pin outputs that stored data depends on.
 
-### Performance targets (to be confirmed by the benchmark suite)
+### Performance targets
 
-| Operation | Target |
-|---|---|
-| Library lookup of one decision point | under 1 ms |
-| River subgame | under 1 s on one core |
-| Turn-and-river subgame | about 1 to 5 s on one core, under 512 MB |
-| Flop subgame, two sizes | about a minute on 4 to 8 cores, under 2 GB |
-| Push/fold, heads-up or three-handed, one configuration | under 1 s |
-| Heads-up flop library for one situation (1,755 flops) | measured and published; a few days to weeks of core time |
-| Storage, all heads-up situations at one stack depth | a few GB |
+The targets for postflop subgames refer to a reference game and to reference hardware ([decision record 0021](decisions/0021-speed-targets-refer-to-a-reference-game.md)).
+
+- The reference game is defined in the [benchmarks](BENCHMARKS.md#the-reference-game): one hand of a single-raised pot of the button against the big blind at 100 big blinds, with a tree of two bet sizes, two raise sizes, the all-in and one raise per street. Its turn-and-river subgame is what a live solve sees: the pot, the stacks and the ranges after a bet and a call on the flop.
+- The reference hardware is a low-power desktop processor with 4 cores and 16 GB of memory, the Intel N95 of the benchmarks. A faster machine does better.
+- A target that the code does not reach yet is a goal. The table states what was measured on the reference hardware on 2026-12-24, while the machine ran other work. The [benchmarks](BENCHMARKS.md) have the conditions and the details.
+
+| Operation | Target on the reference hardware | Measured |
+|---|---|---|
+| Library lookup of one decision point | under 1 ms | 23 to 33 microseconds: met |
+| River subgame of the reference game, to 0.3% of the pot | under 1 s on one core | 0.14 s: met |
+| Turn-and-river subgame of the reference game, to 0.5% of the pot, the accuracy of a live solve | goal: under 5 s on one core | 17.5 s: a factor of 3.5 above the goal. Four threads do not help yet |
+| The same subgame, memory | under 512 MB | 50 MB: met |
+| Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 7.9 minutes on four busy cores, with 11.5 minutes of processor time: a factor of 3 to 8 above the goal |
+| The same subgame, memory | under 2 GB | 1.5 GB: met |
+| Flop subgame of the reference game with its raise | no target on the reference hardware: it needs 15.4 GB | not run |
+| Push/fold, heads-up or three-handed, one configuration | under 1 s | 5 ms to 0.8 s: met |
+| Heads-up flop library for one situation (1,755 flops) | measured and published; a few days to weeks of core time | not measured with full ranges |
+| Storage, all heads-up situations at one stack depth | a few GB | not measured |
 
 ### Versioning
 
@@ -260,7 +269,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 ## 18. Success measures
 
 - Accuracy: stored packs reach their target exploitability (default 0.3% of the pot) on every flop.
-- Speed and size: published benchmarks meet the targets in §15 on ordinary hardware.
+- Speed and size: published benchmarks meet the targets in §15 for the reference game on the reference hardware.
 - Correctness: no open defect that changes results in a released version.
 - Usefulness: applications can grade, drill and run opponents from one library without other strategy sources.
 
