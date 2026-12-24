@@ -219,6 +219,10 @@ fn the_lookups_open_no_file_at_a_name_that_exists() -> TestResult {
     let victims = directory.join("victims");
     fs::create_dir_all(&temporary)?;
     fs::create_dir_all(victims.join("directory"))?;
+    // The directory that a link leads to holds a file with the name of the
+    // pack of the lookups.
+    let in_the_way = victims.join("directory").join("lookup.pack");
+    fs::write(&in_the_way, "kept")?;
     let victim = victims.join("victim.txt");
     fs::write(&victim, "kept")?;
 
@@ -247,7 +251,10 @@ fn the_lookups_open_no_file_at_a_name_that_exists() -> TestResult {
     // Nothing was written through a link, and the run removed what it
     // created: only the five planted names are left.
     assert_eq!(fs::read_to_string(&victim)?, "kept");
-    assert_eq!(fs::read_dir(victims.join("directory"))?.count(), 0);
+    // A run that used the linked directory as its own would have found
+    // this file in its way, or replaced it.
+    assert_eq!(fs::read_dir(victims.join("directory"))?.count(), 1);
+    assert_eq!(fs::read_to_string(&in_the_way)?, "kept");
     assert_eq!(fs::read_dir(&victims)?.count(), 2);
     let mut left: Vec<String> = Vec::new();
     for entry in fs::read_dir(&temporary)? {

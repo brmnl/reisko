@@ -846,3 +846,34 @@ fn merge_keeps_the_report_of_a_pack_that_it_cannot_replace() -> TestResult {
     assert_eq!(fs::read(&report)?, old_report);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn split_does_not_replace_a_link_that_leads_nowhere_without_a_flag() -> TestResult {
+    let directory = directory("split-dangling")?;
+    let jobs = directory.join("parts");
+    fs::create_dir_all(&jobs)?;
+    let nowhere = directory.join("missing");
+    let link = jobs.join("tiny.part-2-of-2.json");
+    std::os::unix::fs::symlink(&nowhere, &link)?;
+    let split = |more: &str| {
+        reisko_on(
+            "split",
+            &[Path::new(TINY)],
+            &[("--out-dir", &jobs)],
+            &format!("--parts 2 {more}"),
+        )
+    };
+    let run = split("")?;
+    refused(&run, "tiny.part-2-of-2.json exists already");
+    // Nothing was written, and the link is as it was.
+    assert!(fs::symlink_metadata(&link)?.is_symlink());
+    assert!(!jobs.join("tiny.part-1-of-2.json").exists());
+    assert!(!nowhere.exists());
+    // With the flag the link is replaced, and nothing is written through
+    // it.
+    result(&split("--overwrite")?)?;
+    assert!(fs::symlink_metadata(&link)?.is_file());
+    assert!(!nowhere.exists());
+    Ok(())
+}

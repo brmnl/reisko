@@ -26,7 +26,7 @@ use crate::packs::{
     UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
     report_problems, unreadable,
 };
-use crate::work::{check_job_file, flop_name, shown, write_file};
+use crate::work::{check_job_file, flop_name, present, shown, write_file};
 
 /// The result of `split` as it is written.
 #[derive(Debug, Serialize)]
@@ -120,7 +120,8 @@ pub(crate) fn split(args: &SplitArgs) -> Result<SplitOutput, CliError> {
             );
             unnamed(&path, reason)
         })?;
-        if path.exists() && !args.overwrite {
+        // Any entry at the path counts, also a link that leads nowhere.
+        if present(&path) && !args.overwrite {
             return Err(CliError::Exists(shown(&path)));
         }
         files.push(path);
