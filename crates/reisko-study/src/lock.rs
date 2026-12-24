@@ -14,7 +14,8 @@ use reisko_tree::{Action, NodeId, NodeKind};
 /// The decision is named by its line, in the sizes of the tree: the
 /// actions since the start of the turn, and for a decision of the river
 /// the river card and the actions since the start of the river. A lock on
-/// the river holds for that river card only.
+/// the river holds for that river card only. Of two locks for the same
+/// decision, the later one in the list counts.
 ///
 /// # Examples
 ///
@@ -60,6 +61,8 @@ impl Lock {
     /// is not listed. A listed hand that the player cannot hold at the
     /// decision is ignored: the stored strategy may never bring it there.
     /// A hand that is listed twice has the frequencies of its last entry.
+    /// Every entry needs one number per action, also an entry that is
+    /// ignored.
     #[must_use]
     pub fn exact(turn_line: &[Action], hands: &[([Card; 2], Vec<f64>)], others: &[f64]) -> Lock {
         Lock {
@@ -118,6 +121,7 @@ impl Lock {
         &self,
         subgame: &Subgame,
         node: NodeId,
+        dealt: &[Card],
     ) -> Result<Vec<f64>, PostflopError> {
         let Some(NodeKind::Decision {
             player, actions, ..
@@ -138,11 +142,15 @@ impl Lock {
                 (listed[0] == hand[0] && listed[1] == hand[1])
                     || (listed[0] == hand[1] && listed[1] == hand[0])
             };
+            // A hand with the river card cannot be held at the decision.
+            // An entry for it is ignored like one for a hand outside the
+            // range.
+            let can_hold = !hand.iter().any(|card| dealt.contains(card));
             let frequencies = self
                 .hands
                 .iter()
                 .rev()
-                .find(|(listed, _)| same(listed))
+                .find(|(listed, _)| can_hold && same(listed))
                 .map_or(&self.others, |(_, own)| own);
             for (action, frequency) in frequencies.iter().enumerate() {
                 strategy[action * held.len() + index] = *frequency;

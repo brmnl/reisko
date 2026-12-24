@@ -5,7 +5,7 @@ use reisko_preflop::{Decision, PreflopAction};
 use reisko_ranges::HandClass;
 use reisko_study::{
     ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
-    TurnSolve, can_be_played, pseudo_harmonic, same_chips,
+    TurnSolve, bet_to_match, can_be_played, pseudo_harmonic, same_chips,
 };
 use reisko_tree::{Action, NodeKind};
 use reisko_values::class_index;
@@ -238,7 +238,7 @@ impl Player {
             let drawn = self.draw(deal, place);
             let (used, was_mapped) = Player::stand_in(
                 point.actions(),
-                (point.pot(), point.to_call()),
+                (point.pot(), point.facing()),
                 played,
                 drawn,
             )
@@ -374,7 +374,7 @@ impl Player {
     /// it, with the given number from 0 to 1.
     fn stand_in(
         actions: &[Action],
-        (pot, to_call): (u32, u32),
+        (pot, facing): (u32, u32),
         played: Action,
         drawn: f64,
     ) -> Option<(Action, bool)> {
@@ -382,7 +382,7 @@ impl Player {
             return Some((actions[index], false));
         }
         // An action that cannot be taken here stands for nothing.
-        let chips = sized(played).filter(|_| can_be_played(played, to_call))?;
+        let chips = sized(played).filter(|_| can_be_played(played, facing))?;
         // The same chips under another name: a bet of all chips is the
         // all-in.
         if let Some(index) = actions
@@ -437,6 +437,7 @@ impl Player {
         let mut followed = [Vec::new(), Vec::new()];
         let mut mapped = Vec::new();
         let mut node = Some(0);
+        let mut street_start = 0;
         for (place, (&played, street)) in turn_line
             .iter()
             .map(|action| (action, 0))
@@ -444,11 +445,12 @@ impl Player {
             .enumerate()
         {
             // The river starts behind the node at which its card is dealt.
-            if let Some(NodeKind::Chance { child }) = node
-                .and_then(|id| tree.node(id))
-                .map(reisko_tree::Node::kind)
+            // Both players have put in the same chips there.
+            if let Some(dealing) = node.and_then(|id| tree.node(id))
+                && let NodeKind::Chance { child } = dealing.kind()
                 && street == 1
             {
+                street_start = dealing.invested(reisko_tree::Position::OutOfPosition);
                 node = Some(*child);
             }
             let decision = node
@@ -459,10 +461,8 @@ impl Player {
                         actions,
                         children,
                     } => {
-                        let to_call = found
-                            .invested(player.opponent())
-                            .saturating_sub(found.invested(*player));
-                        Some(((found.pot(), to_call), actions, children))
+                        let facing = bet_to_match(found, *player, street_start);
+                        Some(((found.pot(), facing), actions, children))
                     }
                     _ => None,
                 });
