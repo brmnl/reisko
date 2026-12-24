@@ -1,7 +1,8 @@
 use reisko_cards::{Card, Rank};
-use reisko_eval::{Category, evaluate};
+use reisko_eval::{Category, HandValue, evaluate};
 
-/// The kind of a pair that a hand has made with a flop.
+/// The kind of a pair that a hand has made with a board. The names refer
+/// to the flop, and they apply to a board of four or five cards alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PairKind {
     /// A pair below the second-highest card of the flop.
@@ -15,12 +16,13 @@ pub enum PairKind {
     Over,
 }
 
-/// What a hand has made on a flop, beyond what the flop holds on its own.
+/// What a hand has made on a board, beyond what the board holds on its
+/// own.
 ///
-/// The hand and the flop are five cards. Their category counts only if it
-/// is better than that of the three cards of the flop: on a flop with a
-/// pair, a hand that adds nothing has made nothing. The variants are in
-/// the order of their strength.
+/// The category of the hand with the board counts only if it beats that of
+/// the board alone: on a board with a pair, a hand that adds nothing has
+/// made nothing. See [`HandCategory::on_board`] for the exact rule. The
+/// variants are in the order of their strength.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Made {
     /// Nothing beyond the flop.
@@ -116,13 +118,36 @@ impl HandCategory {
     /// cards are not all different.
     #[must_use]
     pub fn on_flop(flop: [Card; 3], hand: [Card; 2]) -> Option<HandCategory> {
-        let cards = [flop[0], flop[1], flop[2], hand[0], hand[1]];
-        let category = evaluate(&cards).ok()?.category();
-        let made = made(flop, hand, category);
+        HandCategory::on_board(&flop, hand)
+    }
+
+    /// Returns the category of a hand on a board of three, four or five
+    /// cards, or `None` if the board has another number of cards or the
+    /// cards are not all different.
+    ///
+    /// What the hand has made counts if it beats what the board holds on
+    /// its own in more than a kicker: a better category, or the same
+    /// category with other ranks, such as a higher two pair on a board
+    /// with two pairs or a higher flush on a board of one suit.
+    ///
+    /// A draw needs one more card, so a hand on a board of five cards has
+    /// no draw. A draw to a straight counts only if the straight would be
+    /// better than the one that the board and the new card make alone.
+    #[must_use]
+    pub fn on_board(board: &[Card], hand: [Card; 2]) -> Option<HandCategory> {
+        if !(3..=5).contains(&board.len()) {
+            return None;
+        }
+        let mut cards = board.to_vec();
+        cards.extend_from_slice(&hand);
+        let own = evaluate(&cards).ok()?;
+        let made = made(board, own);
+        let more_to_come = board.len() < 5;
         let suited = |suit| cards.iter().filter(|card| card.suit() == suit).count();
-        let flush_draw = made < Made::Flush && hand.iter().any(|card| suited(card.suit()) == 4);
-        let straight_draw = if made < Made::Straight {
-            match completing_ranks(cards) {
+        let flush_draw =
+            more_to_come && made < Made::Flush && hand.iter().any(|card| suited(card.suit()) == 4);
+        let straight_draw = if more_to_come && made < Made::Straight {
+            match completing_ranks(board, &cards) {
                 0 => None,
                 1 => Some(StraightDraw::Gutshot),
                 _ => Some(StraightDraw::OpenEnded),
@@ -174,35 +199,73 @@ impl HandCategory {
     }
 }
 
-/// Returns what a hand has made with a flop, given the category of the
-/// five cards.
-fn made(flop: [Card; 3], hand: [Card; 2], category: Category) -> Made {
-    let count = |rank: Rank| flop.iter().filter(|card| card.rank() == rank).count();
-    let on_its_own = match flop.iter().map(|card| count(card.rank())).max() {
-        Some(3) => Category::ThreeOfAKind,
-        Some(2) => Category::Pair,
-        _ => Category::HighCard,
+/// Returns the category of a board on its own and the ranks that define
+/// it, without kickers.
+fn alone(board: &[Card]) -> (Category, Vec<Rank>) {
+    if board.len() >= 5 {
+        return evaluate(board).map_or((Category::HighCard, Vec::new()), |value| {
+            (value.category(), defining(value.category(), &value.ranks()))
+        });
+    }
+    // Three or four cards: the ranks that occur more than once.
+    let count = |rank: Rank| board.iter().filter(|card| card.rank() == rank).count();
+    let mut repeated: Vec<(usize, Rank)> = board
+        .iter()
+        .map(|card| (count(card.rank()), card.rank()))
+        .filter(|(count, _)| *count > 1)
+        .collect();
+    repeated.sort_unstable_by(|first, second| second.cmp(first));
+    repeated.dedup();
+    let ranks: Vec<Rank> = repeated.iter().map(|(_, rank)| *rank).collect();
+    let category = match repeated.first() {
+        Some((4, _)) => Category::FourOfAKind,
+        Some((3, _)) => Category::ThreeOfAKind,
+        Some(_) if repeated.len() == 2 => Category::TwoPair,
+        Some(_) => Category::Pair,
+        None => Category::HighCard,
     };
-    if category <= on_its_own {
+    (category, ranks)
+}
+
+/// Returns the ranks that define a hand of a category, without kickers,
+/// from the ranks of its value.
+fn defining(category: Category, ranks: &[Rank]) -> Vec<Rank> {
+    let count = match category {
+        Category::HighCard => 0,
+        Category::Pair
+        | Category::ThreeOfAKind
+        | Category::Straight
+        | Category::FourOfAKind
+        | Category::StraightFlush => 1,
+        Category::TwoPair | Category::FullHouse => 2,
+        Category::Flush => 5,
+    };
+    ranks.iter().copied().take(count).collect()
+}
+
+/// Returns what a hand has made with a board, given the value of all
+/// cards.
+fn made(board: &[Card], own: HandValue) -> Made {
+    let category = own.category();
+    let ranks = defining(category, &own.ranks());
+    let (on_its_own, board_ranks) = alone(board);
+    if category < on_its_own || (category == on_its_own && ranks == board_ranks) {
         return Made::Nothing;
     }
     match category {
         Category::HighCard => Made::Nothing,
         Category::Pair => {
-            // The flop has three different ranks here. The pair is a pocket
-            // pair or one card of the hand with one of the flop.
-            let pair = if hand[0].rank() == hand[1].rank() || count(hand[0].rank()) > 0 {
-                hand[0].rank()
-            } else {
-                hand[1].rank()
-            };
-            let mut ranks = flop.map(Card::rank);
-            ranks.sort_unstable_by(|first, second| second.cmp(first));
-            Made::Pair(if pair > ranks[0] {
+            // The board has no pair here, so the pair holds a card of the
+            // hand.
+            let mut on_board: Vec<Rank> = board.iter().map(|card| card.rank()).collect();
+            on_board.sort_unstable_by(|first, second| second.cmp(first));
+            let (top, second) = (on_board.first(), on_board.get(1));
+            let pair = ranks.first();
+            Made::Pair(if pair > top {
                 PairKind::Over
-            } else if pair == ranks[0] {
+            } else if pair == top {
                 PairKind::Top
-            } else if pair >= ranks[1] {
+            } else if pair >= second {
                 PairKind::Middle
             } else {
                 PairKind::Low
@@ -218,20 +281,30 @@ fn made(flop: [Card; 3], hand: [Card; 2], category: Category) -> Made {
     }
 }
 
-/// Returns the number of ranks of which one more card completes a
-/// straight.
-fn completing_ranks(cards: [Card; 5]) -> usize {
+/// Returns the number of ranks of which one more card completes a straight
+/// for the hand: a straight that is better than the one that the board and
+/// the new card make alone.
+fn completing_ranks(board: &[Card], cards: &[Card]) -> usize {
     // One bit per rank: bit 1 for the two up to bit 13 for the ace, and
     // bit 0 for the ace as the low card of the wheel.
     let bit = |rank: Rank| {
         let high = 1u16 << (rank.index() + 1);
         if rank == Rank::Ace { high | 1 } else { high }
     };
-    let held = cards.iter().fold(0, |held, card| held | bit(card.rank()));
-    let straight = |ranks: u16| (0..=9).any(|low| ranks >> low & 0b1_1111 == 0b1_1111);
+    let ranks = |cards: &[Card]| cards.iter().fold(0, |held, card| held | bit(card.rank()));
+    // The lowest card of the best straight, counted from the ace as 0.
+    let straight = |ranks: u16| {
+        (0..=9)
+            .rev()
+            .find(|low| ranks >> low & 0b1_1111 == 0b1_1111)
+    };
+    let (held, shared) = (ranks(cards), ranks(board));
     (0..13)
         .filter_map(Rank::from_index)
-        .filter(|&rank| held & bit(rank) == 0 && straight(held | bit(rank)))
+        .filter(|&rank| {
+            let with = straight(held | bit(rank));
+            held & bit(rank) == 0 && with.is_some() && with > straight(shared | bit(rank))
+        })
         .count()
 }
 
@@ -374,5 +447,98 @@ mod tests {
         let hand = ["Ks", "Ah"].map(|name| name.parse().unwrap());
         assert_eq!(HandCategory::on_flop(flop, hand), None);
         assert_eq!(Group::ALL.map(Group::index), [0, 1, 2]);
+    }
+
+    fn later(board: &[&str], hand: [&str; 2]) -> HandCategory {
+        let board: Vec<Card> = board.iter().map(|name| name.parse().unwrap()).collect();
+        HandCategory::on_board(&board, hand.map(|name| name.parse().unwrap())).unwrap()
+    }
+
+    #[test]
+    fn the_turn_and_the_river_use_the_same_names() {
+        // The turn pairs the board: a hand that adds nothing has nothing.
+        let turn = ["Ks", "7d", "4c", "7h"];
+        assert_eq!(later(&turn, ["Ah", "Qd"]).made(), Made::Nothing);
+        assert_eq!(later(&turn, ["Ah", "Kd"]).made(), Made::TwoPair);
+        assert_eq!(later(&turn, ["Ah", "7s"]).made(), Made::ThreeOfAKind);
+        assert_eq!(later(&turn, ["Kh", "Kd"]).made(), Made::FullHouse);
+        // A board without a pair: the pairs keep their names.
+        let turn = ["Ks", "7d", "4c", "2h"];
+        assert_eq!(
+            later(&turn, ["Ah", "Ad"]).made(),
+            Made::Pair(PairKind::Over)
+        );
+        assert_eq!(later(&turn, ["Ah", "Kd"]).made(), Made::Pair(PairKind::Top));
+        assert_eq!(
+            later(&turn, ["9h", "9d"]).made(),
+            Made::Pair(PairKind::Middle)
+        );
+        assert_eq!(later(&turn, ["Ah", "2d"]).made(), Made::Pair(PairKind::Low));
+        // Two pairs on the board: a pair in the hand above the lower pair
+        // of the board counts, and a pair below it is only a kicker.
+        let river = ["Ks", "Kd", "7c", "7h", "2s"];
+        assert_eq!(later(&river, ["Ah", "Ad"]).made(), Made::TwoPair);
+        assert_eq!(later(&river, ["9h", "9d"]).made(), Made::TwoPair);
+        assert_eq!(later(&river, ["5h", "5d"]).made(), Made::Nothing);
+        assert_eq!(later(&river, ["Ah", "Qd"]).made(), Made::Nothing);
+        assert_eq!(later(&river, ["Ah", "7s"]).made(), Made::FullHouse);
+        // A flush or a straight on the board counts for a hand only if the
+        // hand makes a better one.
+        let river = ["Qs", "9s", "7s", "4s", "2s"];
+        assert_eq!(later(&river, ["Ah", "Kd"]).made(), Made::Nothing);
+        // Any spade above the lowest one of the board makes a better flush.
+        assert_eq!(later(&river, ["3s", "Kd"]).made(), Made::Flush);
+        assert_eq!(later(&river, ["As", "Kd"]).made(), Made::Flush);
+        let river = ["9s", "8d", "7c", "6h", "5s"];
+        assert_eq!(later(&river, ["Ah", "Kd"]).made(), Made::Nothing);
+        assert_eq!(later(&river, ["Th", "Kd"]).made(), Made::Straight);
+        assert_eq!(later(&river, ["4h", "3d"]).made(), Made::Nothing);
+    }
+
+    #[test]
+    fn draws_on_the_turn_need_a_card_of_the_hand_and_end_on_the_river() {
+        // Four to a flush with one card of the hand.
+        let turn = ["Ts", "9s", "2s", "4d"];
+        assert!(later(&turn, ["As", "Kd"]).flush_draw());
+        assert!(!later(&turn, ["Ah", "Kd"]).flush_draw());
+        // Four spades on the board and none in the hand is no draw.
+        assert!(!later(&["Ts", "9s", "2s", "4s"], ["Ah", "Kd"]).flush_draw());
+        // Four to a straight on the board: a six or a jack gives everyone
+        // a straight. Ace-king has no draw of its own. With a jack in the
+        // hand a queen makes a better straight than the board: one rank.
+        let turn = ["Ts", "9d", "8c", "7h"];
+        assert_eq!(later(&turn, ["Ah", "Kd"]).straight_draw(), None);
+        let jack = later(&turn, ["Jh", "Jd"]);
+        assert_eq!((jack.made(), jack.straight_draw()), (Made::Straight, None));
+        // King-queen: a jack gives the hand the straight to the king,
+        // which beats the straight to the jack of the board.
+        assert_eq!(
+            later(&turn, ["Kh", "Qd"]).straight_draw(),
+            Some(StraightDraw::Gutshot)
+        );
+        // An open-ended draw on the turn.
+        let turn = ["Ks", "7d", "4c", "2h"];
+        assert_eq!(
+            later(&turn, ["6h", "5h"]).straight_draw(),
+            Some(StraightDraw::OpenEnded)
+        );
+        // On the river nothing is left to draw to.
+        let river = ["Ks", "7d", "4c", "2h", "Qs"];
+        let missed = later(&river, ["6h", "5h"]);
+        assert_eq!(
+            (missed.made(), missed.has_draw(), missed.group()),
+            (Made::Nothing, false, Group::Nothing)
+        );
+        let river = ["Ts", "9s", "2s", "4d", "Qh"];
+        assert!(!later(&river, ["As", "Kd"]).flush_draw());
+
+        // A board must have three to five cards.
+        let hand = ["Ah", "Kd"].map(|name| name.parse().unwrap());
+        let two: Vec<Card> = ["Ks", "7d"]
+            .iter()
+            .map(|name| name.parse().unwrap())
+            .collect();
+        assert_eq!(HandCategory::on_board(&two, hand), None);
+        assert_eq!(HandCategory::on_board(&[], hand), None);
     }
 }

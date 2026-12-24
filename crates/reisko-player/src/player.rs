@@ -2,9 +2,10 @@ use rand::rngs::ChaCha8Rng;
 use rand::{RngExt, SeedableRng};
 use reisko_cards::Card;
 use reisko_study::{
-    ActionResult, Evaluated, HandCategory, Library, NotCovered, Spot, StudyError, pseudo_harmonic,
+    ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
+    TurnSolve, pseudo_harmonic,
 };
-use reisko_tree::Action;
+use reisko_tree::{Action, NodeKind};
 
 use crate::profile::Profile;
 
@@ -17,7 +18,9 @@ pub struct Mapped {
 }
 
 impl Mapped {
-    /// Returns the place of the action in the line, counted from 0.
+    /// Returns the place of the action in the line, counted from 0. On the
+    /// turn and the river the count starts at the first action of the
+    /// turn.
     #[must_use]
     pub const fn place(&self) -> usize {
         self.place
@@ -80,7 +83,8 @@ impl Choice {
     }
 
     /// Returns the line in the actions of the tree, after the mapping of
-    /// sizes.
+    /// sizes: the actions of the flop, or those of the turn followed by
+    /// those of the river.
     #[must_use]
     pub fn line(&self) -> &[Action] {
         &self.line
@@ -184,39 +188,16 @@ impl Player {
             let point = library
                 .decision(&followed)
                 .ok_or(NotCovered::AfterTheFlop)?;
-            let actions = point.actions();
-            let chips = sized(played);
-            // The action itself, or the same chips under another name: a
-            // bet of all chips is the all-in.
-            let same = actions.iter().position(|action| {
-                *action == played || (chips.is_some() && sized(*action) == chips)
-            });
-            let used = match (same, chips) {
-                (Some(index), _) => actions[index],
-                (None, None) => return Err(NotCovered::Line(place)),
-                (None, Some(chips)) => {
-                    let sizes: Vec<(Action, u32)> = actions
-                        .iter()
-                        .filter_map(|action| Some((*action, sized(*action)?)))
-                        .collect();
-                    let amounts: Vec<u32> = sizes.iter().map(|(_, amount)| *amount).collect();
-                    let mapping = pseudo_harmonic(point.pot(), &amounts, chips)
-                        .ok_or(NotCovered::Line(place))?;
-                    let smaller = self.draw(deal, place) < mapping.smaller_probability();
-                    let index = if smaller {
-                        mapping.smaller()
-                    } else {
-                        mapping.larger()
-                    };
-                    let used = sizes[index].0;
-                    mapped.push(Mapped {
-                        place,
-                        played,
-                        used,
-                    });
-                    used
-                }
-            };
+            let drawn = self.draw(deal, place);
+            let (used, was_mapped) = Player::stand_in(point.actions(), point.pot(), played, drawn)
+                .ok_or(NotCovered::Line(place))?;
+            if was_mapped {
+                mapped.push(Mapped {
+                    place,
+                    played,
+                    used,
+                });
+            }
             followed.push(used);
         }
         Ok((followed, mapped))
@@ -249,6 +230,28 @@ impl Player {
             Evaluated::Covered(evaluation) => evaluation,
             Evaluated::NotCovered(reason) => return Ok(Played::NotCovered(reason)),
         };
+        // The cards were checked by the evaluation, so the hand has a
+        // category.
+        let category = HandCategory::on_flop(flop, hand);
+        Ok(Played::Chosen(self.choose(
+            &evaluation,
+            category.as_ref(),
+            self.draw(deal, line.len()),
+            followed,
+            mapped,
+        )))
+    }
+
+    /// Draws an action from the frequencies of an evaluation after the
+    /// profile. `drawn` is a number from 0 to 1.
+    fn choose(
+        &self,
+        evaluation: &reisko_study::Evaluation,
+        category: Option<&HandCategory>,
+        drawn: f64,
+        line: Vec<Action>,
+        mapped: Vec<Mapped>,
+    ) -> Choice {
         let actions: Vec<Action> = evaluation
             .actions()
             .iter()
@@ -259,14 +262,11 @@ impl Player {
             .iter()
             .map(ActionResult::frequency)
             .collect();
-        // The cards were checked by the evaluation, so the hand has a
-        // category.
-        let frequencies = HandCategory::on_flop(flop, hand).map_or_else(
+        let frequencies = category.map_or_else(
             || reference.clone(),
-            |category| self.profile.apply(&actions, &reference, &category),
+            |category| self.profile.apply(&actions, &reference, category),
         );
         // The action whose share of the frequencies holds the drawn number.
-        let drawn = self.draw(deal, line.len());
         let mut passed = 0.0;
         let mut index = None;
         for (candidate, frequency) in frequencies.iter().enumerate() {
@@ -279,14 +279,148 @@ impl Player {
             }
         }
         // The frequencies sum to one, so an action is always found.
-        Ok(Played::Chosen(Choice {
+        Choice {
             index: index.unwrap_or(0),
             actions,
             frequencies,
             reference,
-            line: followed,
+            line,
             mapped,
-        }))
+        }
+    }
+
+    /// Returns the action of the tree that stands for a played action at a
+    /// decision, or `None` if no action of the tree does. A size that the
+    /// tree does not have is mapped at random to one of the sizes around
+    /// it, with the given number from 0 to 1.
+    fn stand_in(
+        actions: &[Action],
+        pot: u32,
+        played: Action,
+        drawn: f64,
+    ) -> Option<(Action, bool)> {
+        let chips = sized(played);
+        // The action itself, or the same chips under another name: a bet
+        // of all chips is the all-in.
+        let same = actions
+            .iter()
+            .position(|action| *action == played || (chips.is_some() && sized(*action) == chips));
+        if let Some(index) = same {
+            return Some((actions[index], false));
+        }
+        let sizes: Vec<(Action, u32)> = actions
+            .iter()
+            .filter_map(|action| Some((*action, sized(*action)?)))
+            .collect();
+        let amounts: Vec<u32> = sizes.iter().map(|(_, amount)| *amount).collect();
+        let mapping = pseudo_harmonic(pot, &amounts, chips?)?;
+        let index = if drawn < mapping.smaller_probability() {
+            mapping.smaller()
+        } else {
+            mapping.larger()
+        };
+        Some((sizes[index].0, true))
+    }
+
+    /// Chooses an action for the seat that is to act on the turn or the
+    /// river, from a live solve of the turn.
+    ///
+    /// `hand` holds the actual cards and `turn_line` the actions since the
+    /// start of the turn as they were played. For a decision of the river,
+    /// `river` holds the river card and the actions since the start of the
+    /// river. `deal` is the number of the hand that is being played, as in
+    /// [`Player::act`].
+    ///
+    /// Sizes outside the tree are mapped as on the flop. The profile looks
+    /// at what the hand has made on the board of the decision.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TurnSolve::evaluate`].
+    pub fn act_later(
+        &self,
+        solve: &TurnSolve,
+        hand: [Card; 2],
+        turn_line: &[Action],
+        river: Option<(Card, &[Action])>,
+        deal: u64,
+    ) -> Result<Played, StudyError> {
+        let subgame = solve.solver().subgame();
+        let tree = subgame.tree();
+        // The places of the turn and the river come after every place of a
+        // flop, so that their draws differ from those of the flop.
+        let first = 1 << 16;
+        let river_line = river.map_or(&[][..], |(_, line)| line);
+        let mut followed = [Vec::new(), Vec::new()];
+        let mut mapped = Vec::new();
+        let mut node = Some(0);
+        for (place, (&played, street)) in turn_line
+            .iter()
+            .map(|action| (action, 0))
+            .chain(river_line.iter().map(|action| (action, 1)))
+            .enumerate()
+        {
+            // The river starts behind the node at which its card is dealt.
+            if let Some(NodeKind::Chance { child }) = node
+                .and_then(|id| tree.node(id))
+                .map(reisko_tree::Node::kind)
+                && street == 1
+            {
+                node = Some(*child);
+            }
+            let decision = node
+                .and_then(|id| tree.node(id))
+                .and_then(|found| match found.kind() {
+                    NodeKind::Decision {
+                        actions, children, ..
+                    } => Some((found.pot(), actions, children)),
+                    _ => None,
+                });
+            // An action where the tree has no decision, or an action that
+            // nothing stands for, is passed on as it is. The evaluation
+            // below then says why the spot is not covered.
+            let stand_in = decision.and_then(|(pot, actions, children)| {
+                let drawn = self.draw(deal, first + place);
+                let (used, was_mapped) = Player::stand_in(actions, pot, played, drawn)?;
+                let index = actions.iter().position(|action| *action == used)?;
+                Some((used, was_mapped, children[index]))
+            });
+            if let Some((used, was_mapped, next)) = stand_in {
+                if was_mapped {
+                    mapped.push(Mapped {
+                        place,
+                        played,
+                        used,
+                    });
+                }
+                followed[street].push(used);
+                node = Some(next);
+            } else {
+                followed[street].push(played);
+                node = None;
+            }
+        }
+        let [turn_actions, river_actions] = followed;
+        let mut spot = LaterSpot::new(hand).after(&turn_actions);
+        let mut board = subgame.board().to_vec();
+        if let Some((card, _)) = river {
+            spot = spot.on_river(card, &river_actions);
+            board.push(card);
+        }
+        let evaluation = match solve.evaluate(&spot)? {
+            Evaluated::Covered(evaluation) => evaluation,
+            Evaluated::NotCovered(reason) => return Ok(Played::NotCovered(reason)),
+        };
+        let category = HandCategory::on_board(&board, hand);
+        let drawn = self.draw(deal, first + turn_line.len() + river_line.len());
+        let line = turn_actions.into_iter().chain(river_actions).collect();
+        Ok(Played::Chosen(self.choose(
+            &evaluation,
+            category.as_ref(),
+            drawn,
+            line,
+            mapped,
+        )))
     }
 }
 
