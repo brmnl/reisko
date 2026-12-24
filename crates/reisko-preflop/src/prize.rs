@@ -238,8 +238,11 @@ fn after_flop(
             .enumerate()
             .map(|(other, &seat)| if other == index { 0.0 } else { base[seat] })
             .collect();
-        let (losses, unpaid) = losses(-rest, &behind, &parts);
-        finals[taker] += get - unpaid;
+        // The taker gets the pot and what the others lose. This is the
+        // chips that it was to get less what nobody can pay, written so
+        // that no chips are lost to rounding when that number is huge.
+        let (losses, _) = losses(-rest, &behind, &parts);
+        finals[taker] += pot + losses.iter().sum::<f64>();
         for (&seat, loss) in takers.iter().zip(&losses) {
             finals[seat] -= loss;
         }
@@ -325,6 +328,16 @@ mod tests {
                 finals.iter().all(|chips| *chips >= -1e-9),
                 "{base:?} {pot} {get} {means:?}: {finals:?}"
             );
+        }
+    }
+
+    #[test]
+    fn huge_values_lose_no_chips_to_rounding() {
+        // Three seats with 5, 7 and 9 chips behind and a pot of 3. Whatever
+        // the taker is said to get above all chips, it ends with all 24.
+        for get in [3e15, 1e16, 1e17, 1e300, f64::MAX] {
+            let finals = after_flop(&[5.0, 7.0, 9.0], &[0, 1, 2], 0, get, 3.0, &[1.0; 3]);
+            assert_eq!(finals, [24.0, 0.0, 0.0], "{get}");
         }
     }
 
