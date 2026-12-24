@@ -624,10 +624,10 @@ fn merge_quotes_a_bounded_part_of_a_manifest_and_a_report() -> TestResult {
     let packs = part_packs(&directory)?;
     let out = directory.join("merged.pack");
 
-    // A part whose manifest states a solver version of 3,000 characters.
+    // A part whose manifest states a solver version of 1,000 characters.
     let bytes = fs::read(&packs[1])?;
     let pack = Pack::parse(&bytes)?;
-    let info = common::restated(pack.manifest().info(), &"9".repeat(3_000), DATE);
+    let info = common::restated(pack.manifest().info(), &"9".repeat(1_000), DATE);
     let mut writer = PackWriter::new();
     for (key, block) in pack.blocks() {
         writer.add(key, block.to_vec())?;
