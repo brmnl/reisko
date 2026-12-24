@@ -40,6 +40,12 @@ const ITERATION_PATH: &str = "docs/jobs/iteration.json";
 /// An argument in quotes holds no whitespace in the readme, so the quotes
 /// are only removed.
 fn command_lines(text: &str) -> Vec<Vec<String>> {
+    command_lines_of(text, NAME)
+}
+
+/// Like [`command_lines`], for lines that write the tool with another
+/// name.
+fn command_lines_of(text: &str, tool: &str) -> Vec<Vec<String>> {
     let mut lines = Vec::new();
     let mut in_block = false;
     let mut open: Option<String> = None;
@@ -54,7 +60,7 @@ fn command_lines(text: &str) -> Vec<Vec<String>> {
         }
         let mut joined = match open.take() {
             Some(start) => start,
-            None if line.starts_with(NAME) => String::new(),
+            None if line.starts_with(tool) => String::new(),
             None => continue,
         };
         if let Some(part) = line.strip_suffix('\\') {
@@ -185,6 +191,62 @@ fn the_commands_of_the_readme_run_on_the_example_job() -> TestResult {
             "the readme does not show {command}"
         );
     }
+    fs::remove_dir_all(&directory)?;
+    Ok(())
+}
+
+#[test]
+fn the_examples_of_iterate_in_the_reference_run_as_written() -> TestResult {
+    let start = REFERENCE
+        .find("## `reisko iterate`\n")
+        .ok_or("the section of iterate")?;
+    let length = REFERENCE[start..]
+        .find("\n## `reisko verify`")
+        .ok_or("the end of the section")?;
+    let section = &REFERENCE[start..start + length];
+
+    // The iteration file that the section shows is the example file.
+    let files = section
+        .find("### Iteration files\n")
+        .ok_or("the part about iteration files")?;
+    let shown = section[files..]
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .ok_or("an iteration file")?;
+    let shown: serde_json::Value = serde_json::from_str(shown)?;
+    assert_eq!(shown, serde_json::from_str::<serde_json::Value>(ITERATION)?);
+
+    // Every command of the section, in its order, on that file.
+    let directory = directory("reference-iterate")?;
+    let file = directory.join(ITERATION_PATH);
+    fs::create_dir_all(file.parent().ok_or("the example has no directory")?)?;
+    fs::write(&file, ITERATION)?;
+    let mut seen = Vec::new();
+    for line in command_lines_of(section, "reisko ") {
+        let output = Command::new(REISKO)
+            .args(&line)
+            .current_dir(&directory)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{line:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        seen.push(line[0].clone());
+    }
+    assert_eq!(
+        seen,
+        [
+            "iterate", "iterate", "split", "generate", "generate", "merge", "iterate"
+        ]
+    );
+    // The run with the merged pack gives the last round of the plain run.
+    assert_eq!(
+        fs::read(directory.join("spread/round-002.json"))?,
+        fs::read(directory.join("iteration/round-002.json"))?
+    );
     fs::remove_dir_all(&directory)?;
     Ok(())
 }

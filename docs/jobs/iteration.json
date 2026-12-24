@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "example",
-  "description": "A small iteration to try the command on: 10 big blinds, the pot after a raise and a call, one flop, a small tree and a rough target for the flop. Two rounds solve one pack with every hand class of both players.",
+  "description": "A small iteration to try the command on: 10 big blinds, the pot after a raise and a call, two flops, a small tree and two iterations for a flop. Two rounds solve one pack with every hand class of both players.",
   "preflop": { "stacks": [1000, 1000], "target": 0.0001 },
   "postflop": {
     "tree": {
@@ -21,9 +21,9 @@
         }
       }
     },
-    "solve": { "target": 0.05, "max_iterations": 6 }
+    "solve": { "target": 0.05, "max_iterations": 2 }
   },
-  "flops": ["Ks 7d 4c"],
+  "flops": ["Ks 7d 4c", "8h 8d 3c"],
   "lines": ["raise:250,call"],
   "rounds": 2,
   "target": 0.01,

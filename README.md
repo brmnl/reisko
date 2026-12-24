@@ -214,7 +214,7 @@ stop, hands out the mean of the preflop strategies of all rounds, and states
 in every round what a best response gains against it. The loop has no proof
 of convergence. The example is
 [docs/jobs/iteration.json](docs/jobs/iteration.json), a small iteration with
-one flop and two rounds that runs in under a minute:
+two flops and two rounds that runs in under a minute:
 
 ```sh
 target/release/reisko iterate docs/jobs/iteration.json --work iteration

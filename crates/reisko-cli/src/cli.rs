@@ -97,26 +97,30 @@ pub(crate) enum Command {
     /// ending .work, unless --out names another path.
     #[command(verbatim_doc_comment)]
     Resume(ResumeArgs),
-    /// Solve preflop and the flops in turn until the ranges stop changing
+    /// Solve preflop and the flops of its lines in turn
     ///
     /// The iteration file describes a preflop tree of two players, the
     /// betting tree of the flops, the flops and when the rounds stop. Every
     /// round solves preflop. The first round values the lines that reach
     /// the flop with a model. A later round values a line with the pack
-    /// that the round before solved for the ranges of the line.
+    /// that the round before solved for it.
     ///
-    /// The rounds stop when the ranges at the flops change by at most the
-    /// tolerance, when they change by no more than the sampling error of
-    /// the flops explains, or at the round limit. The result states for
-    /// every round the change of the ranges and the exploitability of the
-    /// preflop strategy within its values, and for every line whether it
-    /// was solved or modeled, with the sampling error of its values.
+    /// The result is the mean of the preflop strategies of all rounds, and
+    /// the flops are solved for the ranges of that mean strategy. Every
+    /// round states what a best response gains against it within the
+    /// values of the round. The rounds stop when that exploitability is at
+    /// most the target, when the sampling error of the flops hides the
+    /// rest, or at the round limit. The loop has no proof of convergence.
+    /// Every line is labeled as solved or modeled, with the sampling error
+    /// of its values.
     ///
     /// Everything is kept in the directory of --work: the rounds, the job
     /// and the pack of every line and round, and the preflop solutions. The
     /// same command on the same directory goes on with a run that was
     /// stopped, and answers from a run that is finished without solving.
-    /// Nothing is removed from the directory.
+    /// The packs, the jobs and the rounds are never removed. What goes is
+    /// the work directory of a pack when the pack is written, and the
+    /// temporary files of a run that was killed.
     #[command(verbatim_doc_comment)]
     Iterate(IterateArgs),
     /// Divide a job into parts that run on their own
@@ -853,7 +857,8 @@ pub(crate) struct IterateArgs {
     /// Directory of the iteration
     ///
     /// It is created if it does not exist. A directory that holds another
-    /// iteration, or files of another kind, is refused.
+    /// iteration is refused, and so is a directory with files that was not
+    /// started by this command.
     #[arg(long, value_name = "DIR", verbatim_doc_comment)]
     pub(crate) work: PathBuf,
 

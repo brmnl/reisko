@@ -207,7 +207,7 @@ pub(crate) fn resume(args: &ResumeArgs) -> Result<GenerateOutput, CliError> {
 /// Returns an error for a path that goes up with `..` from a directory that
 /// does not exist. Where such a path leads is known only when the directory
 /// is there, and a link behind it can lead anywhere.
-fn resolved(path: &Path) -> Result<PathBuf, CliError> {
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf, CliError> {
     use std::path::Component;
     let written = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut place = PathBuf::new();

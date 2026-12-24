@@ -71,8 +71,8 @@ For the sampling error:
 
 For the directory:
 
-- One flat directory with the rounds, the jobs and the packs, which the
-  command never removes anything from.
+- One flat directory with the rounds, the jobs and the packs, from which
+  the command never removes a pack, a job or a round.
 - A directory per round, and an option that removes the packs of earlier
   rounds.
 
@@ -249,6 +249,14 @@ The result states the error per line in big blinds: the largest error of a
 class and the mean over the classes. For a list of flops no error is
 stated, because a list is not a sample.
 
+An error of 0 is stated only for all flops. A class with hands on fewer
+than two flops of the sample has no error, and the line names it. A sample
+of one flop has no error at all. With few flops the stated error is too
+small: with 5 of 45 flops, 82 percent of the values were within two stated
+errors, and with 2 of 45 flops 55 percent. With 10 flops it was 90 percent
+and with 25 flops 93 percent. A sample of fewer than 10 flops is therefore
+marked as small, and its errors carry a warning and stop nothing.
+
 ### The target and the sampling error
 
 The exploitability is measured within values that have a sampling error.
@@ -258,7 +266,8 @@ seeded coin, and states how far the exploitability moves. If the
 exploitability is above the target by no more than that, the rounds stop
 with the reason `sampling_error`, and the result says that more flops help
 and more rounds do not. This is one draw and not a bound. It needs no
-second preflop solve.
+second preflop solve. The move is stated, and can stop the rounds, only if
+every pack of the round has at least 10 flops and an error for every class.
 
 ### The directory
 
@@ -270,8 +279,26 @@ start, and for every round a round file, the preflop solution, and the job
 and the pack of every solved line. The packs are written by the code of
 `generate` with its own work directory.
 
-The command removes nothing. The packs of all rounds stay, and there is no
-option to prune them: a user removes what is not needed any more.
+What goes from the directory is the work directory of a pack, by the code
+of `generate` when the pack and its report are written, and the temporary
+files of a run that was killed: a regular file with the name of a file of
+the command, the number of a process and `.tmp`, removed at the start of a
+run that holds the lock. The packs, the jobs and the files of all rounds
+stay, and there is no option to prune them: a user removes what is not
+needed any more.
+
+A path is never trusted. A pack is used only if it is the complete pack of
+the job of its line and round, and a work directory only if it holds that
+job. Anything else at such a path stops the run and is neither used nor
+removed. A line whose pack is in place is finished: a run that was killed
+after it wrote the pack can have left the report unwritten and the work
+directory behind.
+
+The memory of the largest job that a round can ask for, with every hand
+class in both ranges, is checked before anything is solved. The memory
+limit of a flop and the limit of the nodes of the preflop tree may change
+between two runs on one directory, because they change no result. Nothing
+else may.
 
 A round file is written when the preflop solve and the evaluation of the
 round are done. A run
@@ -294,10 +321,11 @@ complete pack of the job from this version of the solver, also one that
   round is a set of ordinary jobs.
 - Good: with the default settings a solved line has a solved value for
   every class.
-- Bad: a round with full ranges is as expensive as the flop solver is. One
-  flop with all hands of both players and a tree with one bet size on the
-  flop took 90 to 120 seconds for 30 iterations, on an Intel N95 with four
-  threads while the machine ran other work, at a load average above 9.
+- Bad: a round with full ranges is as expensive as the flop solver is. In
+  one measurement, a flop with all hands of both players and a tree with
+  one bet size on the flop took 90 to 120 seconds for 30 iterations, on an
+  Intel N95 with four threads while the machine ran other work, at a load
+  average above 9.
 - Bad: the loop is a damped search for a fixed point without a proof of
   convergence. What was measured is stated above.
 - Bad: the mean strategy gives every round the same weight, also the first

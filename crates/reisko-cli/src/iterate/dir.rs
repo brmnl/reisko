@@ -22,9 +22,26 @@
 //! first. The packs are written by the code of `generate`, with its own
 //! work directory and its own checks.
 //!
-//! A run removes nothing from the directory: the packs of every round stay.
+//! What a run removes:
+//!
+//! - The temporary files of a run that was killed: a regular file whose
+//!   name is one of the names above, or that of a pack or of its report,
+//!   with the number of a process and `.tmp` at its end. They are removed
+//!   when a run starts, while it holds the lock, so the process that wrote
+//!   them is not alive. A link or a directory of such a name stays.
+//! - The work directory of a pack, by the code of `generate`, when the pack
+//!   and its report are written.
+//!
+//! Nothing else is removed: the packs, the jobs and the files of every
+//! round stay. In a directory with a started iteration, an entry that is
+//! not one of these files is not read, replaced or removed.
+//!
+//! The job of a line and the solutions of a round are written by renaming
+//! a temporary file. A file of that name is replaced, also one that the
+//! command did not write, and a link of that name is replaced and not
+//! followed.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use reisko_cli::{Iteration, MAX_ITERATION_BYTES};
@@ -97,17 +114,29 @@ impl IterationDir {
             path: input_file.escape_debug().to_string(),
             reason: format!("{reason}; rename the iteration file"),
         })?;
+        // A path that goes up from a directory that does not exist is
+        // refused before anything is created.
+        crate::generate::resolved(path)?;
         let (lock, names) = lock_directory(path)?;
         let full = iteration.to_json();
-        let crc = crc32(full.as_bytes());
+        // The checksum covers what the results depend on, so a round file
+        // stays valid when a limit changes that changes no result.
+        let crc = crc32(iteration.identity().as_bytes());
         if names.iter().any(|name| name == STATE_FILE) {
-            let state = load(path, iteration)?;
+            let (state, held) = load(path, iteration)?;
             if date.is_some_and(|date| date != state.date) {
                 return Err(refused(format!(
                     "the iteration was started with the date {}; leave out --date or give that \
                      date",
                     state.date
                 )));
+            }
+            // The directory is one of this command: what a killed run
+            // left under a temporary name goes.
+            remove_dead_temporaries(path, &lock, &names)?;
+            if held != full {
+                // The iteration differs in a limit that changes no result.
+                write_in(path, &lock, INPUT_FILE, full.as_bytes())?;
             }
             return Ok(IterationDir {
                 path: path.to_owned(),
@@ -126,6 +155,7 @@ impl IterationDir {
         if !names.iter().all(started) {
             return Err(refused(String::from(FOREIGN)));
         }
+        remove_dead_temporaries(path, &lock, &names)?;
         let state = State {
             schema: SCHEMA,
             kind: String::from("iterate"),
@@ -192,7 +222,7 @@ impl IterationDir {
 
 /// Reads the state and the iteration of a directory whose lock is held,
 /// and checks that it holds the given iteration.
-fn load(path: &Path, iteration: &Iteration) -> Result<State, CliError> {
+fn load(path: &Path, iteration: &Iteration) -> Result<(State, String), CliError> {
     let refused = |reason: String| CliError::Work {
         path: shown(path),
         reason,
@@ -232,12 +262,129 @@ fn load(path: &Path, iteration: &Iteration) -> Result<State, CliError> {
             path: shown(&path.join(INPUT_FILE)),
             source,
         })?;
-    if held != *iteration {
+    // The limit of the nodes of the preflop tree and the memory limit of a
+    // flop may change between two runs: they change no result.
+    if !held.same_results(iteration) {
         return Err(refused(format!(
-            "the directory holds another iteration, {}, or this one with other settings; give \
+            "the directory holds another iteration, {}, or this one with other settings; only \
+             preflop.max_nodes and postflop.solve.memory_limit may change between two runs; give \
              another directory with --work",
             held.name()
         )));
     }
-    Ok(state)
+    Ok((state, held.to_json()))
+}
+
+/// Returns `true` for the name of a file that a run of `iterate` writes
+/// into its directory, or that `generate` writes next to a pack of it: the
+/// iteration, the state, and for a round its file, its two solutions, and
+/// the job, the pack and the report of a line.
+fn is_own_name(name: &str) -> bool {
+    if name == INPUT_FILE || name == STATE_FILE {
+        return true;
+    }
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let Some((round, rest)) = name
+        .strip_prefix("round-")
+        .and_then(|rest| rest.split_once('.'))
+    else {
+        return false;
+    };
+    if round.len() != 3 || !digits(round) {
+        return false;
+    }
+    if ["json", "mean.json", "preflop.json"].contains(&rest) {
+        return true;
+    }
+    rest.strip_prefix("line-")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(node, ending)| {
+            digits(node) && ["json", "pack", "pack.report.json"].contains(&ending)
+        })
+}
+
+/// Returns `true` for the name under which a process writes one of the
+/// files of [`is_own_name`] before it renames it: that name with the number
+/// of the process and `.tmp`.
+fn is_own_temporary(name: &str) -> bool {
+    name.strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .is_some_and(|(base, number)| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && is_own_name(base)
+        })
+}
+
+/// Removes the temporary files that a run left behind when it was killed.
+///
+/// The run holds the lock of the directory, so no other run is alive that
+/// could be writing one of them. A file is removed only if its name is a
+/// temporary name of this command and it is a regular file: a link or a
+/// directory of such a name stays. Before every removal the run checks that
+/// the directory is still the one that it locked.
+fn remove_dead_temporaries(path: &Path, lock: &File, names: &[String]) -> Result<(), CliError> {
+    for name in names.iter().filter(|name| is_own_temporary(name)) {
+        let file = path.join(name);
+        // The entry itself is looked at, so a link is not followed.
+        if !fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()) {
+            continue;
+        }
+        still_ours(path, lock)?;
+        fs::remove_file(&file).map_err(|source| CliError::Write {
+            path: shown(&file),
+            source,
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_of_an_iteration_are_known_by_name() {
+        for name in [
+            "iteration.json",
+            "state.json",
+            "round-001.json",
+            "round-012.mean.json",
+            "round-999.preflop.json",
+            "round-001.line-4.json",
+            "round-001.line-123.pack",
+            "round-001.line-4.pack.report.json",
+        ] {
+            assert!(is_own_name(name), "{name}");
+            assert!(is_own_temporary(&format!("{name}.4711.tmp")), "{name}");
+            assert!(!is_own_temporary(name), "{name}");
+        }
+        for name in [
+            "notes.txt",
+            "lock",
+            "round-1.json",
+            "round-0001.json",
+            "round-00a.json",
+            "round-001.txt",
+            "round-001.line-.json",
+            "round-001.line-x.pack",
+            "round-001.line-4.pack.work",
+            "round-001.line-4.part",
+            "iteration.json.bak",
+        ] {
+            assert!(!is_own_name(name), "{name}");
+            assert!(!is_own_temporary(&format!("{name}.4711.tmp")), "{name}");
+        }
+        // A temporary name has the number of a process.
+        for name in [
+            "round-001.json.tmp",
+            "round-001.json..tmp",
+            "round-001.json.x1.tmp",
+            "round-001.json.4711",
+            "notes.4711.tmp",
+            ".4711.tmp",
+        ] {
+            assert!(!is_own_temporary(name), "{name}");
+        }
+    }
 }

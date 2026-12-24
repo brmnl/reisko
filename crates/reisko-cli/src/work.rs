@@ -608,6 +608,41 @@ pub(crate) fn lock_directory(path: &Path) -> Result<(File, Vec<String>), CliErro
     Err(refused(IN_USE))
 }
 
+/// Removes a work directory that holds nothing, or nothing but its lock
+/// file with the mark: what a run leaves that was stopped while it removed
+/// the directory, after everything else was gone. Returns `false`, and
+/// removes nothing, for a directory that holds anything else.
+///
+/// The lock is taken first, so no other run uses the directory. The lock
+/// file is removed while this run holds the lock and after the check that
+/// the directory is still the one that was locked. The directory itself is
+/// removed only if it is empty then. No link is followed.
+pub(crate) fn remove_bare_work(path: &Path) -> Result<bool, CliError> {
+    let failed = |source: io::Error| CliError::Write {
+        path: shown(path),
+        source,
+    };
+    if !fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+        return Ok(false);
+    }
+    let names = entries(path).map_err(failed)?;
+    if names.is_empty() {
+        fs::remove_dir(path).map_err(failed)?;
+        return Ok(true);
+    }
+    if names != [LOCK_FILE] {
+        return Ok(false);
+    }
+    let Some(file) = marked_lock(path) else {
+        return Ok(false);
+    };
+    let lock = take(path, file)?;
+    still_ours(path, &lock)?;
+    fs::remove_file(path.join(LOCK_FILE)).map_err(failed)?;
+    fs::remove_dir(path).map_err(failed)?;
+    Ok(true)
+}
+
 /// Returns the path of the pack that the name of a work directory stands
 /// for: the path without `.work` at its end. The name is the last part of
 /// the path, also if a separator follows it, as the completion of a shell

@@ -8,6 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use reisko_ranges::{HandClass, HandRange};
+use reisko_reader::PackReader;
+use reisko_study::{FlopSample, Library};
+use reisko_tree::Position;
+
 use common::{DATE, REISKO, Run, TestResult, directory, list, number, reisko_args, result, text};
 use serde_json::{Value, json};
 
@@ -421,6 +426,15 @@ fn the_result_does_not_depend_on_the_threads_or_on_the_number_of_runs() -> TestR
     let through = directory.join("through");
     let rounds = whole(&file, &through)?;
     assert_eq!(rounds.as_array().map(Vec::len), Some(3));
+    // The packs and their reports state the date of the first start.
+    for round in 1..=2 {
+        let pack = PackReader::open(through.join(line_file(round, "pack")))?;
+        assert_eq!(pack.manifest().info().generated(), DATE);
+        let report: Value = serde_json::from_str(&fs::read_to_string(
+            through.join(line_file(round, "pack.report.json")),
+        )?)?;
+        assert_eq!(report["generated"], json!(DATE));
+    }
 
     // One thread.
     let single = directory.join("single");
@@ -517,12 +531,12 @@ fn the_flops_of_a_round_can_be_solved_elsewhere_and_merged() -> TestResult {
 #[test]
 fn a_sample_of_the_flops_states_its_sampling_error() -> TestResult {
     let directory = directory("iterate-sample")?;
-    let file = iteration(&directory, "{ \"sample\": 3, \"seed\": 5 }", 2)?;
+    let file = iteration(&directory, "{ \"sample\": 12, \"seed\": 5 }", 2)?;
     let work = directory.join("work");
     let output = result(&iterate(&file, &work, &[])?)?;
     assert_eq!(
         output["flops"],
-        json!({ "count": 3, "population": 1755, "chosen": "sample", "seed": 5 })
+        json!({ "count": 12, "population": 1755, "chosen": "sample", "seed": 5 })
     );
     let rounds = list(&output, "/rounds")?;
     assert_eq!(rounds.len(), 2);
@@ -530,25 +544,23 @@ fn a_sample_of_the_flops_states_its_sampling_error() -> TestResult {
     assert_eq!(rounds[0]["lines"][2]["sampling_error"], Value::Null);
     assert_eq!(rounds[0]["sampling"], Value::Null);
     let line = &rounds[1]["lines"][2];
-    assert_eq!(line["flops"], json!(3));
+    assert_eq!(line["flops"], json!(12));
     let largest = number(line, "/sampling_error/largest")?;
     let mean = number(line, "/sampling_error/mean")?;
-    // Three flops of 1,755 leave a large error, in big blinds. The pot has
+    // Twelve flops of 1,755 leave a large error, in big blinds. The pot has
     // 34.5 big blinds.
     assert!(mean > 0.01 && mean <= largest, "{mean} {largest}");
+    // Every class has hands on two flops or more, and twelve flops are
+    // enough for an error of about the right size.
+    assert_eq!(line["sampling_error"]["without_error"], json!([[], []]));
+    assert_eq!(line["sampling_error"]["small_sample"], json!(false));
     // A second evaluation with moved values shows what the error does to
-    // the exploitability, and the rounds stop if it hides the rest: the
-    // target of this iteration is 0.
+    // the exploitability. The target of this iteration is 0, which is
+    // further away than that.
     let moved = number(&rounds[1], "/sampling")?;
     let exploitability = number(&rounds[1], "/exploitability")?;
-    assert!(moved > 0.0 && exploitability > 0.0);
-    let expected = if exploitability <= moved {
-        "sampling_error"
-    } else {
-        "round_limit"
-    };
-    assert_eq!(output["stopped"], json!(expected));
-    assert_eq!(expected, "round_limit");
+    assert!(moved > 0.0 && exploitability > moved);
+    assert_eq!(output["stopped"], json!("round_limit"));
     // With a target just below that exploitability, the rest is within
     // what the sampling error moves: the rounds stop for that reason.
     assert!(exploitability > 0.000_08 && exploitability - 0.000_08 <= moved);
@@ -575,6 +587,68 @@ fn a_sample_of_the_flops_states_its_sampling_error() -> TestResult {
     );
     // The lines without a pack state no error.
     assert_eq!(rounds[1]["lines"][0]["sampling_error"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn an_error_that_cannot_be_relied_on_is_named_and_stops_nothing() -> TestResult {
+    let directory = directory("iterate-small-sample")?;
+    // Three flops: the errors are stated with a warning, and they do not
+    // carry a stop. The target is just below the exploitability, as in the
+    // test of the sample of twelve flops.
+    let written = CHEAP
+        .replace("FLOPS", "{ \"sample\": 3, \"seed\": 5 }")
+        .replace("ROUNDS", "2")
+        .replace("\"target\": 0,", "\"target\": 0.00008,");
+    let three = directory.join("three.json");
+    fs::write(&three, &written)?;
+    let three = three.to_string_lossy().into_owned();
+    let work = directory.join("three");
+    let output = result(&iterate(&three, &work, &[])?)?;
+    let round = &output["rounds"][1];
+    let error = &round["lines"][2]["sampling_error"];
+    assert_eq!(error["small_sample"], json!(true));
+    assert!(number(error, "/largest")? > 0.0);
+    assert_eq!(round["sampling"], Value::Null);
+    let exploitability = number(round, "/exploitability")?;
+    assert!(
+        exploitability > 0.000_08 && exploitability < 0.000_1,
+        "{exploitability}"
+    );
+    assert_eq!(output["stopped"], json!("round_limit"));
+    let shown = reisko_args(&["iterate", &three, "--work", &work.to_string_lossy()])?;
+    assert!(
+        shown.stdout.contains(
+            "warning: the sample has fewer than 10 flops, and a stated error is too small"
+        ),
+        "{}",
+        shown.stdout
+    );
+
+    // One flop: no error can be stated, and the output says so and names
+    // the classes.
+    let one = directory.join("one.json");
+    fs::write(&one, written.replace("\"sample\": 3", "\"sample\": 1"))?;
+    let one = one.to_string_lossy().into_owned();
+    let work = directory.join("one");
+    let output = result(&iterate(&one, &work, &[])?)?;
+    let round = &output["rounds"][1];
+    let error = &round["lines"][2]["sampling_error"];
+    assert_eq!(error["largest"], Value::Null);
+    assert_eq!(error["mean"], Value::Null);
+    assert_eq!(error["small_sample"], json!(true));
+    let named = list(error, "/without_error/0")?.len() + list(error, "/without_error/1")?.len();
+    assert!(named >= 2, "{error}");
+    assert_eq!(round["sampling"], Value::Null);
+    assert_eq!(output["stopped"], json!("round_limit"));
+    let shown = reisko_args(&["iterate", &one, "--work", &work.to_string_lossy()])?;
+    assert!(
+        shown
+            .stdout
+            .contains("no sampling error can be stated from this sample"),
+        "{}",
+        shown.stdout
+    );
     Ok(())
 }
 
@@ -628,7 +702,11 @@ fn a_directory_holds_one_iteration_and_nothing_is_replaced() -> TestResult {
     let pack = work.join(line_file(1, "pack"));
     fs::write(&pack, b"not a pack")?;
     let run = iterate(&file, &work, &[])?;
-    refused(&run, "the command does not replace it; move it away");
+    refused(
+        &run,
+        "it does not belong to the line raise:250,raise:750,raise:1725,call in round 1, and the \
+         command neither uses nor removes it; move it away",
+    );
     assert_eq!(fs::read(&pack)?, b"not a pack");
     fs::remove_file(&pack)?;
     assert_same_map(&before, &files(&work)?);
@@ -671,6 +749,14 @@ fn a_directory_holds_one_iteration_and_nothing_is_replaced() -> TestResult {
         "1",
     ])?;
     assert_eq!(run.status, Some(2), "{run:?}");
+    // A path that goes up from a directory that does not exist is refused,
+    // and no directory is left behind.
+    let up = directory.join("none").join("..").join("up");
+    refused(
+        &iterate(&file, &up, &[])?,
+        "the path goes up with `..` from a directory that does not exist",
+    );
+    assert!(!directory.join("none").exists() && !directory.join("up").exists());
     Ok(())
 }
 
@@ -731,5 +817,606 @@ fn the_mean_strategy_with_every_class_in_the_ranges_is_measured() -> TestResult 
     assert!(measured[5] < measured[1] / 3.0, "{measured:?}");
     assert!(measured[5] > 0.01, "{measured:?}");
     assert_eq!(output["stopped"], json!("round_limit"));
+    Ok(())
+}
+
+/// Copies a directory with everything in it.
+fn copy_all(from: &Path, to: &Path) -> TestResult {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_all(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the names of the files of a round and a kind in a directory,
+/// such as the jobs of the lines of round 1.
+fn line_files(work: &Path, round: u32, ending: &str) -> TestResult<Vec<String>> {
+    let start = format!("round-{round:03}.line-");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(work)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let node = name
+            .strip_prefix(&start)
+            .and_then(|rest| rest.strip_suffix(ending));
+        if node.is_some_and(|node| node.bytes().all(|byte| byte.is_ascii_digit())) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// What a killed run can leave under a temporary name, and entries that
+/// only look like it.
+const DEAD: [&str; 8] = [
+    "iteration.json.999999.tmp",
+    "state.json.4242.tmp",
+    "round-001.json.1.tmp",
+    "round-001.preflop.json.77.tmp",
+    "round-001.mean.json.77.tmp",
+    "round-001.line-10.json.1.tmp",
+    "round-001.line-10.pack.5.tmp",
+    "round-001.line-10.pack.report.json.5.tmp",
+];
+
+/// Puts the temporary files of a dead run into a directory, and four
+/// entries that are not such files: a file of a user, a file of a user
+/// with a temporary ending, and a directory and a link with the name of a
+/// temporary file.
+fn plant_leftovers(work: &Path) -> TestResult {
+    for name in DEAD {
+        fs::write(work.join(name), b"half a file")?;
+    }
+    fs::write(work.join("notes.txt"), b"notes")?;
+    fs::write(work.join("notes.4711.tmp"), b"notes")?;
+    fs::create_dir(work.join("round-003.json.1.tmp"))?;
+    std::os::unix::fs::symlink("notes.txt", work.join("round-004.json.1.tmp"))?;
+    Ok(())
+}
+
+/// Checks that the temporary files of a dead run are gone and that the
+/// other entries are still there, and takes those away.
+fn check_leftovers(work: &Path) -> TestResult {
+    for name in DEAD {
+        assert!(!work.join(name).exists(), "{name} is still there");
+    }
+    assert_eq!(fs::read(work.join("notes.txt"))?, b"notes");
+    assert_eq!(fs::read(work.join("notes.4711.tmp"))?, b"notes");
+    assert!(work.join("round-003.json.1.tmp").is_dir());
+    assert!(fs::symlink_metadata(work.join("round-004.json.1.tmp"))?.is_symlink());
+    fs::remove_file(work.join("notes.txt"))?;
+    fs::remove_file(work.join("notes.4711.tmp"))?;
+    fs::remove_dir(work.join("round-003.json.1.tmp"))?;
+    fs::remove_file(work.join("round-004.json.1.tmp"))?;
+    Ok(())
+}
+
+/// Changes a copy of a directory to what a run leaves at one point: the
+/// directory, the name of the work directory of its pack and the name of
+/// the report of the pack.
+type Prepare = fn(&Path, &str, &str) -> TestResult;
+
+#[test]
+fn a_run_goes_on_from_every_point_at_which_a_run_can_stop() -> TestResult {
+    let directory = directory("iterate-windows")?;
+    let file = iteration(&directory, TWO, 2)?;
+    let through = directory.join("through");
+    let rounds = whole(&file, &through)?;
+
+    // A run that stops after its first flop leaves the work directory of
+    // its pack with one part.
+    let base = directory.join("base");
+    let stopped = result(&iterate(&file, &base, &["--max-flops", "1"])?)?;
+    assert_eq!(stopped["complete"], json!(false));
+    let pack = line_file(1, "pack");
+    let pack_work = line_file(1, "pack.work");
+    let report = line_file(1, "pack.report.json");
+    assert!(base.join(&pack_work).join("state.json").is_file());
+    assert!(!base.join(&pack).exists());
+    // The pack and its report are written, and the work directory is
+    // kept: what a run leaves that is killed after it wrote the report and
+    // before it removed the work directory.
+    let finished = reisko_args(&[
+        "resume",
+        &base.join(&pack_work).to_string_lossy(),
+        "--out",
+        &base.join(&pack).to_string_lossy(),
+        "--keep-work",
+        "--threads",
+        "2",
+    ])?;
+    assert_eq!(finished.status, Some(0), "{finished:?}");
+    assert!(base.join(&pack).is_file() && base.join(&report).is_file());
+    assert!(base.join(&pack_work).join("state.json").is_file());
+
+    // Every point of the end of a pack, each in a copy of that directory.
+    let cases: [(&str, Prepare); 5] = [
+        // Killed after the report was written.
+        ("after-report", |_, _, _| Ok(())),
+        // Killed after the pack was renamed into place, before the report.
+        ("after-pack", |work, _, report| {
+            fs::remove_file(work.join(report))?;
+            Ok(())
+        }),
+        // Killed while the work directory was removed: the parts and the
+        // state are gone.
+        ("in-removal", |work, pack_work, _| {
+            for entry in fs::read_dir(work.join(pack_work))? {
+                let entry = entry?;
+                if entry.file_name() != "lock" && entry.file_name() != "job.json" {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        }),
+        // Killed before the last file of the work directory was removed.
+        ("bare", |work, pack_work, _| {
+            for entry in fs::read_dir(work.join(pack_work))? {
+                let entry = entry?;
+                if entry.file_name() != "lock" {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        }),
+        // Killed after the lock file of the work directory was removed.
+        ("empty", |work, pack_work, _| {
+            for entry in fs::read_dir(work.join(pack_work))? {
+                fs::remove_file(entry?.path())?;
+            }
+            Ok(())
+        }),
+    ];
+    for (name, prepare) in cases {
+        let work = directory.join(name);
+        copy_all(&base, &work)?;
+        prepare(&work, &pack_work, &report)?;
+        plant_leftovers(&work)?;
+        let output = result(&iterate(&file, &work, &[])?)?;
+        assert_eq!(output["complete"], json!(true), "{name}");
+        assert_eq!(output["rounds"], rounds, "{name}");
+        check_leftovers(&work)?;
+        // The whole directory is that of a run that was not stopped: the
+        // report is there, and the work directory is gone.
+        assert_same_files(&through, &work)?;
+    }
+
+    // Killed before the state of the iteration was written: the lock file
+    // and two temporary files.
+    let early = directory.join("early");
+    fs::create_dir(&early)?;
+    fs::copy(base.join("lock"), early.join("lock"))?;
+    fs::write(early.join("iteration.json.999999.tmp"), b"half a file")?;
+    fs::write(early.join("state.json.4242.tmp"), b"half a file")?;
+    let output = result(&iterate(&file, &early, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    assert_same_files(&through, &early)?;
+    Ok(())
+}
+
+#[test]
+fn a_work_directory_or_a_pack_of_another_job_is_refused() -> TestResult {
+    let directory = directory("iterate-planted")?;
+    let file = iteration(&directory, TWO, 2)?;
+    // The same iteration with a rake of 20 percent in its template: its
+    // jobs have the name and the ranges of the jobs of the first one.
+    let raked = directory.join("raked.json");
+    let written = fs::read_to_string(&file)?.replace(
+        "\"solve\": { \"target\": 0.01, \"max_iterations\": 30 }",
+        "\"rake\": { \"rate\": 0.2 }, \"solve\": { \"target\": 0.01, \"max_iterations\": 30 }",
+    );
+    assert!(written.contains("\"rate\": 0.2"));
+    fs::write(&raked, written)?;
+    let raked = raked.to_string_lossy().into_owned();
+    let stopped = directory.join("stopped");
+    assert_eq!(
+        result(&iterate(&raked, &stopped, &["--max-flops", "1"])?)?["complete"],
+        json!(false)
+    );
+    let finished = directory.join("finished");
+    whole(&raked, &finished)?;
+    // Three rounds of the first iteration: the pack of its second round.
+    let longer = directory.join("longer.json");
+    fs::write(
+        &longer,
+        fs::read_to_string(&file)?.replace("\"rounds\": 2", "\"rounds\": 3"),
+    )?;
+    let later = directory.join("later");
+    whole(&longer.to_string_lossy(), &later)?;
+
+    let work = directory.join("work");
+    assert_eq!(
+        result(&iterate(&file, &work, &["--jobs-only"])?)?["complete"],
+        json!(false)
+    );
+    let before = files(&work)?;
+    let pack = work.join(line_file(1, "pack"));
+    let pack_work = work.join(line_file(1, "pack.work"));
+    let check = |message: &str| -> TestResult {
+        let run = iterate(&file, &work, &[])?;
+        refused(&run, message);
+        assert!(
+            run.stderr
+                .contains("neither uses nor removes it; move it away"),
+            "{}",
+            run.stderr
+        );
+        // The message does not point at options that the command lacks.
+        for option in [
+            "--overwrite",
+            "give another directory with --work",
+            "reisko resume",
+        ] {
+            assert!(!run.stderr.contains(option), "{}", run.stderr);
+        }
+        Ok(())
+    };
+
+    // The stopped work directory of the other iteration: it is not
+    // resumed, and it stays as it is.
+    let planted = stopped.join(line_file(1, "pack.work"));
+    copy_all(&planted, &pack_work)?;
+    check("the directory is the work directory of another job")?;
+    assert_eq!(files(&pack_work)?, files(&planted)?);
+    assert!(!pack.exists());
+    fs::remove_dir_all(&pack_work)?;
+
+    // The pack of the other iteration, and the pack of another round.
+    for other in [
+        finished.join(line_file(1, "pack")),
+        later.join(line_file(2, "pack")),
+    ] {
+        fs::copy(&other, &pack)?;
+        check("it is the pack of another job")?;
+        assert_eq!(fs::read(&pack)?, fs::read(&other)?);
+        fs::remove_file(&pack)?;
+    }
+
+    // A file at the path of the report, and entries at the path of the
+    // work directory that are not one.
+    let report = work.join(line_file(1, "pack.report.json"));
+    fs::write(&report, b"a report of something else")?;
+    check("the path of the report of a pack is taken")?;
+    fs::remove_file(&report)?;
+    fs::write(&pack_work, b"a file")?;
+    check("the path is not a directory")?;
+    fs::remove_file(&pack_work)?;
+    fs::create_dir(&pack_work)?;
+    fs::write(pack_work.join("notes.txt"), b"notes")?;
+    check("the directory is not the work directory of a pack")?;
+    assert_eq!(fs::read(pack_work.join("notes.txt"))?, b"notes");
+    fs::remove_dir_all(&pack_work)?;
+
+    // Nothing was written in between, and the run then goes through.
+    assert_same_map(&before, &files(&work)?);
+    let rounds = whole(&file, &directory.join("through"))?;
+    assert_eq!(result(&iterate(&file, &work, &[])?)?["rounds"], rounds);
+    assert_same_files(&directory.join("through"), &work)?;
+    Ok(())
+}
+
+#[test]
+fn a_finished_run_answers_only_with_the_files_that_it_names() -> TestResult {
+    let directory = directory("iterate-finished")?;
+    let file = iteration(&directory, TWO, 2)?;
+    let work = directory.join("work");
+    whole(&file, &work)?;
+    let answer = iterate(&file, &work, &[])?;
+    assert_eq!((answer.status, answer.stderr.as_str()), (Some(0), ""));
+
+    // The solutions of the rounds: a file that is missing or is not the
+    // one that the round wrote is named.
+    for name in [
+        "round-002.mean.json",
+        "round-002.preflop.json",
+        "round-001.mean.json",
+    ] {
+        let path = work.join(name);
+        let kept = fs::read(&path)?;
+        for bytes in [None, Some(&b"{}\n"[..])] {
+            fs::remove_file(&path)?;
+            if let Some(bytes) = bytes {
+                fs::write(&path, bytes)?;
+            }
+            let run = iterate(&file, &work, &[])?;
+            refused(&run, name);
+            assert!(
+                run.stderr
+                    .contains("is missing or is not the file that round"),
+                "{}",
+                run.stderr
+            );
+            fs::write(&path, &kept)?;
+        }
+    }
+    // The pack whose values the last round used.
+    let pack = work.join(line_file(1, "pack"));
+    let kept = fs::read(&pack)?;
+    fs::remove_file(&pack)?;
+    refused(
+        &iterate(&file, &work, &[])?,
+        "the pack is missing, and the result of the iteration names it",
+    );
+    fs::write(&pack, b"not a pack")?;
+    refused(
+        &iterate(&file, &work, &[])?,
+        "the result of the iteration names this pack",
+    );
+    fs::write(&pack, &kept)?;
+    let again = iterate(&file, &work, &[])?;
+    assert_eq!(again.stdout, answer.stdout);
+    Ok(())
+}
+
+#[test]
+fn the_memory_of_the_jobs_is_checked_first_and_its_limit_may_change() -> TestResult {
+    let directory = directory("iterate-memory")?;
+    let file = iteration(&directory, TWO, 2)?;
+    let with_limit = |name: &str, limit: &str| -> TestResult<String> {
+        let written = fs::read_to_string(&file)?.replace(
+            "\"max_iterations\": 30 }",
+            &format!("\"max_iterations\": 30, \"memory_limit\": {limit} }}"),
+        );
+        assert!(written.contains("\"memory_limit\""));
+        let path = directory.join(name);
+        fs::write(&path, written)?;
+        Ok(path.to_string_lossy().into_owned())
+    };
+    // A limit that the job of a line with every hand class does not fit:
+    // refused before a directory is created, with what to change.
+    let low = with_limit("low.json", "1000000")?;
+    let unused = directory.join("unused");
+    let run = iterate(&low, &unused, &[])?;
+    refused(&run, "cannot be solved with every hand class in its ranges");
+    assert!(
+        run.stderr
+            .contains("raise postflop.solve.memory_limit, which may change between two runs"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("bytes, above the limit of 1000000 bytes"),
+        "{}",
+        run.stderr
+    );
+    assert!(!unused.exists());
+
+    // An iteration that was started goes on with another memory limit and
+    // with another limit of the nodes of the preflop tree, and gives the
+    // rounds of a run without the change.
+    let rounds = whole(&file, &directory.join("through"))?;
+    let work = directory.join("work");
+    result(&iterate(&file, &work, &["--jobs-only"])?)?;
+    let high = with_limit("high.json", "2147483648")?;
+    let output = result(&iterate(&high, &work, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    assert!(fs::read_to_string(work.join("iteration.json"))?.contains("2147483648"));
+    let nodes = directory.join("nodes.json");
+    fs::write(
+        &nodes,
+        fs::read_to_string(&high)?.replace(
+            "\"target\": 0.0001 }",
+            "\"target\": 0.0001, \"max_nodes\": 500 }",
+        ),
+    )?;
+    let output = result(&iterate(&nodes.to_string_lossy(), &work, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    assert!(fs::read_to_string(work.join("iteration.json"))?.contains("\"max_nodes\": 500"));
+    // The packs state the memory limit of the run that wrote them. A run
+    // with the first file takes them all the same.
+    let output = result(&iterate(&file, &work, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    // A setting that changes a result may not change.
+    let other = directory.join("other.json");
+    fs::write(
+        &other,
+        fs::read_to_string(&high)?.replace("\"target\": 0,", "\"target\": 0.5,"),
+    )?;
+    refused(
+        &iterate(&other.to_string_lossy(), &work, &[])?,
+        "only preflop.max_nodes and postflop.solve.memory_limit may change between two runs",
+    );
+    Ok(())
+}
+
+/// Writes an action of a preflop solution as a line writes it.
+fn step_name(step: &Value) -> String {
+    let action = step["action"].as_str().unwrap_or("");
+    match step["amount"].as_u64() {
+        Some(amount) => format!("{action}:{amount}"),
+        None => action.to_owned(),
+    }
+}
+
+/// Returns the numbers of an action at the decision that a line of actions
+/// leads to, by hand class, from a preflop solution: its `frequencies` or
+/// its `values`.
+fn of_action(solution: &Value, line: &[&str], action: &str, what: &str) -> TestResult<Vec<f64>> {
+    for decision in list(solution, "/decisions")? {
+        let led: Vec<String> = list(decision, "/line")?.iter().map(step_name).collect();
+        if led != line {
+            continue;
+        }
+        let place = list(decision, "/actions")?
+            .iter()
+            .position(|step| step_name(step) == action)
+            .ok_or("no such action")?;
+        return common::numbers(decision, &format!("/{what}/{place}"));
+    }
+    Err(format!("no decision after {line:?}").into())
+}
+
+#[test]
+fn the_job_of_a_line_has_the_range_of_each_seat_in_its_place() -> TestResult {
+    // Ten big blinds, the pot after a raise and a call, and every class in
+    // the ranges. The jobs are written and nothing is solved.
+    let directory = directory("iterate-seats")?;
+    let written = CHEAP
+        .replace("[2000, 2000]", "[1000, 1000]")
+        .replace("FLOPS", "[\"Ks 7d 4c\"]")
+        .replace(
+            "[\"raise:250,raise:750,raise:1725,call\"]",
+            "[\"raise:250,call\"]",
+        )
+        .replace("\"min_weight\": 0.05", "\"min_weight\": 0")
+        .replace("ROUNDS", "2");
+    let file = directory.join("seats.json");
+    fs::write(&file, written)?;
+    let work = directory.join("work");
+    result(&iterate(&file.to_string_lossy(), &work, &["--jobs-only"])?)?;
+    let solution: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("round-001.preflop.json"))?)?;
+    // The small blind, seat 0, raises, and the big blind, seat 1, calls.
+    let raised = of_action(&solution, &[], "raise:250", "frequencies")?;
+    let called = of_action(&solution, &["raise:250"], "call", "frequencies")?;
+    let weights = |reach: &[f64]| -> Vec<f64> {
+        let largest = reach.iter().copied().fold(0.0, f64::max);
+        reach
+            .iter()
+            .map(|weight| ((weight / largest * 10_000.0).round() / 10_000.0).max(0.000_1))
+            .collect()
+    };
+    let jobs = line_files(&work, 1, ".json")?;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    let job: Value = serde_json::from_str(&fs::read_to_string(work.join(&jobs[0]))?)?;
+    assert_eq!((&job["pot"], &job["stack"]), (&json!(500), &json!(750)));
+    let classes: Vec<HandClass> = list(&solution, "/hands")?
+        .iter()
+        .map(|name| name.as_str().unwrap_or("").parse())
+        .collect::<Result<_, _>>()?;
+    let mut apart = 0.0_f64;
+    // After the flop the big blind is out of position.
+    for (position, expected, other) in [
+        ("out_of_position", weights(&called), weights(&raised)),
+        ("in_position", weights(&raised), weights(&called)),
+    ] {
+        let range: HandRange = text(&job, &format!("/ranges/{position}"))?.parse()?;
+        for ((class, expected), other) in classes.iter().zip(&expected).zip(&other) {
+            let found = range.class_weight(*class);
+            assert!(
+                (found - expected).abs() < 1e-9,
+                "{position} {class}: {found} {expected}"
+            );
+            apart = apart.max((expected - other).abs());
+        }
+    }
+    // The two ranges differ, so exchanged ranges would fail above.
+    assert!(apart > 0.5, "{apart}");
+    Ok(())
+}
+
+#[test]
+fn lines_with_the_same_pot_and_stack_stay_modeled_and_say_so() -> TestResult {
+    // With limping and no growth per caller, a limp, a raise to 250 and a
+    // call give the pot and the stacks of a raise to 250 and a call.
+    let directory = directory("iterate-limp")?;
+    let written = CHEAP
+        .replace(
+            "{ \"stacks\": [2000, 2000], \"target\": 0.0001 }",
+            "{ \"stacks\": [2000, 2000], \"target\": 0.0001, \"limp\": true, \"per_caller\": 0 }",
+        )
+        .replace("FLOPS", TWO)
+        .replace("[\"raise:250,raise:750,raise:1725,call\"]", "\"all\"")
+        .replace("ROUNDS", "2");
+    assert!(written.contains("\"limp\": true") && written.contains("\"lines\": \"all\""));
+    let file = directory.join("limp.json");
+    fs::write(&file, written)?;
+    let work = directory.join("work");
+    let output = result(&iterate(&file.to_string_lossy(), &work, &["--jobs-only"])?)?;
+    let lines = list(&output, "/rounds/0/lines")?;
+    let place = |line: &Value| (line["pot"].as_u64(), line["stack"].as_u64());
+    let (mut solved, mut shared) = (0, 0);
+    for line in lines {
+        // A line shares its pot and stack if another line has both.
+        let same = lines.iter().filter(|other| place(other) == place(line));
+        let together = same.count() > 1;
+        let next = text(line, "/next")?;
+        assert_eq!(next == "same_pot_and_stack", together, "{line}");
+        if ["raise:250,call", "call,raise:250,call"].contains(&text(line, "/line")?) {
+            assert!(together, "{line}");
+            assert_eq!((&line["pot"], &line["stack"]), (&json!(500), &json!(1750)));
+        }
+        solved += usize::from(next == "solve");
+        shared += usize::from(together);
+    }
+    assert!(
+        solved >= 1 && shared >= 4,
+        "{solved} solved, {shared} shared"
+    );
+    assert_eq!(solved + shared, lines.len());
+    // A job is written for every line that is solved, and for no other.
+    assert_eq!(line_files(&work, 1, ".json")?.len(), solved);
+    Ok(())
+}
+
+#[test]
+fn a_line_with_unequal_stacks_an_ante_and_rake_gets_the_values_of_its_pack() -> TestResult {
+    // Stacks of 1,500 and 1,000, an ante of 10, and a rake of 5 percent
+    // with a cap of 40 after the flop. After a raise to 250, a raise to
+    // 750 and a call, both seats have put in 760: the pot is 1,520 and the
+    // smaller stack is 240.
+    let directory = directory("iterate-unequal")?;
+    let written = CHEAP
+        .replace(
+            "{ \"stacks\": [2000, 2000], \"target\": 0.0001 }",
+            "{ \"stacks\": [1500, 1000], \"ante\": 10, \"target\": 0.0001 }",
+        )
+        .replace(
+            "\"solve\": { \"target\": 0.01, \"max_iterations\": 30 }",
+            "\"rake\": { \"rate\": 0.05, \"cap\": 40 }, \
+             \"solve\": { \"target\": 0.01, \"max_iterations\": 30 }",
+        )
+        .replace("FLOPS", "[\"Ks 7d 4c\"]")
+        .replace(
+            "[\"raise:250,raise:750,raise:1725,call\"]",
+            "[\"raise:250,raise:750,call\"]",
+        )
+        .replace("ROUNDS", "2");
+    assert!(written.contains("\"ante\": 10") && written.contains("\"cap\": 40"));
+    let file = directory.join("unequal.json");
+    fs::write(&file, written)?;
+    let work = directory.join("work");
+    let output = result(&iterate(&file.to_string_lossy(), &work, &[])?)?;
+    let line = list(&output, "/rounds/1/lines")?
+        .iter()
+        .find(|line| line["line"] == json!("raise:250,raise:750,call"))
+        .ok_or("the line")?;
+    assert_eq!((&line["pot"], &line["stack"]), (&json!(1520), &json!(240)));
+    let jobs = line_files(&work, 1, ".json")?;
+    let job: Value = serde_json::from_str(&fs::read_to_string(work.join(&jobs[0]))?)?;
+    assert_eq!((&job["pot"], &job["stack"]), (&json!(1520), &json!(240)));
+    assert_eq!(job["rake"], json!({ "rate": 0.05, "cap": 40 }));
+
+    // The values of the pack, read without the command, and the preflop
+    // solution of the second round. The small blind calls the raise to 750
+    // and is in position after the flop: the value of its call is the
+    // value of its class in the pack, less the 760 chips that it put in.
+    let pack = work.join(text(line, "/pack")?);
+    let library = Library::new(PackReader::open(&pack)?)?;
+    let values = library.class_values(FlopSample::new(1, 1).ok_or("a sample")?)?;
+    let solution: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("round-002.preflop.json"))?)?;
+    let found = of_action(&solution, &["raise:250", "raise:750"], "call", "values")?;
+    let mut checked = 0;
+    for (name, found) in list(&solution, "/hands")?.iter().zip(found) {
+        let class: HandClass = name.as_str().unwrap_or("").parse()?;
+        let Some(stored) = values.value(Position::InPosition, class) else {
+            continue;
+        };
+        assert!(
+            (found - (stored - 760.0)).abs() < 1e-6,
+            "{class}: {found} {stored}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked}");
     Ok(())
 }
