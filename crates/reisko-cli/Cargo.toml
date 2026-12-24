@@ -24,6 +24,8 @@ reisko-cards = { workspace = true }
 reisko-cfr = { workspace = true }
 reisko-job = { workspace = true }
 reisko-postflop = { workspace = true }
+# `solve preflop` builds and solves the tree of the round before the flop.
+reisko-preflop = { workspace = true }
 reisko-pushfold = { workspace = true }
 reisko-ranges = { workspace = true }
 # `inspect`, `coverage` and `diff` look up blocks of packs.
@@ -31,6 +33,8 @@ reisko-reader = { workspace = true }
 # `estimate` computes the size of a pack, and `generate` writes one.
 reisko-store = { workspace = true, features = ["write"] }
 reisko-tree = { workspace = true }
+# The equity model values the lines of a preflop tree that reach the flop.
+reisko-values = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 # Numbers of a job file must read back exactly as they were written.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
