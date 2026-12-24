@@ -170,6 +170,23 @@ hour on this machine. This has not been run to the end.
 The multiway trees above leave out the all-in as an option at every
 decision. With it the six-player tree has 82,247 nodes.
 
+Two runs of the command with six players, with the all-in, 50,000 sampled
+deals and four threads, on 2026-12-24 under a load average of about 10:
+
+```sh
+target/release/reisko solve preflop --players 6 --stack 2000
+target/release/reisko solve preflop --players 6 --stack 10000 --max-iterations 100
+```
+
+| Stacks | Nodes | Iterations | Time | Largest gain of a seat from deviating |
+|---|---|---|---|---|
+| 20 big blinds | 14,135 | 300, the default limit | 6.4 minutes | 0.028 big blinds |
+| 100 big blinds | 82,247 | 100 | 22.5 minutes | 0.127 big blinds |
+
+Neither run reached the default target of 0.01 big blinds. The times are
+upper bounds for this machine, because of the other work. A solve at 100
+big blinds to the target has still not been run.
+
 ## Push/fold solver
 
 Measured by the pull requests that added the solvers, on the same machine
