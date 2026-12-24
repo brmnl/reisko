@@ -367,3 +367,33 @@ proptest! {
         prop_assert!((total - pot).abs() < 1e-9 * pot || total.abs() < 1e-12);
     }
 }
+
+#[test]
+fn the_values_of_a_multiway_flop_are_the_same_bits_on_every_platform() {
+    // Three players with a few classes each. The model raises products of
+    // equities to a power that it finds by iteration. It does this with
+    // additions, multiplications and divisions only, so the bits below
+    // hold on every platform. With the power function of the platform they
+    // could differ in the last place.
+    let ranges = [
+        range(&[("AA", 1.0), ("AKs", 0.5), ("76s", 1.0)]),
+        range(&[("KK", 1.0), ("AQo", 1.0), ("T9s", 0.25)]),
+        range(&[("QQ", 0.75), ("22", 1.0), ("KJs", 1.0)]),
+    ];
+    let edge = Edge::new(900.0, 2_000.0, &[&ranges[0], &ranges[1], &ranges[2]]).unwrap();
+    let values = EquityModel::new().values(&edge).unwrap();
+    let found = [
+        value(&values, 0, "AA").to_bits(),
+        value(&values, 0, "76s").to_bits(),
+        value(&values, 1, "AQo").to_bits(),
+        value(&values, 2, "22").to_bits(),
+    ];
+    assert_eq!(found, PINNED_VALUES, "{found:#x?}");
+}
+
+const PINNED_VALUES: [u64; 4] = [
+    0x4085_1c18_f08b_0f45,
+    0x4065_3b1d_ebd3_27c3,
+    0x4068_f2c9_71f7_e897,
+    0x4064_e684_c562_2297,
+];

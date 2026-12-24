@@ -1,6 +1,7 @@
 use reisko_pushfold::{hand_pairs, preflop_equity};
 use reisko_ranges::HandClass;
 
+use crate::exact;
 use crate::{Edge, EdgeValues, PositionValues, ValueError, ValueKind};
 
 const CLASSES: usize = HandClass::COUNT;
@@ -199,12 +200,12 @@ fn power(shares: &[Vec<f64>], held: &[Vec<(usize, f64)>]) -> f64 {
         .zip(held)
         .flat_map(|(share, held)| held.iter().map(|&(class, part)| (part, share[class])))
         .filter(|&(_, share)| share > 0.0)
-        .map(|(part, share)| (part, share.ln()))
+        .map(|(part, share)| (part, exact::ln(share)))
         .collect();
     // The sum of the mean shares for a power, and its slope.
     let sum = |power: f64| {
         terms.iter().fold((0.0, 0.0), |(sum, slope), &(part, log)| {
-            let raised = part * (power * log).exp();
+            let raised = part * exact::exp(power * log);
             (sum + raised, slope + raised * log)
         })
     };
@@ -311,7 +312,13 @@ impl PositionValues for EquityModel {
         let power = power(&shares, &held);
         // The mean shares sum to one with the power, up to rounding. One
         // factor makes it exact, and no hand gets more than the pot.
-        let raised = |share: f64| if share > 0.0 { share.powf(power) } else { 0.0 };
+        let raised = |share: f64| {
+            if share > 0.0 {
+                exact::power(share, power)
+            } else {
+                0.0
+            }
+        };
         let total: f64 = shares
             .iter()
             .zip(&held)
