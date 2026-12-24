@@ -34,7 +34,16 @@
 //!   [`Player::act_later`].
 //!
 //! Elsewhere the result is [`Played::NotCovered`], with the reason of the
-//! study functions. Flops with three or more players are not covered.
+//! study functions.
+//!
+//! # Without a stored solution
+//!
+//! After the flop, a pot with three or more players has no solved
+//! reference. [`Player::act_by_rules`] chooses an action there by a few
+//! documented rules: the strength of the hand against random hands, the
+//! price of a call, and the profile. Its result has a type of its own,
+//! [`RuleChoice`], so that an application cannot take it for a solved
+//! strategy.
 //!
 //! # Examples
 //!
@@ -59,6 +68,8 @@
 
 mod player;
 mod profile;
+mod rules;
 
 pub use player::{Choice, Mapped, Played, Player, PreflopChoice};
 pub use profile::{Profile, ProfileError};
+pub use rules::{RuleChoice, RuleError, RuleSpot};

@@ -17,6 +17,8 @@ all-features = true
 # The seeded generator of the choices.
 rand = { workspace = true }
 reisko-cards = { workspace = true }
+# The strength of a hand for the rules without a stored solution.
+reisko-eval = { workspace = true }
 reisko-preflop = { workspace = true }
 reisko-ranges = { workspace = true }
 reisko-study = { workspace = true }

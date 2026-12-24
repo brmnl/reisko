@@ -497,6 +497,7 @@ dependencies = [
  "rand",
  "reisko-cards",
  "reisko-cfr",
+ "reisko-eval",
  "reisko-job",
  "reisko-postflop",
  "reisko-preflop",

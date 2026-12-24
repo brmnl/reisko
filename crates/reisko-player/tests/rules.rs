@@ -1,0 +1,298 @@
+//! Tests of the rules that the player follows where no stored solution
+//! covers a decision: pots with three or more players after the flop.
+
+use reisko_cards::Card;
+use reisko_eval::{EquityOptions, equity};
+use reisko_player::{Player, Profile, RuleChoice, RuleError, RuleSpot};
+use reisko_tree::Action;
+
+use Action::{AllIn, Bet, Call, Check, Fold, Raise};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn spot(
+    board: &str,
+    hand: &str,
+    players: usize,
+    pot: u32,
+) -> Result<RuleSpot, Box<dyn std::error::Error>> {
+    let board = Card::parse_list(board)?;
+    let hand = Card::parse_list(hand)?;
+    Ok(RuleSpot::new(&board, [hand[0], hand[1]], players, pot))
+}
+
+/// Returns how often a player takes each action of a spot over many deals.
+fn counted(
+    player: &Player,
+    spot: &RuleSpot,
+    deals: u64,
+) -> Result<(RuleChoice, Vec<f64>), RuleError> {
+    let first = player.act_by_rules(spot, 0, 0)?;
+    let mut counts = vec![0.0; first.actions().len()];
+    for deal in 0..deals {
+        counts[player.act_by_rules(spot, deal, 0)?.index()] += 1.0;
+    }
+    for count in &mut counts {
+        *count /= f64::from(u32::try_from(deals).unwrap_or(u32::MAX));
+    }
+    Ok((first, counts))
+}
+
+#[test]
+fn the_strength_is_the_showdown_share_against_random_hands() -> TestResult {
+    // On the river against two players the deals can be counted: the
+    // other four cards are any of the 45 left.
+    let river = spot("Ks 7d 4c 2h 9s", "Ah Kd", 3, 300)?;
+    let choice = Player::new(1).act_by_rules(&river, 0, 0)?;
+    let board = river.board().to_vec();
+    let free: Vec<Card> = Card::all()
+        .filter(|card| !board.contains(card) && !river.hand().contains(card))
+        .collect();
+    let mut random = Vec::new();
+    for (place, &first) in free.iter().enumerate() {
+        for &second in &free[place + 1..] {
+            random.push(([first, second], 1.0));
+        }
+    }
+    let exact = equity(
+        &[vec![(river.hand(), 1.0)], random.clone(), random],
+        &board,
+        &[],
+        &EquityOptions::new().with_exhaustive_limit(u64::MAX),
+    )?;
+    let expected = exact.players()[0].equity();
+    // 2,000 samples of a share near 0.7: a standard error near 0.01.
+    assert!(
+        (choice.showdown_share() - expected).abs() < 0.04,
+        "{} {expected}",
+        choice.showdown_share()
+    );
+    // The strength follows from the cards: it is the same for every
+    // player, deal and place.
+    let again = Player::new(99).act_by_rules(&river, 5, 3)?;
+    assert_eq!(
+        again.showdown_share().to_bits(),
+        choice.showdown_share().to_bits()
+    );
+    // More players leave a smaller share.
+    let five = spot("Ks 7d 4c 2h 9s", "Ah Kd", 5, 300)?;
+    assert!(Player::new(1).act_by_rules(&five, 0, 0)?.showdown_share() < choice.showdown_share());
+    Ok(())
+}
+
+#[test]
+fn without_a_bet_strong_hands_bet_and_weak_hands_check() -> TestResult {
+    let player = Player::new(3);
+    // Three kings always bet two thirds of the pot.
+    let set = spot("Ks 7d 4c", "Kh Kd", 3, 300)?;
+    let (choice, counts) = counted(&player, &set, 200)?;
+    assert_eq!(choice.actions(), [Check, Bet(200)]);
+    assert_eq!(choice.rule(), [0.0, 1.0]);
+    assert_eq!(counts, [0.0, 1.0]);
+    // A middling hand always checks: a small pair is near the average hand
+    // and below the strength of a bet for value.
+    let middle = spot("Ks 7d 4c", "5h 5d", 3, 300)?;
+    let (choice, counts) = counted(&player, &middle, 200)?;
+    let relative = choice.showdown_share() * 3.0;
+    assert!((0.8..1.2).contains(&relative), "{relative}");
+    assert_eq!(choice.rule(), [1.0, 0.0]);
+    assert_eq!(counts, [1.0, 0.0]);
+    // A hand that has made nothing and is weak bluffs 15 percent of the
+    // time: 600 deals, three standard deviations are 0.044.
+    let air = spot("Ks 7d 4c", "3h 2h", 3, 300)?;
+    let (choice, counts) = counted(&player, &air, 600)?;
+    assert!(choice.showdown_share() * 3.0 < 0.8);
+    assert_eq!(choice.rule(), [0.85, 0.15]);
+    assert!((counts[1] - 0.15).abs() < 0.045, "{counts:?}");
+    // Between the two strengths a hand bets part of the time, as often as
+    // the rule says: a pair of eights under the king.
+    let top = spot("Ks 7d 4c", "8h 8d", 3, 300)?;
+    let (choice, counts) = counted(&player, &top, 600)?;
+    let relative = choice.showdown_share() * 3.0;
+    let bets = ((relative - 1.2) / 0.6).clamp(0.0, 1.0);
+    assert!(bets > 0.2 && bets < 0.8, "{bets}");
+    assert!((choice.rule()[1] - bets).abs() < 1e-12);
+    assert!((counts[1] - bets).abs() < 0.07, "{counts:?} {bets}");
+    Ok(())
+}
+
+#[test]
+fn facing_a_bet_the_price_decides() -> TestResult {
+    let player = Player::new(4);
+    // A bet of 200 into 300: 200 to call in a pot of 500, and 700 after
+    // the call. The price is 2/7.
+    let facing = |hand: &str| spot("Ks 7d 4c", hand, 3, 500).map(|spot| spot.facing(200));
+    // Three kings count 0.75 times a share above 0.9: far above the price
+    // plus 0.4, so they always raise, by two thirds of 700 on top of the
+    // call.
+    let (choice, counts) = counted(&player, &facing("Kh Kd")?, 100)?;
+    assert_eq!(choice.actions(), [Fold, Call, Raise(200 + 467)]);
+    assert_eq!(counts, [0.0, 0.0, 1.0]);
+    // Seven high has a share below 0.2 and always folds.
+    let (choice, counts) = counted(&player, &facing("3h 2h")?, 100)?;
+    assert!(0.75 * choice.showdown_share() < 2.0 / 7.0 - 0.03);
+    assert_eq!(counts, [1.0, 0.0, 0.0]);
+    // A pair of eights calls: above the price and below a raise.
+    let (choice, counts) = counted(&player, &facing("8h 8d")?, 100)?;
+    let counted_share = 0.75 * choice.showdown_share();
+    assert!(counted_share > 2.0 / 7.0 + 0.03 && counted_share < 2.0 / 7.0 + 0.25);
+    assert_eq!(counts, [0.0, 1.0, 0.0]);
+    // A smaller bet has a lower price: a hand that folds to a bet of the
+    // pot calls a bet of a tenth of it.
+    let weak = "Ac Qc";
+    let large = spot("Ks 7d 4c", weak, 3, 600)?.facing(300);
+    let small = spot("Ks 7d 4c", weak, 3, 330)?.facing(30);
+    assert_eq!(player.act_by_rules(&large, 0, 0)?.action(), Fold);
+    assert_eq!(player.act_by_rules(&small, 0, 0)?.action(), Call);
+    // The frequencies sum to one.
+    for hand in ["Kh Kd", "3h 2h", "Ah Kd", "7h 6h", "Qh Jh"] {
+        let choice = player.act_by_rules(&facing(hand)?, 0, 0)?;
+        assert!((choice.rule().iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!((choice.frequencies().iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_chips_of_the_seat_limit_the_actions() -> TestResult {
+    let player = Player::new(5);
+    // A bet of two thirds of the pot would need the whole stack.
+    let short = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(150);
+    assert_eq!(
+        player.act_by_rules(&short, 0, 0)?.actions(),
+        [Check, AllIn(150)]
+    );
+    let exact = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(200);
+    assert_eq!(
+        player.act_by_rules(&exact, 0, 0)?.actions(),
+        [Check, AllIn(200)]
+    );
+    let more = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(201);
+    assert_eq!(
+        player.act_by_rules(&more, 0, 0)?.actions(),
+        [Check, Bet(200)]
+    );
+    // Without chips the seat checks.
+    let none = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(0);
+    assert_eq!(player.act_by_rules(&none, 0, 0)?.actions(), [Check]);
+    // A raise that needs the rest of the chips is an all-in.
+    let raise = spot("Ks 7d 4c", "Kh Kd", 3, 500)?
+        .facing(200)
+        .with_stack(600);
+    assert_eq!(
+        player.act_by_rules(&raise, 0, 0)?.actions(),
+        [Fold, Call, AllIn(600)]
+    );
+    // A seat that cannot cover the call folds or calls with what it has.
+    // The price is that of its own chips: 100 to win 600.
+    // Second pair against three others counts about 0.25. That is above
+    // the price of 1/6 and below 2/7, the price of the full call.
+    let covered = spot("Ks 7d 4c", "7h 6h", 4, 500)?
+        .facing(200)
+        .with_stack(100);
+    let choice = player.act_by_rules(&covered, 0, 0)?;
+    assert_eq!(choice.actions(), [Fold, Call]);
+    assert_eq!(choice.rule(), [0.0, 1.0]);
+    let full = spot("Ks 7d 4c", "7h 6h", 4, 500)?.facing(200);
+    assert_eq!(player.act_by_rules(&full, 0, 0)?.rule(), [1.0, 0.0, 0.0]);
+    Ok(())
+}
+
+#[test]
+fn a_profile_scales_the_rules() -> TestResult {
+    let air = spot("Ks 7d 4c", "3h 2h", 3, 300)?;
+    let rule = Player::new(1).act_by_rules(&air, 0, 0)?;
+    assert_eq!(rule.frequencies(), rule.rule());
+    // A player with fewer bluffs bets a hand that has made nothing 0.4
+    // times as often, before the frequencies are scaled to sum to one.
+    let honest = Player::new(1).with_profile(Profile::honest());
+    let choice = honest.act_by_rules(&air, 0, 0)?;
+    assert_eq!(choice.rule(), rule.rule());
+    let expected = 0.15 * 0.4 / (0.85 + 0.15 * 0.4);
+    assert!((choice.frequencies()[1] - expected).abs() < 1e-12);
+    // A player who does not bluff at all never bets it.
+    let never = Player::new(1).with_profile(Profile::new(1.0, 1.0, 0.0)?);
+    let (choice, counts) = counted(&never, &air, 200)?;
+    assert_eq!(choice.frequencies(), [1.0, 0.0]);
+    assert_eq!(counts, [1.0, 0.0]);
+    // An aggressive player bets it more often, and a made hand as well.
+    let aggressive = Player::new(1).with_profile(Profile::aggressive());
+    assert!(aggressive.act_by_rules(&air, 0, 0)?.frequencies()[1] > 0.15);
+    // A tight player folds more often where the rules mix.
+    let mut mixed = None;
+    for call in 100..400 {
+        let facing = spot("Ks 7d 4c", "7h 6h", 3, 300 + call)?.facing(call);
+        let choice = Player::new(1).act_by_rules(&facing, 0, 0)?;
+        if choice.rule()[0] > 0.2 && choice.rule()[0] < 0.8 {
+            mixed = Some(facing);
+            break;
+        }
+    }
+    let mixed = mixed.ok_or("a bet size at which the hand mixes")?;
+    let plain = Player::new(1).act_by_rules(&mixed, 0, 0)?;
+    let tight = Player::new(1)
+        .with_profile(Profile::tight())
+        .act_by_rules(&mixed, 0, 0)?;
+    assert!(tight.frequencies()[0] > plain.frequencies()[0]);
+    // A profile never adds an action: what the rules never do stays at 0.
+    let set = spot("Ks 7d 4c", "Kh Kd", 3, 300)?;
+    let loose = Player::new(1).with_profile(Profile::loose());
+    assert_eq!(loose.act_by_rules(&set, 0, 0)?.frequencies(), [0.0, 1.0]);
+    Ok(())
+}
+
+#[test]
+fn a_choice_depends_on_the_seed_the_deal_and_the_place() -> TestResult {
+    let air = spot("Ks 7d 4c", "3h 2h", 3, 300)?;
+    let player = Player::new(11);
+    let line = |player: &Player, place: usize| -> Result<Vec<usize>, RuleError> {
+        (0..200)
+            .map(|deal| Ok(player.act_by_rules(&air, deal, place)?.index()))
+            .collect()
+    };
+    let first = line(&player, 0)?;
+    assert_eq!(first, line(&player, 0)?);
+    assert_ne!(first, line(&player, 1)?);
+    assert_ne!(first, line(&Player::new(12), 0)?);
+    Ok(())
+}
+
+#[test]
+fn spots_that_are_not_valid_are_errors() -> TestResult {
+    let player = Player::new(1);
+    let rules = |spot: &RuleSpot| player.act_by_rules(spot, 0, 0);
+    assert_eq!(
+        rules(&spot("Ks 7d", "Ah Kd", 3, 300)?),
+        Err(RuleError::Board(2))
+    );
+    assert_eq!(
+        rules(&spot("Ks 7d 4c 2h 9s 3d", "Ah Kd", 3, 300)?),
+        Err(RuleError::Board(6))
+    );
+    for players in [0, 1, 10] {
+        assert_eq!(
+            rules(&spot("Ks 7d 4c", "Ah Kd", players, 300)?),
+            Err(RuleError::Players(players))
+        );
+    }
+    assert_eq!(
+        rules(&spot("Ks 7d 4c", "Ah Kd", 3, 0)?),
+        Err(RuleError::EmptyPot)
+    );
+    // A card twice: in the hand, on the board, and in both.
+    for (board, hand) in [
+        ("Ks 7d 4c", "Ah Ah"),
+        ("Ks 7d Ks", "Ah Kd"),
+        ("Ks 7d 4c", "Ks Kd"),
+    ] {
+        assert_eq!(
+            rules(&spot(board, hand, 3, 300)?),
+            Err(RuleError::InvalidCards)
+        );
+    }
+    // Two and nine players are accepted.
+    for players in [2, 9] {
+        assert!(rules(&spot("Ks 7d 4c", "Ah Kd", players, 300)?).is_ok());
+    }
+    Ok(())
+}
