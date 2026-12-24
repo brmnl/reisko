@@ -33,7 +33,8 @@ Crates so far:
   stored strategy, with a seed, a mapping of bet sizes outside the tree and
   style profiles. It plays the decisions before the flop from a solved
   preflop tree, the flop from a pack and the turn and the river from a live
-  solve.
+  solve. In a pot with three or more players after the flop, where no
+  solution exists, it follows a few documented rules.
 - `reisko-postflop`: the heads-up postflop solver for flop, turn and river
   subgames with rake, with exact exploitability.
 - `reisko-preflop`: the betting tree of the round before the flop for 2 to 9

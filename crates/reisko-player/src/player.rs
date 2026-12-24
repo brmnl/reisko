@@ -207,7 +207,7 @@ impl Player {
 
     /// Returns a number from 0 to 1 that belongs to a deal and a place in
     /// its line, for this seed.
-    fn draw(&self, deal: u64, place: usize) -> f64 {
+    pub(crate) fn draw(&self, deal: u64, place: usize) -> f64 {
         // The three numbers are mixed into one seed with the finalizer of
         // SplitMix64, so that neighboring deals and places are unrelated.
         let mix = |value: u64| {
