@@ -104,8 +104,9 @@ impl Card {
 
     /// Parses a list of card codes such as `"AsKd"`, `"As Kd"` or `"As, Kd"`.
     ///
-    /// Whitespace and commas between codes are ignored. Letters are accepted
-    /// in either case. An empty list is valid. Duplicate cards are not
+    /// Whitespace and commas between codes are ignored. The two characters
+    /// of a code follow each other directly. Letters are accepted in
+    /// either case. An empty list is valid. Duplicate cards are not
     /// rejected.
     ///
     /// # Errors
@@ -114,8 +115,9 @@ impl Card {
     /// by a suit character, or if a character is left over.
     pub fn parse_list(input: &str) -> Result<Vec<Card>, ParseCardError> {
         let mut cards = Vec::new();
-        let mut chars = input.chars().filter(|c| !c.is_whitespace() && *c != ',');
-        while let Some(rank_char) = chars.next() {
+        let mut chars = input.chars();
+        // Separators are skipped before a code, not inside one.
+        while let Some(rank_char) = chars.find(|c| !c.is_whitespace() && *c != ',') {
             let Some(suit_char) = chars.next() else {
                 return Err(ParseCardError::new(&String::from(rank_char)));
             };
@@ -251,6 +253,11 @@ mod tests {
         assert_eq!(Card::parse_list("AsK").unwrap_err().input(), "K");
         assert_eq!(Card::parse_list("As Kx Tc").unwrap_err().input(), "Kx");
         assert_eq!(Card::parse_list("10h").unwrap_err().input(), "10");
+        // A separator inside a code is not skipped.
+        assert_eq!(Card::parse_list("A,s").unwrap_err().input(), "A,");
+        assert_eq!(Card::parse_list("As K d").unwrap_err().input(), "K ");
+        assert_eq!(Card::parse_list("As K\nd").unwrap_err().input(), "K\n");
+        assert_eq!(Card::parse_list("As, K").unwrap_err().input(), "K");
     }
 
     #[test]

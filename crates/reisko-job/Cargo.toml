@@ -15,8 +15,12 @@ all-features = true
 
 [dependencies]
 reisko-cards = { workspace = true }
+# The solve of a flop uses the discount of the generic engine.
+reisko-cfr = { workspace = true }
 reisko-postflop = { workspace = true }
 reisko-ranges = { workspace = true }
+# The solve of a flop returns the blocks of a pack. No feature is needed.
+reisko-store = { workspace = true }
 reisko-tree = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 # Numbers of a job file must read back exactly as they were written.
