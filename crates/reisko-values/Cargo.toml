@@ -20,6 +20,9 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The accuracy test compares the model with sampled equities.
+reisko-cards = { workspace = true }
+reisko-eval = { workspace = true }
 
 [lints]
 workspace = true

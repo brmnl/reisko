@@ -1,0 +1,39 @@
+[package]
+name = "reisko"
+description = "No-Limit Hold'em solver library: the parts of the Reisko GTO Solver in one crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# Serialize and deserialize cards as their two-character codes.
+serde = ["reisko-cards/serde"]
+
+# The crate has the public API of its parts, so the shuffles of a deck and
+# the writer of packs are on. The solvers need `rand` in any case, and the
+# writer adds `sha2`.
+[dependencies]
+reisko-cards = { workspace = true, features = ["shuffle"] }
+reisko-cfr = { workspace = true }
+reisko-eval = { workspace = true }
+reisko-job = { workspace = true }
+reisko-postflop = { workspace = true }
+reisko-preflop = { workspace = true }
+reisko-pushfold = { workspace = true }
+reisko-ranges = { workspace = true }
+reisko-reader = { workspace = true }
+reisko-store = { workspace = true, features = ["write"] }
+reisko-study = { workspace = true }
+reisko-tree = { workspace = true }
+reisko-values = { workspace = true }
+
+[lints]
+workspace = true

@@ -613,7 +613,7 @@ impl<'a> Model<'a> {
             behind.max(0.0),
             &[range(1), range(0)],
         )?;
-        Ok(self.values.values(&edge)?)
+        Ok(self.values.values(&edge)?.checked()?)
     }
 
     /// Returns, for every class of a player, the reach of the other
