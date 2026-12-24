@@ -18,7 +18,9 @@
 //!
 //! [`Library::position_values`] reads what the hand classes of both
 //! players are worth at the start of the flop, as a source of position
-//! values for the preflop solver.
+//! values for the preflop solver. [`Library::class_values`] reads the same
+//! values from a pack that holds a sample of the flops, with the standard
+//! error that the sample leaves.
 //!
 //! [`Library::report`] adds up a decision over all flops of a pack, by
 //! flop and by flop type. [`Library::sample`] selects spots for drills with
@@ -80,6 +82,7 @@
 
 mod canonical;
 mod category;
+mod class_values;
 mod evaluate;
 mod flop_type;
 mod library;
@@ -92,6 +95,7 @@ mod translate;
 mod values;
 
 pub use category::{Group, HandCategory, Made, PairKind, StraightDraw};
+pub use class_values::{ClassValues, FlopSample};
 pub use evaluate::{
     ActionResult, Evaluated, Evaluation, Loss, NotCovered, OffTree, Reference, ReferenceKind,
     Selected, Spot, Translation,

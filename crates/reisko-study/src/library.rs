@@ -33,6 +33,14 @@ pub enum StudyError {
         /// The number of values that the pack holds for a hand.
         found: usize,
     },
+    /// A pack holds more flops than the sample that it is read as.
+    #[error("the pack holds {held} flops, more than the {drawn} flops of the sample")]
+    Sample {
+        /// The number of flops of the pack.
+        held: usize,
+        /// The number of flops of the sample.
+        drawn: usize,
+    },
     /// The job of the pack states that the pack holds the values at the
     /// start of the turn, and the pack holds the flop without the block of
     /// these values for a line. The pack is damaged, or it was not written

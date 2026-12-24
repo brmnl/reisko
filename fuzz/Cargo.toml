@@ -36,5 +36,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "iteration_parse"
+path = "fuzz_targets/iteration_parse.rs"
+test = false
+doc = false
+bench = false
+
 # The fuzz targets are not part of the main workspace.
 [workspace]
