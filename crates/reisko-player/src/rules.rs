@@ -225,11 +225,18 @@ fn showdown_share(spot: &RuleSpot) -> Result<f64, RuleError> {
     let mut players = vec![vec![(spot.hand, 1.0)]];
     players.resize(spot.players, others);
     // The seed follows from the cards, so the strength of a hand on a
-    // board is the same number for every player and every deal.
-    let seed = known
+    // board is the same number for every player and every deal. The cards
+    // of the board and those of the hand are each put in order first, so
+    // that the order in which they are given does not matter.
+    let mut board: Vec<u8> = spot.board.iter().map(|card| card.id()).collect();
+    board.sort_unstable();
+    let mut hand = spot.hand.map(Card::id);
+    hand.sort_unstable();
+    let seed = board
         .iter()
-        .fold(u64::from(count(spot.players)), |seed, card| {
-            seed * 64 + u64::from(card.id()) + 1
+        .chain(&hand)
+        .fold(u64::from(count(spot.players)), |seed, id| {
+            seed * 64 + u64::from(*id) + 1
         });
     let options = EquityOptions::new().with_samples(SAMPLES).with_seed(seed);
     let result =

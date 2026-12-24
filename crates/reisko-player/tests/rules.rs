@@ -74,6 +74,14 @@ fn the_strength_is_the_showdown_share_against_random_hands() -> TestResult {
         again.showdown_share().to_bits(),
         choice.showdown_share().to_bits()
     );
+    // The order of the cards of the board and of the hand does not matter.
+    let turned = spot("9s 2h 4c Ks 7d", "Kd Ah", 3, 300)?;
+    let other = Player::new(1).act_by_rules(&turned, 0, 0)?;
+    assert_eq!(
+        other.showdown_share().to_bits(),
+        choice.showdown_share().to_bits()
+    );
+    assert_eq!(other.frequencies(), choice.frequencies());
     // More players leave a smaller share.
     let five = spot("Ks 7d 4c 2h 9s", "Ah Kd", 5, 300)?;
     assert!(Player::new(1).act_by_rules(&five, 0, 0)?.showdown_share() < choice.showdown_share());
@@ -193,8 +201,14 @@ fn the_chips_of_the_seat_limit_the_actions() -> TestResult {
     let choice = player.act_by_rules(&covered, 0, 0)?;
     assert_eq!(choice.actions(), [Fold, Call]);
     assert_eq!(choice.rule(), [0.0, 1.0]);
+    // With chips for the full call the same hand folds most of the time:
+    // as often as the rule says for the price of 2/7.
     let full = spot("Ks 7d 4c", "7h 6h", 4, 500)?.facing(200);
-    assert_eq!(player.act_by_rules(&full, 0, 0)?.rule(), [1.0, 0.0, 0.0]);
+    let full = player.act_by_rules(&full, 0, 0)?;
+    let counted = 0.75 * full.showdown_share();
+    let continues = ((counted - (2.0 / 7.0 - 0.03)) / 0.06).clamp(0.0, 1.0);
+    assert!(continues < 0.5, "{continues}");
+    assert!((full.rule()[0] - (1.0 - continues)).abs() < 1e-12);
     Ok(())
 }
 
