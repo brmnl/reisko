@@ -1615,13 +1615,15 @@ impl Plan<'_> {
         let range = self.range(offset, context, actions, hands);
         let (strategy, stack) = stack.split_at_mut(actions * hands);
         let (scaled, stack) = stack.split_at_mut(hands);
+        let (wide, stack) = stack.split_at_mut(actions * hands);
         // A locked decision plays its fixed strategy and learns nothing.
         let locked = !self.locked.is_empty() && self.locked.contains(&(node, context));
         if locked {
-            proportional(&store.sums.read(&range), f64::from, strategy, scaled);
+            let sums = store.sums.read_into(&range, wide);
+            strategy_from(sums, wide, |sum| sum, strategy, scaled);
         } else {
-            let regrets = store.regrets.read(range.numbers.clone());
-            proportional(&regrets, positive_part, strategy, scaled);
+            let regrets = store.regrets.read_into(range.numbers.clone(), wide);
+            strategy_from(regrets, wide, positive_part, strategy, scaled);
         }
         values.fill(0.0);
 
@@ -1751,7 +1753,9 @@ impl Plan<'_> {
         let block = self.range(offset, context, children.len(), hands);
         let (strategy, stack) = stack.split_at_mut(children.len() * hands);
         let (scaled, stack) = stack.split_at_mut(hands);
-        proportional(&store.sums.read(&block), f64::from, strategy, scaled);
+        let (wide, stack) = stack.split_at_mut(children.len() * hands);
+        let sums = store.sums.read_into(&block, wide);
+        strategy_from(sums, wide, |sum| sum, strategy, scaled);
         let (below, stack) = stack.split_at_mut(pair.len());
 
         if acting != player {
@@ -1834,8 +1838,8 @@ pub(crate) fn narrow(value: f64) -> f32 {
 
 /// Returns the weight of an accumulated regret in the current strategy: the
 /// regret if it is positive, and 0 otherwise.
-fn positive_part(regret: f32) -> f64 {
-    f64::from(regret).max(0.0)
+fn positive_part(regret: f64) -> f64 {
+    regret.max(0.0)
 }
 
 /// Returns the current strategy from accumulated regrets, by action and then
@@ -1843,7 +1847,8 @@ fn positive_part(regret: f32) -> f64 {
 /// equally if no regret is positive.
 fn matched(regrets: &[f32], actions: usize, hands: usize) -> Vec<f64> {
     let mut strategy = vec![0.0; actions * hands];
-    proportional(regrets, positive_part, &mut strategy, &mut vec![0.0; hands]);
+    let totals = &mut vec![0.0; hands];
+    strategy_from(Some(regrets), &[], positive_part, &mut strategy, totals);
     strategy
 }
 
@@ -1851,8 +1856,29 @@ fn matched(regrets: &[f32], actions: usize, hands: usize) -> Vec<f64> {
 /// hand.
 fn normalized(sums: &[f32], actions: usize, hands: usize) -> Vec<f64> {
     let mut strategy = vec![0.0; actions * hands];
-    proportional(sums, f64::from, &mut strategy, &mut vec![0.0; hands]);
+    let totals = &mut vec![0.0; hands];
+    strategy_from(Some(sums), &[], |sum| sum, &mut strategy, totals);
     strategy
+}
+
+/// Computes a strategy from the numbers of a block of a store. See
+/// [`proportional`]. The numbers are in `stored` as the store holds them,
+/// or in `wide` if the store wrote them there. `weight` gives the weight of
+/// a number.
+fn strategy_from(
+    stored: Option<&[f32]>,
+    wide: &[f64],
+    weight: impl Fn(f64) -> f64,
+    strategy: &mut [f64],
+    totals: &mut [f64],
+) {
+    match stored {
+        Some(stored) => {
+            let weight = |number: f32| weight(f64::from(number));
+            proportional(stored, weight, strategy, totals);
+        }
+        None => proportional(wide, weight, strategy, totals),
+    }
 }
 
 /// Computes a strategy from stored numbers, by action and then by hand:
@@ -1860,9 +1886,9 @@ fn normalized(sums: &[f32], actions: usize, hands: usize) -> Vec<f64> {
 /// or all actions equally if no weight of the hand is positive.
 ///
 /// `totals` is working memory with one number for every hand.
-fn proportional(
-    stored: &[f32],
-    weight: impl Fn(f32) -> f64,
+fn proportional<T: Copy>(
+    stored: &[T],
+    weight: impl Fn(T) -> f64,
     strategy: &mut [f64],
     totals: &mut [f64],
 ) {
@@ -1877,11 +1903,11 @@ fn proportional(
     // The usual numbers of actions have a loop of their own, in which the
     // compiler knows the number of actions.
     match actions {
-        2 => by_hand::<2>(stored, weight, strategy, (hands, uniform)),
-        3 => by_hand::<3>(stored, weight, strategy, (hands, uniform)),
-        4 => by_hand::<4>(stored, weight, strategy, (hands, uniform)),
-        5 => by_hand::<5>(stored, weight, strategy, (hands, uniform)),
-        6 => by_hand::<6>(stored, weight, strategy, (hands, uniform)),
+        2 => by_hand::<T, 2>(stored, weight, strategy, (hands, uniform)),
+        3 => by_hand::<T, 3>(stored, weight, strategy, (hands, uniform)),
+        4 => by_hand::<T, 4>(stored, weight, strategy, (hands, uniform)),
+        5 => by_hand::<T, 5>(stored, weight, strategy, (hands, uniform)),
+        6 => by_hand::<T, 6>(stored, weight, strategy, (hands, uniform)),
         _ => by_action(stored, weight, strategy, (totals, uniform)),
     }
 }
@@ -1889,9 +1915,9 @@ fn proportional(
 /// Computes a strategy action by action, for any number of actions. See
 /// [`proportional`]. `rest` holds the working memory and the share of an
 /// action of a hand without a positive weight.
-fn by_action(
-    stored: &[f32],
-    weight: impl Fn(f32) -> f64,
+fn by_action<T: Copy>(
+    stored: &[T],
+    weight: impl Fn(T) -> f64,
     strategy: &mut [f64],
     rest: (&mut [f64], f64),
 ) {
@@ -1931,15 +1957,15 @@ fn by_action(
 /// the same to the last bit. The division is the slow step. Here the
 /// processor works on the sums and the shares of the next hands while a
 /// division runs, which it cannot do when all divisions follow each other.
-fn by_hand<const A: usize>(
-    stored: &[f32],
-    weight: impl Fn(f32) -> f64,
+fn by_hand<T: Copy, const A: usize>(
+    stored: &[T],
+    weight: impl Fn(T) -> f64,
     strategy: &mut [f64],
     rest: (usize, f64),
 ) {
     let (hands, uniform) = rest;
     let mut rows = stored.chunks_exact(hands);
-    let rows: [&[f32]; A] = std::array::from_fn(|_| rows.next().unwrap_or_default());
+    let rows: [&[T]; A] = std::array::from_fn(|_| rows.next().unwrap_or_default());
     let mut shares = strategy.chunks_exact_mut(hands);
     let mut shares: [&mut [f64]; A] = std::array::from_fn(|_| shares.next().unwrap_or_default());
     // Rows of one known length are read and written without a check.
@@ -1967,9 +1993,9 @@ fn by_hand<const A: usize>(
 /// A visit of a node works on vectors with a number for every hand: a
 /// strategy, a reach, the values below every action. It splits them off a
 /// stack, a list of numbers that is allocated once, and the visits below it
-/// get the rest of the stack. So with full storage an iteration allocates
-/// nothing per node. Compact storage still unpacks the numbers of a
-/// decision into a new list.
+/// get the rest of the stack. So an iteration allocates nothing per node.
+/// Compact storage unpacks the numbers of a decision into the stack, and
+/// changes them in memory that the store keeps.
 #[derive(Debug, Default)]
 pub(crate) struct Workspace {
     /// The stack of the thread that starts a walk.
@@ -2023,7 +2049,8 @@ struct Fork<'a, S> {
 /// from its stack at most. `hands` is the larger number of hands of the two
 /// players, and `cards` the number of first cards that are solved.
 ///
-/// A decision takes its strategy, a reach and the values below its actions.
+/// A decision takes its strategy, a reach, the values below its actions and
+/// a place for stored numbers that are unpacked.
 /// A dealt card takes two reaches and the values below a card. The first
 /// card takes the values below every card instead, because threads share
 /// the cards. A showdown takes two vectors for each card that is still
@@ -2037,7 +2064,7 @@ fn stack_lens(steps: &[Step], hands: usize, cards: usize) -> Vec<usize> {
                 let below = children
                     .iter()
                     .map(|&child| fill(steps, child, sizes, lens));
-                (2 * children.len() + 3) * hands + below.max().unwrap_or(0)
+                (3 * children.len() + 3) * hands + below.max().unwrap_or(0)
             }
             // Below the first card every card takes one list of values.
             Step::Chance { child } => {
@@ -2080,12 +2107,17 @@ mod tests {
         };
         for actions in 1..=8_u8 {
             let stored: Vec<f32> = (0..usize::from(actions) * hands).map(number).collect();
-            for weight in [positive_part, f64::from] {
+            let wide: Vec<f64> = stored.iter().map(|&number| f64::from(number)).collect();
+            for weight in [positive_part, |number| number] {
                 let mut found = vec![f64::NAN; stored.len()];
-                proportional(&stored, weight, &mut found, &mut vec![f64::NAN; hands]);
+                let totals = &mut vec![f64::NAN; hands];
+                strategy_from(Some(&stored), &[], weight, &mut found, totals);
                 let mut expected = vec![f64::NAN; stored.len()];
                 let rest = (&mut vec![f64::NAN; hands][..], 1.0 / f64::from(actions));
-                by_action(&stored, weight, &mut expected, rest);
+                by_action(&wide, weight, &mut expected, rest);
+                assert_eq!(bits(&found), bits(&expected), "{actions} actions");
+                // Numbers that a store unpacked give the same strategy.
+                strategy_from(None, &wide, weight, &mut found, totals);
                 assert_eq!(bits(&found), bits(&expected), "{actions} actions");
                 // Every share is a number from 0 to 1.
                 assert!(found.iter().all(|share| (0.0..=1.0).contains(share)));

@@ -248,8 +248,9 @@ change.
 
 An iteration computes the strategies of 8,374 decisions and the values of
 7,968 showdowns and 7,026 folds, each for every hand of a player. Before
-the change it made about 77,000 allocations with 381 MB in total. With full
-storage on one thread it makes none now.
+the change it made about 77,000 allocations with 381 MB in total, and about
+102,000 with 480 MB with compact storage. On one thread it makes none now,
+with either storage.
 
 What changed:
 
@@ -276,9 +277,14 @@ fold and a showdown below the same decision of a player see the same reach
 of the other player. The fold could take its sums from the sweep of the
 showdown, which adds the same numbers in another order.
 
-Compact storage still unpacks the numbers of a decision into a new vector
-on every visit. With more than one thread, threads are still started for
-the cards of every line that reaches the first dealt card
+Compact storage unpacks the numbers of a decision into the working memory
+of the visit, and changes them in memory that the store keeps. This took
+the last allocations out of an iteration and no time. A program outside
+the benchmarks set up the turn with compact storage and ran 30 iterations
+with their checks: 6.40 s of CPU time with this step and 6.28 s without it,
+best of three runs each at a load average of 9 to 11. With more than one
+thread, threads are still started for the cards of every line that reaches
+the first dealt card
 ([issue 55](https://github.com/brmnl/reisko/issues/55)).
 
 ### Against the targets
