@@ -11,6 +11,7 @@ use crate::evaluate::{
     resolve, results,
 };
 use crate::library::{DecisionPoint, Library, StudyError};
+use crate::lock::Lock;
 use crate::range_view::{HandRow, RangeView, Viewed};
 
 /// The limits of a live solve.
@@ -159,6 +160,7 @@ pub struct TurnSolve {
     solver: Solver,
     report: SolveReport,
     reference: Reference,
+    locks: usize,
 }
 
 impl TurnSolve {
@@ -171,9 +173,20 @@ impl TurnSolve {
 
     /// Returns what the solve reached: the iterations, the exploitability
     /// and whether it met its target or was stopped.
+    ///
+    /// With locks the exploitability leaves the locked decisions as they
+    /// are. The gain of the player who is not locked is what a best
+    /// response still wins against the declared strategy.
     #[must_use]
     pub const fn report(&self) -> &SolveReport {
         &self.report
+    }
+
+    /// Returns the number of decisions that were fixed to a declared
+    /// strategy. It is 0 for [`Library::solve_turn`].
+    #[must_use]
+    pub const fn locks(&self) -> usize {
+        self.locks
     }
 
     /// Returns the weight of every hand of a player at the start of the
@@ -215,67 +228,14 @@ impl TurnSolve {
         })
     }
 
-    /// Walks the line of the turn, and that of the river if there is one,
-    /// to the decision that it leads to. Returns the node of the decision
-    /// and the river card, if it was dealt on the way. Sizes that were
-    /// translated are added to `translations`.
+    /// Walks a line in the tree of the solve. See [`locate`].
     fn locate(
         &self,
-        (turn_line, river, river_line): (&[Action], Option<Card>, &[Action]),
+        lines: (&[Action], Option<Card>, &[Action]),
         off_tree: OffTree,
         translations: &mut Vec<Translation>,
     ) -> Result<(NodeId, Vec<Card>), NotCovered> {
-        let tree = self.solver.subgame().tree();
-        let mut node: NodeId = 0;
-        let mut dealt: Vec<Card> = Vec::new();
-        let steps = turn_line.iter().map(|action| (action, false));
-        let steps = steps.chain(river_line.iter().map(|action| (action, true)));
-        let mut place = 0;
-        let mut pending = steps.peekable();
-        loop {
-            let tree_node = tree.node(node).ok_or(NotCovered::Ended)?;
-            match tree_node.kind() {
-                NodeKind::Chance { child } => {
-                    let river = river.ok_or(NotCovered::River)?;
-                    // The actions of the turn must be used up here.
-                    if dealt.is_empty() && pending.peek().is_some_and(|(_, on_river)| !on_river) {
-                        return Err(NotCovered::Line(place));
-                    }
-                    dealt.push(river);
-                    node = *child;
-                }
-                NodeKind::Decision {
-                    player,
-                    actions,
-                    children,
-                } => {
-                    let Some((&played, on_river)) = pending.next() else {
-                        // The decision that was asked for. A river card
-                        // without a river is a line that stops too early.
-                        if river.is_some() && dealt.is_empty() {
-                            return Err(NotCovered::Line(place));
-                        }
-                        return Ok((node, dealt));
-                    };
-                    if on_river == dealt.is_empty() {
-                        return Err(NotCovered::Line(place));
-                    }
-                    let chips = (tree_node.pot(), to_call(tree_node, *player));
-                    let (index, translated) =
-                        resolve(actions, chips, played, off_tree).ok_or(NotCovered::Line(place))?;
-                    if translated {
-                        translations.push(Translation {
-                            place: Some(place),
-                            played,
-                            used: actions[index],
-                        });
-                    }
-                    node = children[index];
-                    place += 1;
-                }
-                _ => return Err(NotCovered::Ended),
-            }
-        }
+        locate(self.solver.subgame().tree(), lines, off_tree, translations)
     }
 
     /// Returns the view of the range of the player who acts at a decision
@@ -402,6 +362,68 @@ impl TurnSolve {
     }
 }
 
+/// Walks the line of the turn, and that of the river if there is one, to
+/// the decision that it leads to in the tree of a live solve. Returns the
+/// node of the decision and the river card, if it was dealt on the way.
+/// Sizes that were translated are added to `translations`.
+fn locate(
+    tree: &BetTree,
+    (turn_line, river, river_line): (&[Action], Option<Card>, &[Action]),
+    off_tree: OffTree,
+    translations: &mut Vec<Translation>,
+) -> Result<(NodeId, Vec<Card>), NotCovered> {
+    let mut node: NodeId = 0;
+    let mut dealt: Vec<Card> = Vec::new();
+    let steps = turn_line.iter().map(|action| (action, false));
+    let steps = steps.chain(river_line.iter().map(|action| (action, true)));
+    let mut place = 0;
+    let mut pending = steps.peekable();
+    loop {
+        let tree_node = tree.node(node).ok_or(NotCovered::Ended)?;
+        match tree_node.kind() {
+            NodeKind::Chance { child } => {
+                let river = river.ok_or(NotCovered::River)?;
+                // The actions of the turn must be used up here.
+                if dealt.is_empty() && pending.peek().is_some_and(|(_, on_river)| !on_river) {
+                    return Err(NotCovered::Line(place));
+                }
+                dealt.push(river);
+                node = *child;
+            }
+            NodeKind::Decision {
+                player,
+                actions,
+                children,
+            } => {
+                let Some((&played, on_river)) = pending.next() else {
+                    // The decision that was asked for. A river card
+                    // without a river is a line that stops too early.
+                    if river.is_some() && dealt.is_empty() {
+                        return Err(NotCovered::Line(place));
+                    }
+                    return Ok((node, dealt));
+                };
+                if on_river == dealt.is_empty() {
+                    return Err(NotCovered::Line(place));
+                }
+                let chips = (tree_node.pot(), to_call(tree_node, *player));
+                let (index, translated) =
+                    resolve(actions, chips, played, off_tree).ok_or(NotCovered::Line(place))?;
+                if translated {
+                    translations.push(Translation {
+                        place: Some(place),
+                        played,
+                        used: actions[index],
+                    });
+                }
+                node = children[index];
+                place += 1;
+            }
+            _ => return Err(NotCovered::Ended),
+        }
+    }
+}
+
 /// A decision on a line of the flop and the index of the action taken
 /// there.
 type Step<'a> = (&'a DecisionPoint, usize);
@@ -481,6 +503,41 @@ impl Library {
         options: &LiveOptions,
         stop: impl FnMut(u64) -> bool,
     ) -> Result<TurnSolved, StudyError> {
+        self.solve_turn_locked(flop, line, turn, &[], options, stop)
+    }
+
+    /// Solves the turn and the river like [`Library::solve_turn`], with
+    /// decisions that are fixed to a declared strategy: node locking.
+    ///
+    /// Each [`Lock`] fixes one decision of the turn or the river. The
+    /// solve leaves these decisions as they are and adapts everything
+    /// else, for both players. The result shows how to play around the
+    /// declared strategy, and what a hand is worth against it.
+    /// Evaluations and range views of the result state
+    /// [`ReferenceKind::LockedSolve`].
+    ///
+    /// A solve with locks does not use the symmetry of suits, because a
+    /// lock is for the actual cards. It needs more time and memory than
+    /// the same solve without locks. Without locks this is
+    /// [`Library::solve_turn`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Library::solve_turn`]. Returns
+    /// [`StudyError::Lock`] if the line of a lock does not lead to a
+    /// decision, [`StudyError::Reader`] with `InvalidCards` if the river
+    /// card of a lock is a card of the board, and [`StudyError::Live`]
+    /// with `InvalidStrategy` if a lock does not hold one frequency per
+    /// action, or frequencies that are negative or do not sum to one.
+    pub fn solve_turn_locked(
+        &self,
+        flop: [Card; 3],
+        line: &[Action],
+        turn: Card,
+        locks: &[Lock],
+        options: &LiveOptions,
+        stop: impl FnMut(u64) -> bool,
+    ) -> Result<TurnSolved, StudyError> {
         let board = [flop[0], flop[1], flop[2], turn];
         if (0..4).any(|first| (0..first).any(|second| board[first] == board[second])) {
             return Err(StudyError::Reader(ReaderError::InvalidCards));
@@ -517,13 +574,36 @@ impl Library {
             }
             Err(error) => return Err(error.into()),
         };
+        // A lock is for the actual cards, so a solve with locks does not
+        // use the symmetry of suits.
+        let subgame = subgame.with_isomorphism(locks.is_empty());
         let mut solver =
             Solver::with_memory_limit(subgame, Discount::dcfr(), options.memory_limit)?;
+        for (index, lock) in locks.iter().enumerate() {
+            if lock.river().is_some_and(|river| board.contains(&river)) {
+                return Err(StudyError::Reader(ReaderError::InvalidCards));
+            }
+            let lines = (lock.turn_line(), lock.river(), lock.river_line());
+            let tree = solver.subgame().tree();
+            let (node, dealt) =
+                locate(tree, lines, OffTree::NotCovered, &mut Vec::new()).map_err(|reason| {
+                    StudyError::Lock {
+                        lock: index,
+                        reason,
+                    }
+                })?;
+            let strategy = lock.strategy(solver.subgame(), node)?;
+            solver.lock(node, &dealt, &strategy)?;
+        }
         let report = solver.solve_until(&options.solve, stop);
         let info = self.reader().manifest().info();
         Ok(TurnSolved::Covered(Box::new(TurnSolve {
             reference: Reference {
-                kind: ReferenceKind::LiveSolve,
+                kind: if locks.is_empty() {
+                    ReferenceKind::LiveSolve
+                } else {
+                    ReferenceKind::LockedSolve
+                },
                 exploitability_share: Some(report.exploitability_share()),
                 solver_version: env!("CARGO_PKG_VERSION").to_owned(),
                 generated: info.generated().to_owned(),
@@ -531,6 +611,7 @@ impl Library {
             },
             solver,
             report,
+            locks: locks.len(),
         })))
     }
 

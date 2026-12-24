@@ -36,6 +36,11 @@
 //! the stored strategy brings to the turn. See [`TurnSolve`] for what such
 //! a solve is and is not.
 //!
+//! [`Library::solve_turn_locked`] does the same with decisions that are
+//! fixed to a declared strategy, a [`Lock`] each: node locking. The result
+//! shows how to play against a player who is known or assumed to play
+//! that way.
+//!
 //! A bet or a raise of a size that the tree does not have is handled as
 //! the spot says: it is not covered, which is the default, or it is
 //! translated to a size of the tree with [`OffTree::Translate`]. The result
@@ -68,6 +73,7 @@ mod evaluate;
 mod flop_type;
 mod library;
 mod live;
+mod lock;
 mod range_view;
 mod report;
 mod sampler;
@@ -82,6 +88,7 @@ pub use evaluate::{
 pub use flop_type::{FlopType, SuitPattern};
 pub use library::{DecisionPoint, Library, StudyError};
 pub use live::{LaterSpot, LiveOptions, TurnSolve, TurnSolved};
+pub use lock::Lock;
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};

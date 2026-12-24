@@ -283,6 +283,11 @@ pub enum ReferenceKind {
     /// safe re-solve: the ranges are taken as given, without the values
     /// that the stored solution had for them.
     LiveSolve,
+    /// A live solve in which one or more decisions were fixed to a
+    /// declared strategy. The frequencies and the values are those of
+    /// play around that strategy, not of an equilibrium, and the
+    /// exploitability leaves the fixed decisions as they are.
+    LockedSolve,
 }
 
 /// The strategy that an evaluation compares with, and how accurate it is.
