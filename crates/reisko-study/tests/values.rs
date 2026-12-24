@@ -10,7 +10,9 @@ use reisko_ranges::HandClass;
 use reisko_reader::PackReader;
 use reisko_study::{Library, NotCovered, RootValues, StudyError};
 use reisko_tree::Position;
-use reisko_values::{Edge, EquityModel, PositionValues, ValueKind, class_index};
+use reisko_values::{
+    Edge, EdgeValues, EquityModel, PositionValues, ValueError, ValueKind, class_index,
+};
 
 const CLASSES: usize = HandClass::COUNT;
 
@@ -66,6 +68,10 @@ fn flops_outside_the_pack_have_no_values() -> TestResult {
         library.root_values(other)?,
         RootValues::NotCovered(NotCovered::Flop)
     );
+    // The pack holds its flops under any names of the suits.
+    assert!(library.holds(written.job.flops()[0])?);
+    assert!(library.holds(["Kh".parse()?, "7s".parse()?, "4d".parse()?])?);
+    assert!(!library.holds(other)?);
     let twice = ["Qs".parse()?, "Qs".parse()?, "2c".parse()?];
     assert!(matches!(
         library.root_values(twice),
@@ -85,20 +91,33 @@ fn a_class_is_the_mean_over_the_flops_and_its_hands() -> TestResult {
     // for 12, of 22,100.
     assert!((source.coverage() - 36.0 / 22_100.0).abs() < 1e-12);
 
-    // By hand for every class of both ranges: the hands of the class on
-    // each flop, times the number of flops that the flop stands for.
+    // By hand for every class of both ranges. A hand on a flop counts
+    // with the number of flops that the flop stands for and with the
+    // number of hands of the other player that fit it. All hands of the
+    // job have the weight 1.
+    let mut per_deal = 0.0;
     for position in [Position::OutOfPosition, Position::InPosition] {
         let mut sums = vec![(0.0, 0.0); CLASSES];
+        let (mut chips, mut deals) = (0.0, 0.0);
         for (flop, stands_for) in library.flops() {
             let RootValues::Covered(values) = library.root_values(flop)? else {
                 return Err("the flop is covered".into());
             };
+            let others = &values[position.opponent().index()];
             for &(hand, value) in &values[position.index()] {
+                let fitting = others
+                    .iter()
+                    .filter(|(held, _)| !held.iter().any(|card| hand.contains(card)))
+                    .count();
+                let weight = f64::from(stands_for) * f64::from(u32::try_from(fitting)?);
                 let slot = &mut sums[class_index(HandClass::of(hand))];
-                slot.0 += f64::from(stands_for) * value;
-                slot.1 += f64::from(stands_for);
+                slot.0 += weight * value;
+                slot.1 += weight;
+                chips += weight * value;
+                deals += weight;
             }
         }
+        per_deal += chips / deals;
         let mut stored = 0;
         for (index, class) in HandClass::all().into_iter().enumerate() {
             let (sum, count) = sums[index];
@@ -114,8 +133,10 @@ fn a_class_is_the_mean_over_the_flops_and_its_hands() -> TestResult {
         // and 98s.
         assert_eq!(stored, 4);
     }
-    // Aces are 6 hands on the first flop and 6 on the second:
-    // 24 * 6 + 12 * 6 hands in all.
+    // Over all deals the two players get the pot of 100 between them, up
+    // to the rounding of the stored frequencies. With a mean that left out
+    // the hands of the other player, they would get 95.
+    assert!((per_deal - 100.0).abs() < 0.5, "{per_deal}");
     let aces = "AA".parse::<HandClass>()?;
     assert!(
         source
@@ -124,6 +145,15 @@ fn a_class_is_the_mean_over_the_flops_and_its_hands() -> TestResult {
     );
     assert_eq!(source.class(Position::InPosition, aces), None);
     Ok(())
+}
+
+/// A source that covers nothing.
+struct Never;
+
+impl PositionValues for Never {
+    fn values(&self, _edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        Err(ValueError::NotCovered)
+    }
 }
 
 #[test]
@@ -184,6 +214,14 @@ fn an_edge_gets_the_stored_values_scaled_to_its_pot() -> TestResult {
     assert_eq!(source.values(&far)?, model.values(&far)?);
     let wider = source.clone().with_tolerance(0.1);
     assert_eq!(wider.values(&far)?.kind(), ValueKind::Solved);
+    // The fallback is asked only if the edge holds a class without a
+    // stored value. A fallback that covers nothing is fine for an edge
+    // inside the job, and its error is passed on for an edge outside it.
+    let alone = library
+        .position_values(&Never)?
+        .with_minimum_coverage(0.001);
+    assert_eq!(alone.values(&narrow)?, source.values(&narrow)?);
+    assert_eq!(alone.values(&mixed), Err(ValueError::NotCovered));
     let three = Edge::new(500.0, 2_000.0, &[&ones, &ones, &ones])?;
     assert_eq!(source.values(&three)?, model.values(&three)?);
     assert!(format!("{source:?}").contains("coverage"));

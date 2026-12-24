@@ -5,7 +5,7 @@ use reisko_preflop::{Decision, PreflopAction};
 use reisko_ranges::HandClass;
 use reisko_study::{
     ActionResult, Evaluated, HandCategory, LaterSpot, Library, NotCovered, Spot, StudyError,
-    TurnSolve, pseudo_harmonic,
+    TurnSolve, can_be_played, pseudo_harmonic, same_chips,
 };
 use reisko_tree::{Action, NodeKind};
 use reisko_values::class_index;
@@ -236,8 +236,13 @@ impl Player {
                 .decision(&followed)
                 .ok_or(NotCovered::AfterTheFlop)?;
             let drawn = self.draw(deal, place);
-            let (used, was_mapped) = Player::stand_in(point.actions(), point.pot(), played, drawn)
-                .ok_or(NotCovered::Line(place))?;
+            let (used, was_mapped) = Player::stand_in(
+                point.actions(),
+                (point.pot(), point.to_call()),
+                played,
+                drawn,
+            )
+            .ok_or(NotCovered::Line(place))?;
             if was_mapped {
                 mapped.push(Mapped {
                     place,
@@ -369,17 +374,21 @@ impl Player {
     /// it, with the given number from 0 to 1.
     fn stand_in(
         actions: &[Action],
-        pot: u32,
+        (pot, to_call): (u32, u32),
         played: Action,
         drawn: f64,
     ) -> Option<(Action, bool)> {
-        let chips = sized(played);
-        // The action itself, or the same chips under another name: a bet
-        // of all chips is the all-in.
-        let same = actions
+        if let Some(index) = actions.iter().position(|action| *action == played) {
+            return Some((actions[index], false));
+        }
+        // An action that cannot be taken here stands for nothing.
+        let chips = sized(played).filter(|_| can_be_played(played, to_call))?;
+        // The same chips under another name: a bet of all chips is the
+        // all-in.
+        if let Some(index) = actions
             .iter()
-            .position(|action| *action == played || (chips.is_some() && sized(*action) == chips));
-        if let Some(index) = same {
+            .position(|action| same_chips(played, *action))
+        {
             return Some((actions[index], false));
         }
         let sizes: Vec<(Action, u32)> = actions
@@ -387,7 +396,7 @@ impl Player {
             .filter_map(|action| Some((*action, sized(*action)?)))
             .collect();
         let amounts: Vec<u32> = sizes.iter().map(|(_, amount)| *amount).collect();
-        let mapping = pseudo_harmonic(pot, &amounts, chips?)?;
+        let mapping = pseudo_harmonic(pot, &amounts, chips)?;
         let index = if drawn < mapping.smaller_probability() {
             mapping.smaller()
         } else {
@@ -446,16 +455,23 @@ impl Player {
                 .and_then(|id| tree.node(id))
                 .and_then(|found| match found.kind() {
                     NodeKind::Decision {
-                        actions, children, ..
-                    } => Some((found.pot(), actions, children)),
+                        player,
+                        actions,
+                        children,
+                    } => {
+                        let to_call = found
+                            .invested(player.opponent())
+                            .saturating_sub(found.invested(*player));
+                        Some(((found.pot(), to_call), actions, children))
+                    }
                     _ => None,
                 });
             // An action where the tree has no decision, or an action that
             // nothing stands for, is passed on as it is. The evaluation
             // below then says why the spot is not covered.
-            let stand_in = decision.and_then(|(pot, actions, children)| {
+            let stand_in = decision.and_then(|(chips, actions, children)| {
                 let drawn = self.draw(deal, first + place);
-                let (used, was_mapped) = Player::stand_in(actions, pot, played, drawn)?;
+                let (used, was_mapped) = Player::stand_in(actions, chips, played, drawn)?;
                 let index = actions.iter().position(|action| *action == used)?;
                 Some((used, was_mapped, children[index]))
             });

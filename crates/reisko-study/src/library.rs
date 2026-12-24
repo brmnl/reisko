@@ -40,6 +40,7 @@ pub struct DecisionPoint {
     node: NodeId,
     player: Position,
     pot: u32,
+    to_call: u32,
     actions: Vec<Action>,
     children: Vec<NodeId>,
     line: Vec<Action>,
@@ -62,6 +63,13 @@ impl DecisionPoint {
     #[must_use]
     pub const fn pot(&self) -> u32 {
         self.pot
+    }
+
+    /// Returns the chips that the player has to add to call, or 0 if there
+    /// is no bet to face.
+    #[must_use]
+    pub const fn to_call(&self) -> u32 {
+        self.to_call
     }
 
     /// Returns the actions of the decision, in the order of the tree.
@@ -182,6 +190,9 @@ fn flop_decisions(job: &Job) -> Vec<DecisionPoint> {
             node: id,
             player: *player,
             pot: node.pot(),
+            to_call: node
+                .invested(player.opponent())
+                .saturating_sub(node.invested(*player)),
             actions: actions.clone(),
             children: children.clone(),
             line,

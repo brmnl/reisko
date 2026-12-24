@@ -85,5 +85,5 @@ pub use live::{LaterSpot, LiveOptions, TurnSolve, TurnSolved};
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
 pub use report::{FlopLine, Report, Reported, Totals};
 pub use sampler::{SampledSpot, SpotFilter};
-pub use translate::{Mapping, pseudo_harmonic};
+pub use translate::{Mapping, can_be_played, pseudo_harmonic, same_chips};
 pub use values::{LibraryValues, RootValues};

@@ -260,7 +260,8 @@ impl Library {
                         .is_none_or(|lines| lines.iter().any(|line| line == point.line()))
             })
             .collect();
-        let mut spots = Vec::with_capacity(count);
+        // The count may be far larger than what the filter accepts.
+        let mut spots = Vec::with_capacity(count.min(1_024));
         if flops.is_empty() || decisions.is_empty() {
             return Ok(spots);
         }

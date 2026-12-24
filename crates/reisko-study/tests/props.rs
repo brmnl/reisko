@@ -65,10 +65,24 @@ proptest! {
         // The same spot gives the same result.
         prop_assert_eq!(library.evaluate(&spot).ok(), Some(Evaluated::Covered(evaluation.clone())));
 
-        // A bet of any size is translated to an action of the tree with a
-        // size, if the tree has one here, and the numbers do not change.
+        // A bet or a raise of any legal size is translated to an action of
+        // the tree with a size, if the tree has one here, and the numbers
+        // do not change. Facing a bet, the size is a raise above the call.
         let sized = |action: &Action| matches!(action, Action::Bet(_) | Action::Raise(_) | Action::AllIn(_));
-        let translated = spot.clone().selecting(Action::Bet(bet)).with_off_tree(OffTree::Translate);
+        let played = if point.to_call() == 0 {
+            Action::Bet(bet)
+        } else {
+            Action::Raise(point.to_call() + bet)
+        };
+        let translated = spot.clone().selecting(played).with_off_tree(OffTree::Translate);
+        // A size that cannot be played here is never translated.
+        let illegal = if point.to_call() == 0 {
+            Action::Raise(bet)
+        } else {
+            Action::Bet(bet)
+        };
+        let refused = spot.clone().selecting(illegal).with_off_tree(OffTree::Translate);
+        prop_assert!(matches!(library.evaluate(&refused), Ok(Evaluated::NotCovered(_))));
         match library.evaluate(&translated) {
             Ok(Evaluated::Covered(other)) => {
                 prop_assert_eq!(other.actions(), evaluation.actions());

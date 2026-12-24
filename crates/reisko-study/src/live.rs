@@ -1,6 +1,6 @@
 use reisko_cards::Card;
 use reisko_cfr::Discount;
-use reisko_postflop::{SolveOptions, SolveReport, Solver, Subgame};
+use reisko_postflop::{PostflopError, SolveOptions, SolveReport, Solver, Subgame};
 use reisko_reader::{HandPlace, Lookup, ReaderError};
 use reisko_store::{BlockKind, FrequencyBlock};
 use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position};
@@ -245,7 +245,9 @@ impl TurnSolve {
                     node = *child;
                 }
                 NodeKind::Decision {
-                    actions, children, ..
+                    player,
+                    actions,
+                    children,
                 } => {
                     let Some((&played, on_river)) = pending.next() else {
                         // The decision that was asked for. A river card
@@ -258,8 +260,9 @@ impl TurnSolve {
                     if on_river == dealt.is_empty() {
                         return Err(NotCovered::Line(place));
                     }
-                    let (index, translated) = resolve(actions, tree_node.pot(), played, off_tree)
-                        .ok_or(NotCovered::Line(place))?;
+                    let chips = (tree_node.pot(), to_call(tree_node, *player));
+                    let (index, translated) =
+                        resolve(actions, chips, played, off_tree).ok_or(NotCovered::Line(place))?;
                     if translated {
                         translations.push(Translation {
                             place: Some(place),
@@ -377,10 +380,12 @@ impl TurnSolve {
         ) else {
             return Evaluated::NotCovered(NotCovered::Ended);
         };
+        let tree_node = subgame.tree().node(node);
         let place = Place {
             node,
             player,
-            pot: subgame.tree().node(node).map_or(0, reisko_tree::Node::pot),
+            pot: tree_node.map_or(0, reisko_tree::Node::pot),
+            to_call: tree_node.map_or(0, |tree_node| to_call(tree_node, player)),
         };
         let asked = Asked {
             selected: spot.selected,
@@ -403,6 +408,12 @@ type Step<'a> = (&'a DecisionPoint, usize);
 
 /// The hands of a player with their weights.
 type Weighted = Vec<([Card; 2], f64)>;
+
+/// Returns the chips that a player has to add to call at a node.
+fn to_call(node: &reisko_tree::Node, player: Position) -> u32 {
+    node.invested(player.opponent())
+        .saturating_sub(node.invested(player))
+}
 
 /// The result of [`Library::solve_turn`].
 #[derive(Debug)]
@@ -497,7 +508,15 @@ impl Library {
             Err(reason) => return Ok(TurnSolved::NotCovered(reason)),
         };
         let tree = BetTree::build(&config)?;
-        let subgame = Subgame::new(&board, &ranges[0], &ranges[1], tree)?;
+        let subgame = match Subgame::new(&board, &ranges[0], &ranges[1], tree) {
+            Ok(subgame) => subgame,
+            // Every hand of one player shares a card with every hand of the
+            // other: no deal comes to the turn.
+            Err(PostflopError::NoCompatibleHands) => {
+                return Ok(TurnSolved::NotCovered(NotCovered::Unreached));
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut solver =
             Solver::with_memory_limit(subgame, Discount::dcfr(), options.memory_limit)?;
         let report = solver.solve_until(&options.solve, stop);
