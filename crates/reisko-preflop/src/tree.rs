@@ -126,7 +126,8 @@ impl PreflopNode {
 ///   bet that is raised is the bet to match, also after an all-in below a
 ///   full raise. The callers that a size counts are the other players who
 ///   called or went all-in for less than a full raise since the last full
-///   raise, each once.
+///   raise, each once. A caller who folded later still counts: the size
+///   follows the chips in the pot.
 /// - Calling the largest forced bet before anyone has raised is a limp. A
 ///   player who has no raise may always call.
 /// - A line ends when all players but one have folded, when at most one of
@@ -362,8 +363,9 @@ impl Builder<'_> {
             let mut totals: Vec<u32> = multiples
                 .iter()
                 .map(|multiple| {
-                    // The other players in the pot: the seat does not
-                    // count its own call.
+                    // The other players who put chips in: the seat does not
+                    // count its own call. A caller who folded since still
+                    // counts, because the chips of the call are in the pot.
                     let callers = (state.callers & !(1 << seat)).count_ones();
                     let factor = multiple + sizes.per_caller * f64::from(callers);
                     to_chips(f64::from(state.current) * factor).max(smallest)

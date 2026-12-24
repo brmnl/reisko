@@ -661,6 +661,10 @@ fn a_size_counts_the_other_players_once_each() {
     // table of six: 200 * (2.5 + 5) = 1,500.
     let line = [Call, Call, AllIn(150), AllIn(200), Call, Call, Call];
     assert_eq!(decision(&tree, &line), (1, vec![Fold, Call, Raise(1_500)]));
+    // A caller who folds when the betting comes back still counts: the
+    // chips of the call are in the pot.
+    let line = [Call, Call, AllIn(150), AllIn(200), Call, Call, Fold];
+    assert_eq!(decision(&tree, &line), (1, vec![Fold, Call, Raise(1_500)]));
 }
 
 #[test]
