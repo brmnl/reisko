@@ -26,7 +26,8 @@ Crates so far:
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
   ranges, pot, stack, rake and betting tree, and the flops it is solved on.
-  The manifest of a pack holds its job.
+  The manifest of a pack holds its job. The crate also solves one flop of a
+  job and returns the blocks of a pack for it.
 - `reisko-player`: a player that chooses actions with the frequencies of a
   stored strategy, with a seed, a mapping of bet sizes outside the tree and
   style profiles.
