@@ -143,14 +143,23 @@ pub enum NotCovered {
     /// The pack holds the decision in an encoding that this version does
     /// not read.
     Unsupported,
+    /// A live solve: no hand of a player comes to the end of the line of
+    /// the flop, so there are no ranges to solve from.
+    Unreached,
+    /// A live solve: the line ends the hand, or goes on where the solved
+    /// streets have no decision.
+    Ended,
+    /// A live solve: the decision is on the river and the spot has no
+    /// river card.
+    River,
 }
 
 /// A bet or a raise that was replaced by a size of the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Translation {
-    place: Option<usize>,
-    played: Action,
-    used: Action,
+    pub(crate) place: Option<usize>,
+    pub(crate) played: Action,
+    pub(crate) used: Action,
 }
 
 impl Translation {
@@ -266,6 +275,11 @@ impl Selected {
 pub enum ReferenceKind {
     /// A solution of the solver that is stored in a pack.
     Stored,
+    /// A solve of the turn and the river that was made on request, from
+    /// the ranges that a stored strategy brings to the turn. It is not a
+    /// safe re-solve: the ranges are taken as given, without the values
+    /// that the stored solution had for them.
+    LiveSolve,
 }
 
 /// The strategy that an evaluation compares with, and how accurate it is.
@@ -274,11 +288,11 @@ pub enum ReferenceKind {
 /// [`Library::job`] returns.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reference {
-    kind: ReferenceKind,
-    exploitability_share: Option<f64>,
-    solver_version: String,
-    generated: String,
-    job: String,
+    pub(crate) kind: ReferenceKind,
+    pub(crate) exploitability_share: Option<f64>,
+    pub(crate) solver_version: String,
+    pub(crate) generated: String,
+    pub(crate) job: String,
 }
 
 impl Reference {
@@ -288,15 +302,17 @@ impl Reference {
         self.kind
     }
 
-    /// Returns the exploitability that the solve of the flop reached, as a
-    /// share of the pot at the start of the flop, or `None` if the manifest
-    /// of the pack does not state it.
+    /// Returns the exploitability that the solve reached, as a share of
+    /// the pot at its start: the start of the flop for a stored solution
+    /// and the start of the turn for a live solve. It is `None` if the
+    /// manifest of the pack does not state it.
     #[must_use]
     pub const fn exploitability_share(&self) -> Option<f64> {
         self.exploitability_share
     }
 
-    /// Returns the version of the solver that wrote the pack.
+    /// Returns the version of the solver that wrote the pack, or that
+    /// made the live solve.
     #[must_use]
     pub fn solver_version(&self) -> &str {
         &self.solver_version
@@ -444,8 +460,12 @@ fn best(actions: &[ActionResult]) -> usize {
 /// Returns the index of the action of a decision that stands for a played
 /// action, and whether it was translated. Returns `None` if no action of
 /// the tree stands for it.
-fn resolve(point: &DecisionPoint, played: Action, off_tree: OffTree) -> Option<(usize, bool)> {
-    let actions = point.actions();
+pub(crate) fn resolve(
+    actions: &[Action],
+    pot: u32,
+    played: Action,
+    off_tree: OffTree,
+) -> Option<(usize, bool)> {
     if let Some(index) = actions.iter().position(|action| *action == played) {
         return Some((index, false));
     }
@@ -467,7 +487,7 @@ fn resolve(point: &DecisionPoint, played: Action, off_tree: OffTree) -> Option<(
         .filter_map(|(index, action)| Some((index, sized(*action)?)))
         .collect();
     let chips_of: Vec<u32> = sizes.iter().map(|(_, chips)| *chips).collect();
-    let used = translate(point.pot(), &chips_of, chips)?;
+    let used = translate(pot, &chips_of, chips)?;
     Some((sizes[used].0, true))
 }
 
@@ -481,8 +501,8 @@ impl Library {
     ) -> Result<&DecisionPoint, NotCovered> {
         let mut point = self.at(0).ok_or(NotCovered::AfterTheFlop)?;
         for (place, &played) in spot.line.iter().enumerate() {
-            let (index, translated) =
-                resolve(point, played, spot.off_tree).ok_or(NotCovered::Line(place))?;
+            let (index, translated) = resolve(point.actions(), point.pot(), played, spot.off_tree)
+                .ok_or(NotCovered::Line(place))?;
             if translated {
                 translations.push(Translation {
                     place: Some(place),
@@ -569,51 +589,108 @@ impl Library {
             Ok(actions) => actions,
             Err(reason) => return Ok(Evaluated::NotCovered(reason)),
         };
-        let best = best(&actions);
-        let selected = match spot.selected {
-            None => None,
-            Some(played) => {
-                let Some((index, translated)) = resolve(point, played, spot.off_tree) else {
-                    return Ok(Evaluated::NotCovered(NotCovered::Selected));
-                };
-                if translated {
-                    translations.push(Translation {
-                        place: None,
-                        played,
-                        used: point.actions()[index],
-                    });
-                }
-                let chips = (actions[best].value - actions[index].value).max(0.0);
-                let big_blind = spot.big_blind.filter(|size| *size > 0.0);
-                Some(Selected {
-                    index,
-                    loss: Loss {
-                        chips,
-                        big_blinds: big_blind.map(|size| chips / size),
-                        pot_share: chips / f64::from(point.pot().max(1)),
-                    },
-                })
-            }
-        };
         let info = self.reader().manifest().info();
         let (canonical, _) = canonical_flop(spot.flop);
-        Ok(Evaluated::Covered(Evaluation {
+        let reference = Reference {
+            kind: ReferenceKind::Stored,
+            exploitability_share: info.exploitability(canonical.map(Card::id)),
+            solver_version: info.solver_version().to_owned(),
+            generated: info.generated().to_owned(),
+            job: self.job().name().to_owned(),
+        };
+        let place = Place {
             node: point.node(),
             player: point.player(),
             pot: point.pot(),
-            actions,
-            best,
-            selected,
-            translations,
-            reference: Reference {
-                kind: ReferenceKind::Stored,
-                exploitability_share: info.exploitability(canonical.map(Card::id)),
-                solver_version: info.solver_version().to_owned(),
-                generated: info.generated().to_owned(),
-                job: self.job().name().to_owned(),
-            },
-        }))
+        };
+        let asked = Asked {
+            selected: spot.selected,
+            off_tree: spot.off_tree,
+            big_blind: spot.big_blind,
+        };
+        Ok(assemble(&place, actions, &asked, translations, reference))
     }
+}
+
+/// Where a decision is.
+pub(crate) struct Place {
+    pub(crate) node: NodeId,
+    pub(crate) player: Position,
+    pub(crate) pot: u32,
+}
+
+/// What a spot asks about the decision.
+pub(crate) struct Asked {
+    pub(crate) selected: Option<Action>,
+    pub(crate) off_tree: OffTree,
+    pub(crate) big_blind: Option<f64>,
+}
+
+/// Returns the action results of a decision from its actions and the
+/// numbers of a hand.
+pub(crate) fn results(
+    actions: &[Action],
+    frequencies: &[f64],
+    values: &[f64],
+) -> Vec<ActionResult> {
+    actions
+        .iter()
+        .zip(frequencies.iter().zip(values))
+        .map(|(&action, (&frequency, &value))| ActionResult {
+            action,
+            frequency,
+            value,
+        })
+        .collect()
+}
+
+/// Puts an evaluation together: the best action, and the selected action
+/// with its loss.
+pub(crate) fn assemble(
+    place: &Place,
+    actions: Vec<ActionResult>,
+    asked: &Asked,
+    mut translations: Vec<Translation>,
+    reference: Reference,
+) -> Evaluated {
+    let best = best(&actions);
+    let selected = match asked.selected {
+        None => None,
+        Some(played) => {
+            let tree: Vec<Action> = actions.iter().map(|result| result.action).collect();
+            let Some((index, translated)) = resolve(&tree, place.pot, played, asked.off_tree)
+            else {
+                return Evaluated::NotCovered(NotCovered::Selected);
+            };
+            if translated {
+                translations.push(Translation {
+                    place: None,
+                    played,
+                    used: tree[index],
+                });
+            }
+            let chips = (actions[best].value - actions[index].value).max(0.0);
+            let big_blind = asked.big_blind.filter(|size| *size > 0.0);
+            Some(Selected {
+                index,
+                loss: Loss {
+                    chips,
+                    big_blinds: big_blind.map(|size| chips / size),
+                    pot_share: chips / f64::from(place.pot.max(1)),
+                },
+            })
+        }
+    };
+    Evaluated::Covered(Evaluation {
+        node: place.node,
+        player: place.player,
+        pot: place.pot,
+        actions,
+        best,
+        selected,
+        translations,
+        reference,
+    })
 }
 
 #[cfg(test)]

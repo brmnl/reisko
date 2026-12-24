@@ -14,6 +14,12 @@ pub enum StudyError {
     /// version reads. The text is the bounded message of the job reader.
     #[error("the settings of the manifest are not a job: {0}")]
     Settings(String),
+    /// A live solve could not be set up or run.
+    #[error("the live solve failed: {0}")]
+    Live(#[from] reisko_postflop::PostflopError),
+    /// The betting tree of a live solve could not be built.
+    #[error("the tree of the live solve cannot be built: {0}")]
+    Tree(#[from] reisko_tree::TreeError),
     /// A block of the pack does not have one number per action of its
     /// decision. The pack does not fit its own settings.
     #[error("the pack holds {found} numbers for the {expected} actions of the decision {node}")]

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "name": "study-turn",
+  "description": "A small job for the tests of live solves: few hands, one flop, and one bet size on the flop and on the turn.",
+  "ranges": {
+    "out_of_position": "KK+, AKs, 76s",
+    "in_position": "QQ-JJ, AQs, 98s"
+  },
+  "pot": 100,
+  "stack": 400,
+  "tree": {
+    "max_raises": 0,
+    "all_in": false,
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [], "raises": [] },
+        "in_position": { "bets": [], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c"],
+  "solve": { "target": 0.005, "max_iterations": 4 },
+  "pack": { "frequency_bits": 16, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}
