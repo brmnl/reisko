@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "example",
+  "description": "A small iteration to try the command on: 10 big blinds, the pot after a raise and a call, two flops, a small tree and two iterations for a flop. Two rounds solve one pack with every hand class of both players.",
+  "preflop": { "stacks": [1000, 1000], "target": 0.0001 },
+  "postflop": {
+    "tree": {
+      "max_raises": 0,
+      "sizes": {
+        "flop": {
+          "out_of_position": { "bets": [0.5], "raises": [] },
+          "in_position": { "bets": [0.5], "raises": [] }
+        },
+        "turn": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        },
+        "river": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        }
+      }
+    },
+    "solve": { "target": 0.05, "max_iterations": 2 }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c"],
+  "lines": ["raise:250,call"],
+  "rounds": 2,
+  "target": 0.01,
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}

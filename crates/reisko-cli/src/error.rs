@@ -78,6 +78,14 @@ pub(crate) enum CliError {
         /// What is wrong with the job.
         source: JobError,
     },
+    /// An iteration file is not valid.
+    #[error("{path}: {source}")]
+    Iteration {
+        /// The path as it was given.
+        path: String,
+        /// What is wrong with the iteration.
+        source: reisko_cli::IterationError,
+    },
     /// The size of a pack could not be computed, or the pack format does
     /// not take the data.
     #[error("the pack cannot be laid out: {0}")]

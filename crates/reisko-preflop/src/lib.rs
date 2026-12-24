@@ -7,7 +7,8 @@
 //! [`solve_heads_up`] solves the tree of two players on the 169 hand
 //! classes. Folds and all-ins are settled exactly, and a line that reaches
 //! the flop is valued by a source of position values from the
-//! `reisko-values` crate.
+//! `reisko-values` crate. [`evaluate_heads_up`] states what a given
+//! strategy on such a tree wins and what a best response gains against it.
 //!
 //! [`solve_multiway`] solves a tree of up to nine players on a seeded
 //! sample of deals and reports what each seat could gain by deviating.
@@ -47,6 +48,8 @@ mod prize;
 mod tree;
 
 pub use config::{PreflopConfig, PreflopError, RaiseSizes};
-pub use heads_up::{Decision, HeadsUpSolution, Leaves, SolveOptions, solve_heads_up};
+pub use heads_up::{
+    Decision, HeadsUpSolution, Leaves, SolveOptions, evaluate_heads_up, solve_heads_up,
+};
 pub use multiway::{MultiwayOptions, MultiwaySolution, solve_multiway};
 pub use tree::{PreflopAction, PreflopNode, PreflopNodeKind, PreflopTree, Seat};

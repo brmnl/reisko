@@ -2,8 +2,8 @@
 
 The crate `reisko-cli` builds the command `reisko`. This page describes its
 commands, its exit status, the format of job files, the work directory of a
-job, the parts of a job, the checks of a pack, the study commands and the
-format of its results.
+job, the parts of a job, the iteration of preflop and postflop, the checks
+of a pack, the study commands and the format of its results.
 
 ```sh
 cargo build --release -p reisko-cli
@@ -17,10 +17,10 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage`, `diff`, `bench` and `solve preflop` write
-  text for people, and so do the study commands `evaluate`, `range`,
-  `report` and `sample`. With `--json` or `--pretty` they write JSON like
-  the other commands.
+- `verify`, `inspect`, `coverage`, `diff`, `bench`, `iterate` and
+  `solve preflop` write text for people, and so do the study commands
+  `evaluate`, `range`, `report` and `sample`. With `--json` or `--pretty`
+  they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
@@ -47,7 +47,9 @@ the clock to time its cases. The clock is read in this crate only: the
 solver crates use none.
 
 `generate` and `resume` also write progress lines to standard error while
-they run.
+they run. So does `iterate`, which reads the clock for the date of its
+first start, unless `--date` is given, and for the times of these lines.
+Its result does not depend on the clock.
 
 ## `reisko solve pushfold`
 
@@ -1068,6 +1070,498 @@ A report is checked against its pack before anything is written, as
 flops, and the exploitability of every flop. A report that does not agree
 with its pack is refused. The number of iterations is only in the report,
 so `merge` cannot check it. `verify` checks it when it solves a flop again.
+
+## `reisko iterate`
+
+`iterate` solves preflop and the flops of its lines in turn. The value of a
+line that reaches the flop depends on the ranges that the preflop strategy
+brings to it, and the preflop strategy depends on these values. The command
+solves the two in rounds, hands out the mean of the preflop strategies of
+all rounds, and states in every round what a best response gains against
+that mean strategy. It works on a preflop tree of two players.
+
+The loop is a damped search for a fixed point. It has no proof of
+convergence, and in the cases that were measured the exploitability of the
+mean strategy does not fall to a small number: see
+[What was measured](#what-was-measured).
+
+```sh
+# Start an iteration, or go on with one.
+reisko iterate docs/jobs/iteration.json --work iteration
+
+# The mean strategy of the last round, as `solve preflop --json` writes it.
+ls iteration/round-*.mean.json
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `<ITERATION>` | required | The iteration file. |
+| `--work <DIR>` | required | The directory of the iteration. It is created if it does not exist. |
+| `--date <DATE>` | today in UTC | The date of the generation that the packs record, as `YYYY-MM-DD`. The date of the first start is kept. A later start gives none or the same one. |
+| `--threads <COUNT>` | all cores | The number of threads that work on a flop, 1 to 1024. The result does not depend on it. |
+| `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. The run then stops, and the same command goes on. |
+| `--jobs-only` | off | Write the job files of the round that is due and solve no flop. See [Several machines](#several-machines). |
+| `--json`, `--pretty` | off | Write the result as JSON on one line, or indented. The default is text. |
+
+### The rounds
+
+1. The first round solves preflop with the equity model at every line that
+   reaches the flop, as `solve preflop` does.
+2. The mean of the preflop strategies of all rounds so far is taken. For
+   every line that is solved, a job is made: its ranges are the ranges that
+   this mean strategy brings to the flop of the line, its pot and stack are
+   those of the line, and the rest comes from the template of the iteration
+   file. The job is generated into a pack like every job.
+3. The next round solves preflop again. A line with a pack gets the value
+   of every hand class from its pack, and every other line the model.
+4. The rounds stop when the mean strategy is exploitable by at most the
+   target, when the sampling error hides the rest, at the round limit, or
+   after the first round if no line is solved.
+
+**The result is the mean strategy.** It is the mean of the preflop
+strategies of all rounds, taken as regret minimization takes the mean of
+its strategies: at every decision, the frequency of an action for a hand
+class is the mean over the rounds, each round weighted with how often its
+strategy brings the class to the decision. The ranges of this strategy at
+every flop are then the mean of the ranges of the rounds. So the strategy
+that is handed out and the ranges that the jobs are solved for are the same
+thing, up to three things that the jobs do to a range: the rounding of a
+weight to four decimals, the smallest weight of 0.0001 for every class, and
+`min_weight`.
+
+A preflop solve takes the values of its flops as fixed. A hand class that
+is worth nearly the same with two actions then moves from one to the other
+with a small change of its values, and the solutions of single rounds keep
+swinging. That is why the result is the mean and not the last solution.
+
+**The exploitability.** Every round evaluates the mean strategy within the
+values of the round, the packs of the round before and the model: what each
+seat gains with an exact best response before the flop, in big blinds, and
+the mean of the two gains. This is the measure of the iteration. It takes
+the values of the flops as given, so it does not include what the solutions
+of the flops leave open: the reports of the packs state that for every
+flop. In the first round the mean strategy is the solution of the round,
+and the number is that of a solve within the model.
+
+**The remaining change.** The packs of a round were solved for the mean
+strategy of the round before. `change` states how far the ranges of the
+mean strategy moved since then, as the mean difference of how often a hand
+class takes a line to the flop, over the lines, the seats and the 1,326
+hands, and as the largest difference. In round `k` it is one `k`-th of
+`distance`, which is how far the ranges of the preflop solution of the
+round are from the ranges that its flops were solved for. The change falls
+with the rounds by construction and is not a sign of an equilibrium. The
+result states the change of the last round as `remaining_change`: the
+exploitability of the result was measured within values that belong to
+ranges this far from its own.
+
+**The stop.** `target` is the exploitability in big blinds at which the
+rounds stop, with the reason `target`. The first round cannot stop the
+rounds this way, because it has no packs. The default of 0.01 big blinds is
+ten times the default target of a preflop solve, and of the size of what a
+flop that is solved to 0.3 percent of a pot of 3 to 5 big blinds leaves
+open. The other reasons are `sampling_error`, `round_limit` and `no_lines`.
+No reason claims that the loop converged. A first round after which no
+line is solved stops with `no_lines`, also with a round limit of 1. With a
+round limit of 1 and a line to solve, the reason is `round_limit`, and the
+text says that the one round is within the model and is not compared with
+the target.
+
+### The ranges of a job
+
+The weight of a hand class in the range of a job is its share of the
+largest weight of the range, rounded to the four decimals of range
+notation. Every class gets the smallest weight, 0.0001, at least. So the
+pack of a line holds a value for all 169 classes of both players, also for
+a class that the seat never plays on the line: that value says what taking
+the line with the class would be worth.
+
+This makes a flop as expensive as a flop with all hands of both players.
+`min_weight` leaves out the classes below a share of the largest weight. A
+class that is left out is valued by the model on that line, and the line is
+labeled `partly_solved`. The values of the model and of the pack differ, so
+a range can then move toward the classes that the model values. A class
+that the job of the round before held stays in the range with the smallest
+weight.
+
+### Solved and modeled lines
+
+Every round labels every line that reaches the flop:
+
+| Label | Meaning |
+|---|---|
+| `solved` | The line has a pack, and the pack has a value for every hand class that the ranges of the line hold. |
+| `partly_solved` | The line has a pack, and a class of the ranges has no value in it. The model values that class. The preflop solution counts the line as modeled. |
+| `modeled` | The model values the line. The reason is stated. |
+
+| Reason | Meaning |
+|---|---|
+| `first_round` | The first round has no packs. |
+| `not_listed` | The iteration file lists the lines to solve, and this one is not among them. |
+| `same_pot_and_stack` | Another line of the tree reaches the flop with the same pot and stack. The preflop solver asks for values by pot and stack, so the two could not be told apart. |
+| `reach_below_minimum` | Both seats take the line in a smaller share of the deals than `min_reach`. |
+| `no_hands` | With `min_weight`, a range of the job would be empty. |
+| `no_flops` | The ranges cannot be dealt on any flop of the iteration. |
+
+A line that was solved in a round stays solved in the rounds after it. A
+line that ends with an all-in and a call does not reach the flop. The
+preflop solver values it exactly.
+
+A pack is used for a line only at the pot and the stack of that line, in
+whole chips. Its values are not scaled to another pot.
+
+### The flops and the sampling error
+
+`flops` is `"all"`, a list of flops, or a sample such as
+`{ "sample": 60, "seed": 1 }`. A sample draws that number of the 1,755
+strategically distinct flops with the seed, each flop with the same chance
+and none twice. Every round and every line uses the same flops. A flop that
+the ranges of a job cannot be dealt on is left out of that job.
+
+In the value of a hand class, a flop counts with the number of actual flops
+that it stands for, of 22,100. With a sample the value has a sampling
+error. The result states it for every line with a pack, in big blinds: the
+largest standard error of a class and the mean over the classes, each class
+with its share of the deals. The error is that of a ratio of two sums over
+a sample without replacement. It says how far the values are from those of
+all 1,755 flops for the strategies of the pack, and nothing about the
+strategies themselves. For a list no error is stated, because a list is
+not a sample.
+
+The error is an estimate from the same flops as the value, and it has
+limits that the result states:
+
+- An error of 0 is stated only for all flops. A hand class that has hands
+  on fewer than two flops of the sample has a value and no error. The line
+  counts and names these classes.
+- A sample of one flop has no error at all, and the line says that none can
+  be stated.
+- With few flops the stated error is too small. In a test with samples from
+  a set of 45 solved flops, the share of the class values within one, two
+  and three stated errors of the value of all 45 flops was:
+
+| Flops of the sample | Within 1 error | Within 2 errors | Within 3 errors |
+|---|---|---|---|
+| 25 | 63 percent | 93 percent | 99 percent |
+| 10 | 66 percent | 90 percent | 96 percent |
+| 5 | 60 percent | 82 percent | 92 percent |
+| 2 | 38 percent | 55 percent | 63 percent |
+| a normal error | 68 percent | 95 percent | 99.7 percent |
+
+A sample of fewer than 10 flops is marked as small: the line states its
+error with a warning that the error is too small.
+
+With a sample, the exploitability is measured within values that have a
+sampling error, so a target below what the sample can tell apart would
+claim more than the sample knows. From the second round on, the command
+evaluates the mean strategy a second time with every class value moved by
+its standard error, up or down by a seeded coin, and states how far that
+moves the exploitability, as `sampling`. If the exploitability is above the
+target by no more than this, the rounds stop with `sampling_error`: more
+rounds do not help, and more flops do. This is one draw and not a bound.
+The move is stated, and can stop the rounds, only if every pack of the
+round has at least 10 flops and an error for every class. Otherwise
+`sampling` is `null`, and the sampling error stops nothing.
+
+### The directory
+
+| File | Content |
+|---|---|
+| `lock` | The lock file with the mark of a work directory. |
+| `iteration.json` | The iteration with every default filled in. |
+| `state.json` | The name of the iteration file, the date of the first start and the version of the solver. |
+| `round-NNN.json` | What the round found: the numbers of the result, the ranges of the mean strategy at every node of the preflop tree, and the ranges of the jobs. |
+| `round-NNN.mean.json` | The mean of the preflop strategies of the rounds up to this one, in the form that `reisko solve preflop --json` writes. It is evaluated and not solved: its `report.solver` is `evaluated`, it states no iterations, and its values and gains are those within the values of the round. |
+| `round-NNN.preflop.json` | The preflop solution of the round itself, as `reisko solve preflop --json` writes it. |
+| `round-NNN.line-K.json` | The job of the line that ends at the node `K` of the preflop tree, for the ranges of the round. |
+| `round-NNN.line-K.pack` | The pack of that job, with its report next to it. |
+
+The directory is protected like the [work directory](#the-work-directory)
+of `generate`. A run holds the lock for as long as it lives, so two runs do
+not share a directory. A run writes only into a directory that is new or
+empty or has the mark, checks before every write that the directory is
+still the one that it locked, and writes every file under a temporary name
+first. The packs are written by the code of `generate`, with a work
+directory `round-NNN.line-K.pack.work`.
+
+**What is removed.** Three things, and nothing else:
+
+- The work directory of a pack, by the code of `generate`, when the pack
+  and its report are written. Next to a pack that is in place, the rest of
+  a work directory that a killed run left goes too: a directory with
+  nothing but its lock file with the mark, and an empty directory. An
+  empty directory at that path is removed whoever made it.
+- The temporary files of a run that was killed. When a run starts and
+  holds the lock, it removes every regular file of the directory whose
+  name is that of a file of the table above, or of a report of a pack,
+  followed by the number of a process and `.tmp`. A link, a pipe or a
+  directory of such a name stays at that point.
+- Whatever has the temporary name of a file that the run writes, at the
+  moment of the write: the name of the file, the number of the process of
+  this run and `.tmp`. A file, a link or a pipe of that name is removed,
+  and a link is not followed. A directory of that name stays, and the
+  write fails.
+
+The packs, the jobs and the files of every round stay, and a user removes
+the packs that are not needed any more.
+
+A temporary file counts as that of a dead run because the run holds the
+lock of the directory. That covers the runs of `iterate` and not a command
+that writes into the directory without the lock. `reisko merge --out` to
+the path of a pack writes the pack under such a temporary name first. A
+run of `iterate` that starts in that moment removes the file, and the
+merge then fails with an error and writes no pack. So put a pack into the
+directory while no run of `iterate` starts on it.
+
+**What is not touched.** A path of the directory is never trusted:
+
+- A file at the path of a pack is used only if it is the complete pack of
+  the job of its line and round. Any other file there stops the run. A
+  pack that is in place is never solved again and never replaced.
+- A directory at the path of the work directory of a pack is used only if
+  it is a work directory of that job: its `job.json` is that job, with a
+  state or without one. A work directory of another job, another kind of
+  directory or a file there stops the run. A directory with the mark,
+  without a state and without a `job.json` holds no job. The job of the
+  line is started in it if the pack is not in place.
+- A work directory of the job next to a pack that is in place is finished
+  only if the pack came from it: see below. Otherwise the run stops, and
+  the pack and the directory stay as they are.
+- A file at the path of the report of a pack that is not there stops the
+  run.
+
+The message names the path and says that the command neither uses nor
+removes it. A directory that does not have the mark, or that has the mark
+and no state and holds other files, is refused as a whole. In a directory
+with a started iteration, an entry that is not one of the files above is
+not read, replaced or removed.
+
+Two kinds of files are written again without a look at what is there: the
+job of a line whose pack is not in place, and the two solutions of a round
+that is being solved. They are written by renaming a temporary file, so a
+link of that name is replaced and not followed.
+
+**Stopping and going on.** The same command on the same directory goes on.
+A round that is finished is read from its file. A pack whose generation
+was stopped is resumed from its work directory. A run that was killed at
+any point and one that ran through end with the same files, byte for byte,
+with the same date.
+
+A pack that is in place is taken as it is, wherever it came from. No flop
+of it is solved, and it is not written again. A pack that was merged from
+parts needs no report. A work directory next to the pack is finished only
+if it is what a run of this pack left that was killed at its end:
+
+- The pack has no report, the directory holds every flop of the job, and
+  its parts give the bytes of the pack. The report is written, and the
+  directory is removed.
+- The pack has its report, and the two are what the directory wrote: the
+  report agrees with the pack, and the pack states the job in the
+  directory. If the directory still has its state, the pack also states
+  the date and the name of the job file of that state. The directory is
+  removed, also if parts of it are gone already.
+
+Any other work directory of the job next to the pack stops the run: one
+with some of the flops next to a pack that was merged elsewhere, or one of
+another date. The pack and the directory stay as they are. The message
+says so and names the two ways to go on: remove the directory to go on
+with the pack, or move the pack away to solve the flops from the
+directory.
+
+A run that is finished answers from its round files without solving. It
+answers only if the files that it names are there: the two solutions of
+every round must be the files that the round wrote, and the packs of the
+last round must be the packs of their jobs. Otherwise the error names the
+file.
+
+**Memory.** Before anything is solved or created, the command checks the
+memory of the largest job that a round can ask for: the job of every line
+that can be solved, with every hand class in both ranges, against
+`postflop.solve.memory_limit`. The ranges of a line grow from round to
+round at most to that, so a run that passes does not fail on memory in a
+later round.
+
+**What may change between two runs.** The directory holds one iteration.
+Two settings of the iteration file may change between two runs on one
+directory, because they change no result: `postflop.solve.memory_limit`
+and `preflop.max_nodes`. The directory then takes the new file. The number
+of threads is an argument and may change too. Any other change is refused
+as another iteration: also the round limit, the target and the texts,
+which the packs state. The same version of the tool that started an
+iteration finishes it.
+
+### Several machines
+
+The preflop solves and the bookkeeping run on one machine. The flops of a
+round can be solved anywhere, because a round is a set of ordinary jobs:
+
+```sh
+# Write the job files of the round that is due.
+reisko iterate docs/jobs/iteration.json --work spread --jobs-only
+
+# Split a job, generate the parts anywhere, and merge them to the path of
+# the pack of the line.
+reisko split spread/round-001.line-4.json --parts 2 --out-dir parts
+reisko generate parts/round-001.line-4.part-1-of-2.json --out parts/1.pack
+reisko generate parts/round-001.line-4.part-2-of-2.json --out parts/2.pack
+reisko merge spread/round-001.line-4.json parts/1.pack parts/2.pack \
+    --out spread/round-001.line-4.pack
+
+# Go on: the pack is taken, and the next round is solved.
+reisko iterate docs/jobs/iteration.json --work spread
+```
+
+The command takes any file at the path of a pack that is the complete pack
+of the job of the line, from this version of the solver. It reads the pack
+in full and checks it as `verify` checks its structure. It does not compare
+the date. Run `merge` while no run of `iterate` uses the directory.
+
+### Iteration files
+
+An iteration file is a JSON object. This one is
+[docs/jobs/iteration.json](jobs/iteration.json), which the examples of this
+section use:
+
+```json
+{
+  "schema": 1,
+  "name": "example",
+  "description": "A small iteration to try the command on: 10 big blinds, the pot after a raise and a call, two flops, a small tree and two iterations for a flop. Two rounds solve one pack with every hand class of both players.",
+  "preflop": { "stacks": [1000, 1000], "target": 0.0001 },
+  "postflop": {
+    "tree": {
+      "max_raises": 0,
+      "sizes": {
+        "flop": {
+          "out_of_position": { "bets": [0.5], "raises": [] },
+          "in_position": { "bets": [0.5], "raises": [] }
+        },
+        "turn": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        },
+        "river": {
+          "out_of_position": { "bets": [], "raises": [] },
+          "in_position": { "bets": [], "raises": [] }
+        }
+      }
+    },
+    "solve": { "target": 0.05, "max_iterations": 2 }
+  },
+  "flops": ["Ks 7d 4c", "8h 8d 3c"],
+  "lines": ["raise:250,call"],
+  "rounds": 2,
+  "target": 0.01,
+  "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `schema` | required | The version of the format: `1`. |
+| `name` | required | 1 to 40 letters, digits, hyphens, underscores and periods, not starting with a period. The jobs are named after it, with the round and the node of the line. |
+| `description` | empty | A free text of up to 1,000 characters. |
+| `preflop.stacks` | required | The stacks of the small blind and of the big blind in chips, before the blinds are posted. |
+| `preflop.small_blind`, `preflop.big_blind`, `preflop.ante` | `50`, `100`, `0` | The blinds and the ante in chips. |
+| `preflop.limp`, `preflop.all_in` | `false`, `true` | As `--limp` and the opposite of `--no-all-in` of `solve preflop`. |
+| `preflop.open_sizes`, `preflop.three_bet_sizes`, `preflop.four_bet_sizes` | `[2.5]`, `[3.0]`, `[2.3]` | The raise sizes as multiples of the bet that is raised: up to 16 numbers above 1 and of at most 1000 each. |
+| `preflop.per_caller` | `1.0` | What a raise grows by per caller, in bets, 0 to 1000. |
+| `preflop.max_nodes` | `10000` | The largest number of nodes of the preflop tree, 1 to 100000. |
+| `preflop.target` | `0.001` | The target of a preflop solve in big blinds, 0 to 1000. |
+| `preflop.max_iterations` | `5000` | The largest number of iterations of a preflop solve, 1 to 10000000. |
+| `model.position_edge`, `model.rake`, `model.rake_cap` | `0`, `0`, none | The settings of the model, as `--position-edge`, `--rake` and `--rake-cap` of `solve preflop`. The model does not read the rake of the template. |
+| `postflop.rake`, `postflop.tree`, `postflop.solve`, `postflop.pack` | the defaults of a job | The template of the jobs: these fields of a [job file](#job-files), as they are written there. The iteration reads the values at the start of the flop only, so it does not need `pack.turn_values`, which is off by default. |
+| `flops` | required | `"all"`, a list of flops as in a job file, or `{ "sample": <1 to 1755>, "seed": <number> }` with a seed of 0 by default. |
+| `lines` | `"all"` | The lines to solve: `"all"`, or a list of up to 16 lines as `solve preflop --line` writes them, such as `"raise:250,call"`. |
+| `min_reach` | `0` | A line is solved only if both seats take it in at least this share of the deals, 0 to 1. |
+| `min_weight` | `0` | A hand class below this share of the largest weight of its range is left out of a job, 0 to 1. |
+| `rounds` | `10` | The round limit, 1 to 999: the largest number of preflop solves. |
+| `target` | `0.01` | The rounds stop when the mean strategy is exploitable by at most this, in big blinds, 0 to 1000. |
+| `data.license`, `data.generated_by` | required | The license and the origin that the packs state, as in a job file. |
+
+An unknown field is an error, also in the template. Every number has
+bounds, and the template is checked by the reader of job files with the pot
+and the stack of every line that can be solved. A message keeps at most 200
+characters of a rejected input. A file of more than 1 MiB is not read.
+
+The same iteration file gives the same result on every machine, with every
+number of threads and in any number of runs.
+
+### Cost
+
+A round solves every flop of the iteration for every solved line. With the
+default `min_weight` a flop is solved with all 1,326 hands of both players.
+In one measurement, such a flop with one bet size on the flop and none
+after it took 90 to 120 seconds for 30 iterations, on an Intel N95 with
+four threads while the machine ran other work, at a load average above 9.
+An iteration over all 1,755 flops is a matter of the hardware at hand. A
+sample of the flops, a list of the lines that matter, and `min_reach` keep
+a round small.
+
+The size of the preflop tree counts too. A round keeps 338 numbers for
+every node of the tree in its round file, and writes two solutions of a
+similar size. Each of these files is read with a limit that follows from
+the tree: one mebibyte, 10,816 bytes for a node and 150,000 bytes for a
+line that reaches the flop. A file that a run writes is within the limit
+of the run that reads it. A tree with 16 sizes at each of its three levels
+has 26,213 nodes and 4,368 lines that reach the flop: its limit is 940 MB
+for each file, every round solves and evaluates a preflop tree of that
+size, and every solved line is one job over all flops in every round. No
+such iteration was run.
+
+### What was measured
+
+Two cases were measured. Both have ten big blinds, the pot after a raise
+and a call as the one line that is solved, a tree with one bet size on the
+flop and none after it, and a list of flops, so no sampling error is
+stated. The exploitability is that of the mean strategy within the values
+of its round, in big blinds. Round 1 is a solve within the model.
+
+The first case has every hand class of both players in the ranges of the
+jobs, three flops and at most 20 iterations per flop. It is the ignored
+test `the_mean_strategy_with_every_class_in_the_ranges_is_measured`. Its
+six rounds took 472 seconds in release on an Intel N95 with four threads,
+while the machine ran other work at a load average of 6 to 17.
+
+| Round | Exploitability | Gain of the small blind | Gain of the big blind | Mean change | Mean distance |
+|---|---|---|---|---|---|
+| 1 | 0.00010 | 0.00006 | 0.00013 | | |
+| 2 | 0.13912 | 0.11852 | 0.15973 | 0.18499 | 0.36997 |
+| 3 | 0.08881 | 0.10607 | 0.07155 | 0.07001 | 0.21004 |
+| 4 | 0.05944 | 0.07430 | 0.04459 | 0.03607 | 0.14430 |
+| 5 | 0.04510 | 0.05252 | 0.03769 | 0.02297 | 0.11484 |
+| 6 | 0.03616 | 0.03984 | 0.03248 | 0.01596 | 0.09578 |
+
+The exploitability falls in every round from the second on, by a factor of
+3.8 over four rounds. That is a little faster than one over the number of
+rounds. After six rounds it is 3.6 times the default target. The rounds
+stop at their limit.
+
+The second case is the small case of the tests: one flop, at most 8
+iterations per flop, and `min_weight` 0.5, so that 9 to 81 percent of a
+range of its line is valued by the model, depending on the seat and the
+round. A run of six rounds:
+
+| Round | Exploitability | Gain of the small blind | Gain of the big blind | Mean change | Mean distance |
+|---|---|---|---|---|---|
+| 1 | 0.00010 | 0.00006 | 0.00013 | | |
+| 2 | 0.01454 | 0.00163 | 0.02746 | 0.07724 | 0.15448 |
+| 3 | 0.02508 | 0.01016 | 0.03999 | 0.04457 | 0.13371 |
+| 4 | 0.02859 | 0.04377 | 0.01341 | 0.03008 | 0.12033 |
+| 5 | 0.03346 | 0.02889 | 0.03803 | 0.02474 | 0.12370 |
+| 6 | 0.03065 | 0.03540 | 0.02591 | 0.01783 | 0.10697 |
+
+Here the exploitability does not fall. It rises to about 0.03 big blinds
+and stays there, while the change of the ranges falls as it must.
+
+So the iteration is a damped search for a fixed point without a proof.
+With every class in the ranges, the one case that was measured comes
+closer to an equilibrium of its values round by round and does not reach
+the default target in six rounds. With classes left to the model, the one
+case that was measured does not come closer. No case with more flops, more
+lines or deeper stacks was measured. The mean strategy gives every round
+the same weight, also the first one, which answers the model alone: in the
+first case that round is a large part of the exploitability of round 2.
 
 ## `reisko verify`
 
@@ -2094,7 +2588,7 @@ with the lists shortened:
 |---|---|
 | `settings` | The settings that the result depends on, with the defaults filled in. `payouts` is `null` when a stack is worth its chips. `rake_cap` is `null` for a rake without a cap. `deals` and `seed` are `null` for two players. The number of threads and the memory limit do not change the result and are not listed. |
 | `tree` | The number of nodes of the betting tree, and how many of them are decisions, folds, showdowns and flops. |
-| `report.solver` | `classes` for two players, who are solved on the 169 hand classes, and `sample` for three or more, who are solved on sampled deals. |
+| `report.solver` | `classes` for two players, who are solved on the 169 hand classes, and `sample` for three or more, who are solved on sampled deals. `evaluated` in a file that `reisko iterate` writes for a strategy that it evaluated and did not solve: the result then states no iterations. |
 | `report.iterations`, `report.converged` | The iterations that were run, and whether the target was reached. |
 | `report.unit` | `chips`, or `prize_equity` with `--payouts`. It is the unit of the values, the gains and the exploitability. |
 | `report.values` | What each seat wins or loses per hand on average. |
@@ -2519,6 +3013,105 @@ A decision:
 | `solver_version`, `generated` | The version of the solver of the parts and the date, as the manifest records them. |
 | `exploitability_share` | The target of the job, and the worst and the mean exploitability of the flops. |
 | `missed` | The flops above the target, in the order of the job. |
+
+### Iterate
+
+```json
+{
+  "schema": 1,
+  "kind": "iterate",
+  "name": "example",
+  "work": "iteration",
+  "complete": true,
+  "stopped": "round_limit",
+  "target": 0.01,
+  "round_limit": 2,
+  "flops": { "count": 2, "population": 2, "chosen": "list", "seed": null },
+  "rounds": [
+    {
+      "round": 2,
+      "preflop": {
+        "iterations": 70,
+        "converged": true,
+        "exploitability": 8.073428842420683e-05
+      },
+      "exploitability": 0.15545724803057787,
+      "gains": [
+        0.15770958230660106,
+        0.1532049137545547
+      ],
+      "change": {
+        "largest": 0.49999607645542826,
+        "mean": 0.13990301709841277
+      },
+      "distance": {
+        "largest": 0.9999921529108565,
+        "mean": 0.2798060341968256
+      },
+      "sampling": null,
+      "stopped": "round_limit",
+      "lines": [
+        {
+          "node": 4,
+          "line": "raise:250,call",
+          "pot": 500,
+          "stack": 750,
+          "reach": 0.08609911286370253,
+          "values": "solved",
+          "reason": null,
+          "pack": "round-001.line-4.pack",
+          "flops": 2,
+          "sampling_error": null,
+          "modeled_share": [
+            0.0,
+            0.0
+          ],
+          "next": null
+        }
+      ]
+    }
+  ],
+  "strategy": "iteration/round-002.mean.json",
+  "remaining_change": {
+    "largest": 0.49999607645542826,
+    "mean": 0.13990301709841277
+  }
+}
+```
+
+The example is the result of `docs/jobs/iteration.json`, with the second of
+its two rounds and the one line of that round that has a pack.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `"iterate"`. |
+| `name` | The name of the iteration. |
+| `work` | The path of the directory, as it was given. |
+| `complete` | `true` if the rounds stopped. `false` after a run that `--max-flops` or `--jobs-only` stopped. |
+| `stopped` | Why the rounds stopped: `"target"`, `"sampling_error"`, `"round_limit"` or `"no_lines"`. `null` while the run is not complete. |
+| `target`, `round_limit` | The settings of the iteration file. |
+| `flops` | The number of flops, the number of flops of the set that they come from, how they were chosen (`"all"`, `"sample"` or `"list"`), and the seed of a sample. |
+| `rounds[].round` | The number of the round, from 1. |
+| `rounds[].preflop` | The preflop solve of the round: its iterations, whether it reached its target, and its exploitability in big blinds within the values of the round. |
+| `rounds[].exploitability` | The exploitability of the mean of the preflop strategies of all rounds so far, within the values of the round, in big blinds: the mean of the two gains. |
+| `rounds[].gains` | What the small blind and the big blind gain with a best response against that mean strategy, in big blinds. |
+| `rounds[].change` | How far the ranges of the mean strategy moved since the round before, whose ranges the flops of the round were solved for: the largest difference of how often a hand class takes a line to the flop, and the mean over the lines, the seats and the 1,326 hands. `null` in the first round. |
+| `rounds[].distance` | The same two numbers for how far the ranges of the preflop solution of the round are from the ranges that its flops were solved for. `null` in the first round. |
+| `rounds[].sampling` | How far the exploitability moves when every value of a pack is moved by its standard error, in big blinds. `null` if a pack of the round has no sampling error that can be relied on: it holds every flop, its sample has fewer than 10 flops, or a class of it has no error. |
+| `rounds[].stopped` | The reason in the round at which the rounds stopped, and `null` in every other round. |
+| `lines[].node`, `line`, `pot`, `stack` | The node of the preflop tree at which the line reaches the flop, its actions, and its pot and stack in chips. |
+| `lines[].reach` | The share of all deals in which both seats take the line with the mean strategy. |
+| `lines[].values` | How the round valued the line: `"solved"`, `"partly_solved"` or `"modeled"`. |
+| `lines[].reason` | Why the line is modeled. `null` for a line with a pack. |
+| `lines[].pack` | The file of the pack whose values the round used, in the directory. |
+| `lines[].flops` | The number of flops of that pack. |
+| `lines[].sampling_error` | `null` without a pack, and for a pack that holds every flop of its set, such as a list. Otherwise an object: `largest`, the largest standard error of the value of a hand class, and `mean`, the mean over the classes, both in big blinds and both `null` if no error can be stated; `without_error`, the names of the classes of the player out of position and of the player in position that have a value and no error; and `small_sample`, `true` for a sample of fewer than 10 flops, whose errors are too small. |
+| `lines[].modeled_share` | The share of the hands of the range of the player out of position and of the player in position, with the mean strategy, that the pack has no value for. 1 for a modeled line. |
+| `lines[].next` | What the next round does with the line: `"solve"`, or the reason why it stays modeled. `null` in the round at which the rounds stopped. |
+| `strategy` | The path of the mean strategy of the last round: the result. |
+| `remaining_change` | The `change` of the last round: how far the ranges of the result are from the ranges that the flops of the last round were solved for. `null` after one round. |
+
+The lines are in the order of the nodes of the preflop tree.
 
 ### Evaluate
 

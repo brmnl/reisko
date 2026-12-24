@@ -20,9 +20,9 @@ Crates so far:
 - `reisko-cli`: the command `reisko`, which solves a single push/fold,
   preflop or postflop spot, estimates the memory, the storage and the time
   of a library job, generates the pack of a job in one run or in parts,
-  checks, shows and compares packs, and evaluates decisions, shows ranges,
-  reports across flops and samples spots from a pack, and the job files that
-  describe such a job.
+  iterates preflop and the flops of its lines, checks, shows and compares
+  packs, and evaluates decisions, shows ranges, reports across flops and
+  samples spots from a pack, and the job files that describe such a job.
 - `reisko-eval`: the hand evaluator for 5, 6 and 7 cards, and equity by exact
   enumeration or seeded Monte Carlo.
 - `reisko-job`: the description of a library job: one situation with its
@@ -204,6 +204,20 @@ target/release/reisko split docs/jobs/example.json --parts 2 --out-dir parts
 target/release/reisko generate parts/example.part-1-of-2.json --out parts/1.pack
 target/release/reisko generate parts/example.part-2-of-2.json --out parts/2.pack
 target/release/reisko merge docs/jobs/example.json parts/1.pack parts/2.pack --out merged.pack
+```
+
+The command `iterate` solves preflop and the flops of its lines in turn: the
+values of the flops depend on the ranges that the preflop strategy brings to
+them, and the preflop strategy depends on these values. It keeps a pack for
+every line and round in a directory, goes on from that directory after a
+stop, hands out the mean of the preflop strategies of all rounds, and states
+in every round what a best response gains against it. The loop has no proof
+of convergence. The example is
+[docs/jobs/iteration.json](docs/jobs/iteration.json), a small iteration with
+two flops and two rounds that runs in under a minute:
+
+```sh
+target/release/reisko iterate docs/jobs/iteration.json --work iteration
 ```
 
 `bench` measures the speed and the memory of the reference subgames and of

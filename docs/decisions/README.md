@@ -29,6 +29,7 @@ architecture decision records (ADRs) in the
 | [0019](0019-format-numbers-count-from-the-first-release.md) | The numbers of the formats count from the first release | accepted |
 | [0020](0020-values-for-safe-re-solving-are-a-setting-of-the-job.md) | The values for safe re-solving are a setting of the job, off by default | accepted |
 | [0021](0021-speed-targets-refer-to-a-reference-game.md) | The speed targets refer to a reference game | accepted |
+| [0022](0022-iteration-of-preflop-and-postflop.md) | Preflop and postflop are iterated by a command with packs between the rounds | proposed |
 
 ## Adding a record
 

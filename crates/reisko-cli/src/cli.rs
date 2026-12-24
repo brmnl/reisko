@@ -23,8 +23,8 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
 /// Results are written to standard output as JSON. The commands that check,
-/// show and study packs, bench and solve preflop write text unless --json
-/// is given. Messages and progress are written to standard error.
+/// show and study packs, bench, iterate and solve preflop write text unless
+/// --json is given. Messages and progress are written to standard error.
 ///
 /// The exit status is 0 on success, 1 if a spot or a job cannot be solved
 /// as given, a file cannot be read or written or a pack is not valid, and 2
@@ -97,6 +97,33 @@ pub(crate) enum Command {
     /// ending .work, unless --out names another path.
     #[command(verbatim_doc_comment)]
     Resume(ResumeArgs),
+    /// Solve preflop and the flops of its lines in turn
+    ///
+    /// The iteration file describes a preflop tree of two players, the
+    /// betting tree of the flops, the flops and when the rounds stop. Every
+    /// round solves preflop. The first round values the lines that reach
+    /// the flop with a model. A later round values a line with the pack
+    /// that the round before solved for it.
+    ///
+    /// The result is the mean of the preflop strategies of all rounds, and
+    /// the flops are solved for the ranges of that mean strategy. Every
+    /// round states what a best response gains against it within the
+    /// values of the round. The rounds stop when that exploitability is at
+    /// most the target, when the sampling error of the flops hides the
+    /// rest, at the round limit, or when no line is solved for another
+    /// round. The loop has no proof of convergence. Every line is labeled
+    /// as solved or modeled, with the sampling error of its values.
+    ///
+    /// Everything is kept in the directory of --work: the rounds, the job
+    /// and the pack of every line and round, and the preflop solutions. The
+    /// same command on the same directory goes on with a run that was
+    /// stopped, and answers from a run that is finished without solving.
+    /// The packs, the jobs and the rounds are never removed. What goes is
+    /// the work directory of a pack when the pack is written, and the
+    /// temporary files of a run that was killed. A pack that is in place
+    /// is never solved again or replaced.
+    #[command(verbatim_doc_comment)]
+    Iterate(IterateArgs),
     /// Divide a job into parts that run on their own
     ///
     /// Every part is a job file: the job with some of its flops. The flops
@@ -819,6 +846,63 @@ pub(crate) struct ResumeArgs {
     /// How the run goes.
     #[command(flatten)]
     pub(crate) run: RunArgs,
+}
+
+/// The arguments of `iterate`.
+#[derive(Debug, Args)]
+pub(crate) struct IterateArgs {
+    /// Iteration file
+    #[arg(value_name = "ITERATION")]
+    pub(crate) input: PathBuf,
+
+    /// Directory of the iteration
+    ///
+    /// It is created if it does not exist. A directory that holds another
+    /// iteration is refused, and so is a directory with files that was not
+    /// started by this command.
+    #[arg(long, value_name = "DIR", verbatim_doc_comment)]
+    pub(crate) work: PathBuf,
+
+    /// Date of the generation of the packs as YYYY-MM-DD [default: today in UTC]
+    ///
+    /// The date of the first start is kept for all rounds.
+    #[arg(long, value_name = "DATE", value_parser = date::parse, verbatim_doc_comment)]
+    pub(crate) date: Option<String>,
+
+    /// Number of threads that work on a flop [default: all cores]
+    ///
+    /// The result does not depend on it.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u32).range(1..=1024),
+        verbatim_doc_comment,
+    )]
+    pub(crate) threads: Option<u32>,
+
+    /// Solve at most this number of flops in this run
+    ///
+    /// The run then stops, and the same command goes on.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) max_flops: Option<u64>,
+
+    /// Write the job files of the round that is due and solve no flop
+    ///
+    /// The run then stops and names the job and the pack of every line.
+    /// The packs can be generated elsewhere and put in their places.
+    #[arg(long, conflicts_with = "max_flops", verbatim_doc_comment)]
+    pub(crate) jobs_only: bool,
+
+    /// The form of the output.
+    #[command(flatten)]
+    pub(crate) view: ViewArgs,
 }
 
 /// The arguments of `solve pushfold`.

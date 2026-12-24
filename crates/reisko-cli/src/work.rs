@@ -71,7 +71,7 @@ const PART_SUFFIX: &str = ".part";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 
 /// The file that a run locks for as long as it uses a work directory.
-const LOCK_FILE: &str = "lock";
+pub(crate) const LOCK_FILE: &str = "lock";
 
 /// The name under which the pack and its report are written inside the
 /// work directory, before the number of the process and the ending.
@@ -95,8 +95,8 @@ const CREATE_TRIES: u32 = 3;
 const IN_USE: &str = "the work directory is in use by another run";
 
 /// The reason for a path that is not a work directory.
-const FOREIGN: &str = "the path exists and is not a work directory of this version; give another \
-                       directory with --work";
+pub(crate) const FOREIGN: &str = "the path exists and is not a work directory of this version; \
+                                 give another directory with --work";
 
 /// The largest state file in bytes that is read.
 const MAX_STATE_BYTES: u64 = 4_096;
@@ -513,7 +513,7 @@ fn create_lock(directory: &Path) -> io::Result<File> {
 ///
 /// The check and what follows it are two steps: an exchange in the moment
 /// between them is not seen.
-fn still_ours(directory: &Path, lock: &File) -> Result<(), CliError> {
+pub(crate) fn still_ours(directory: &Path, lock: &File) -> Result<(), CliError> {
     if same_file(lock, &directory.join(LOCK_FILE)) {
         return Ok(());
     }
@@ -530,9 +530,120 @@ fn still_ours(directory: &Path, lock: &File) -> Result<(), CliError> {
 /// written into a directory that is not the one of the run any more: see
 /// [`still_ours`]. Every file that a run writes into its directory goes
 /// through this function.
-fn write_in(directory: &Path, lock: &File, name: &str, bytes: &[u8]) -> Result<(), CliError> {
+pub(crate) fn write_in(
+    directory: &Path,
+    lock: &File,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), CliError> {
     still_ours(directory, lock)?;
     write_file(&directory.join(name), bytes)
+}
+
+/// Takes the lock of the directory of a command that keeps its own files
+/// in it, such as `iterate`, and creates the directory if it is not there.
+/// The directory is protected like a work directory of `generate`: it gets
+/// the lock file with the mark, and a directory that exists is taken only
+/// if it is empty or has that file. Nothing is written into any other
+/// directory.
+///
+/// Returns the lock file with the lock held, and the names of the entries
+/// of the directory at that moment. The caller decides from the names
+/// whether the directory is its own.
+pub(crate) fn lock_directory(path: &Path) -> Result<(File, Vec<String>), CliError> {
+    let refused = |reason: &str| CliError::Work {
+        path: shown(path),
+        reason: String::from(reason),
+    };
+    let failed = |file: &Path, source: io::Error| CliError::Write {
+        path: shown(file),
+        source,
+    };
+    // Another run can create or remove the directory at any moment. Then
+    // the directory is looked at again.
+    for _ in 0..CREATE_TRIES {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(|source| failed(parent, source))?;
+        }
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(failed(path, source)),
+        }
+        let names = match entries(path) {
+            Ok(names) => names,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !present(path) => continue,
+            // The path is not a directory.
+            Err(_) => return Err(refused(FOREIGN)),
+        };
+        let found = if names.is_empty() {
+            match create_lock(path) {
+                Ok(file) => Some(file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(source) => return Err(failed(&path.join(LOCK_FILE), source)),
+            }
+        } else if names == [LOCK_FILE] {
+            finish_lock(path)?
+        } else {
+            marked_lock(path).map(|file| take(path, file)).transpose()?
+        };
+        let Some(file) = found else {
+            // Another run removed the lock file in this moment.
+            let listed = names.iter().any(|name| name == LOCK_FILE);
+            if listed && !present(&path.join(LOCK_FILE)) {
+                continue;
+            }
+            return Err(refused(FOREIGN));
+        };
+        // The run holds the lock now, so the directory does not change.
+        let names = entries(path).map_err(|source| CliError::Read {
+            path: shown(path),
+            source,
+        })?;
+        return Ok((file, names));
+    }
+    Err(refused(IN_USE))
+}
+
+/// Removes a work directory that holds nothing, or nothing but its lock
+/// file with the mark: what a run leaves that was stopped while it removed
+/// the directory, after everything else was gone. Returns `false`, and
+/// removes nothing, for a directory that holds anything else: also for a
+/// file `lock` without the mark, and for a link of that name. An empty
+/// directory has no mark and is removed whoever made it: nothing goes with
+/// it.
+///
+/// The lock is taken first, so no other run uses the directory. The lock
+/// file is removed while this run holds the lock and after the check that
+/// the directory is still the one that was locked. The directory itself is
+/// removed only if it is empty then. No link is followed.
+pub(crate) fn remove_bare_work(path: &Path) -> Result<bool, CliError> {
+    let failed = |source: io::Error| CliError::Write {
+        path: shown(path),
+        source,
+    };
+    if !fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+        return Ok(false);
+    }
+    let names = entries(path).map_err(failed)?;
+    if names.is_empty() {
+        fs::remove_dir(path).map_err(failed)?;
+        return Ok(true);
+    }
+    if names != [LOCK_FILE] {
+        return Ok(false);
+    }
+    let Some(file) = marked_lock(path) else {
+        return Ok(false);
+    };
+    let lock = take(path, file)?;
+    still_ours(path, &lock)?;
+    fs::remove_file(path.join(LOCK_FILE)).map_err(failed)?;
+    fs::remove_dir(path).map_err(failed)?;
+    Ok(true)
 }
 
 /// Returns the path of the pack that the name of a work directory stands
@@ -572,7 +683,7 @@ fn entries(directory: &Path) -> io::Result<Vec<String>> {
 /// Returns the name of the file that a temporary name belongs to: the name
 /// without the number of a process and the ending. An earlier version
 /// wrote no number.
-fn temporary_of(name: &str) -> Option<&str> {
+pub(crate) fn temporary_of(name: &str) -> Option<&str> {
     let rest = name.strip_suffix(TEMPORARY_SUFFIX)?;
     let numbered = rest.rsplit_once('.').filter(|(_, number)| {
         !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
@@ -594,7 +705,7 @@ fn unstarted(names: &[String]) -> bool {
 
 /// Reads a regular file of at most `limit` bytes. A link, a pipe or any
 /// other kind of file is refused and not read: see [`open_regular`].
-fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, io::Error> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, io::Error> {
     let mut bytes = Vec::new();
     open_regular(path, false)?
         .take(limit.saturating_add(1))
@@ -1732,5 +1843,78 @@ mod directory_tests {
         fs::write(work.join("lock"), "").unwrap();
         fs::write(work.join("notes.txt"), "kept").unwrap();
         assert!(!unfinished(&work, &entries(&work).unwrap()));
+    }
+
+    #[test]
+    fn only_an_empty_directory_or_one_with_its_marked_lock_is_removed_as_bare() {
+        let directory = scratch("bare");
+        let work = directory.join("x.pack.work");
+        let fresh = || {
+            let _ = fs::remove_dir_all(&work);
+            fs::create_dir(&work).unwrap();
+        };
+
+        // What a killed run leaves at the very end: nothing, or the lock
+        // file with the mark.
+        fresh();
+        assert!(remove_bare_work(&work).unwrap());
+        assert!(!present(&work));
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        assert!(remove_bare_work(&work).unwrap());
+        assert!(!present(&work));
+        // Nothing at the path, and a file there.
+        assert!(!remove_bare_work(&work).unwrap());
+        fs::write(&work, "a file").unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert_eq!(fs::read_to_string(&work).unwrap(), "a file");
+        fs::remove_file(&work).unwrap();
+
+        // A lone file `lock` of a user: other text, no text, the mark with
+        // more text behind it. Each stays, with its directory.
+        for text in ["hello", "", "reisko work directory\nand more\n"] {
+            fresh();
+            fs::write(work.join(LOCK_FILE), text).unwrap();
+            assert!(!remove_bare_work(&work).unwrap(), "{text:?}");
+            assert_eq!(fs::read_to_string(work.join(LOCK_FILE)).unwrap(), text);
+        }
+
+        // The marked lock next to another file.
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        fs::write(work.join("notes.txt"), "kept").unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert_eq!(entries(&work).unwrap(), [LOCK_FILE, "notes.txt"]);
+
+        // A lock held by another run: the directory is in use and stays.
+        fresh();
+        fs::write(work.join(LOCK_FILE), MARK).unwrap();
+        let held = File::open(work.join(LOCK_FILE)).unwrap();
+        held.try_lock().unwrap();
+        let error = remove_bare_work(&work).unwrap_err().to_string();
+        assert!(error.contains(IN_USE), "{error}");
+        assert_eq!(fs::read_to_string(work.join(LOCK_FILE)).unwrap(), MARK);
+        drop(held);
+        assert!(remove_bare_work(&work).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_lock_is_not_the_lock_of_a_bare_directory() {
+        let directory = scratch("bare-link");
+        let work = directory.join("x.pack.work");
+        fs::create_dir(&work).unwrap();
+        // A marked lock file outside the directory, and a link to it.
+        let outside = directory.join("outside");
+        fs::write(&outside, MARK).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join(LOCK_FILE)).unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        let link = fs::symlink_metadata(work.join(LOCK_FILE)).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), MARK);
+        // A link that leads nowhere stays too.
+        fs::remove_file(&outside).unwrap();
+        assert!(!remove_bare_work(&work).unwrap());
+        assert!(present(&work.join(LOCK_FILE)));
     }
 }
