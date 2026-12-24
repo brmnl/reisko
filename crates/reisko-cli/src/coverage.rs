@@ -15,14 +15,13 @@ use crate::work::{flop_name, shown};
 
 /// The fields of a job that do not change the situation: its name and
 /// description, its flops, who made the data, and what a machine may use.
-const NOT_THE_SITUATION: [&str; 7] = [
+const NOT_THE_SITUATION: [&str; 6] = [
     "name",
     "description",
     "flops",
     "data.license",
     "data.generated_by",
     "solve.memory_limit",
-    "solve.threads",
 ];
 
 /// The largest number of flops that the text lists without `--list`.

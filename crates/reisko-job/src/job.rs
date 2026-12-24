@@ -36,9 +36,6 @@ const MAX_TEXT_CHARS: usize = 1_000;
 /// longest piece of rejected input that a reason quotes.
 const MAX_REASON_CHARS: usize = 200;
 
-/// The largest number of threads of a job.
-const MAX_THREADS: u32 = 1_024;
-
 /// The number of boards on which a decision is solved without suit
 /// isomorphism, by the number of cards dealt after the flop: the flop
 /// itself, 49 turn cards, and 49 times 48 turn and river cards.
@@ -274,12 +271,12 @@ struct SolveSpec {
     max_iterations: u64,
     storage: StorageSpec,
     memory_limit: u64,
-    threads: u32,
 }
 
 /// The default target and iteration limit are those of `reisko-postflop`.
-/// The defaults are the full storage, a memory limit of 1 GiB and one
-/// thread.
+/// The defaults are the full storage and a memory limit of 1 GiB. A job
+/// has no number of threads: that is a matter of the machine that solves
+/// it, and [`Job::solve_flop`](crate::Job::solve_flop) takes it.
 impl Default for SolveSpec {
     fn default() -> SolveSpec {
         let options = SolveOptions::new();
@@ -288,7 +285,6 @@ impl Default for SolveSpec {
             max_iterations: options.max_iterations(),
             storage: StorageSpec::Full,
             memory_limit: 1 << 30,
-            threads: 1,
         }
     }
 }
@@ -565,12 +561,6 @@ impl Job {
         self.spec.solve.memory_limit
     }
 
-    /// Returns the number of threads that work on a flop.
-    #[must_use]
-    pub fn threads(&self) -> usize {
-        usize::try_from(self.spec.solve.threads).unwrap_or(usize::MAX)
-    }
-
     /// Returns the bits of a stored frequency of the pack: 8 or 16.
     #[must_use]
     pub const fn frequency_bits(&self) -> u8 {
@@ -786,10 +776,6 @@ fn check_limits(spec: &Spec) -> Result<(), JobError> {
             "solve.memory_limit",
             "the limit is at least 1 byte",
         ));
-    }
-    if !(1..=MAX_THREADS).contains(&solve.threads) {
-        let reason = format!("the number of threads is from 1 to {MAX_THREADS}");
-        return Err(invalid("solve.threads", reason));
     }
     for (field, bits) in [
         ("pack.frequency_bits", spec.pack.frequency_bits),
