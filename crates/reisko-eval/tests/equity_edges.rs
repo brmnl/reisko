@@ -106,3 +106,86 @@ fn tiny_and_huge_weights_give_the_equity_of_weights_of_one() {
     let result = equity(&[mixed, hand("KsKh", 1.0)], &board, &[], &options).unwrap();
     assert!((result.players()[0].equity() - plain.players()[0].equity()).abs() < 1e-9);
 }
+
+#[test]
+fn deals_that_are_rare_because_of_a_tiny_weight_are_sampled() {
+    // The two heavy hands share the ace of spades. A deal needs one of the
+    // light hands, so about two draws in a million fit, and a sample would
+    // not find one in a million attempts for most seeds.
+    let hands = |first: &str, second: &str, weight: f64| -> Vec<WeightedHand> {
+        let first = Card::parse_list(first).unwrap();
+        let second = Card::parse_list(second).unwrap();
+        vec![
+            ([first[0], first[1]], 1.0),
+            ([second[0], second[1]], weight),
+        ]
+    };
+    for weight in [1e-6, 1e-9] {
+        let players = [hands("AsAh", "KsKh", weight), hands("AsAd", "QsQh", weight)];
+        let exact = equity(
+            &players,
+            &[],
+            &[],
+            &EquityOptions::new().with_exhaustive_limit(u64::MAX),
+        )
+        .unwrap();
+        for seed in 0..3 {
+            let options = EquityOptions::new()
+                .with_exhaustive_limit(0)
+                .with_seed(seed)
+                .with_samples(4_000);
+            let sampled = equity(&players, &[], &[], &options).unwrap();
+            assert_eq!(sampled.samples(), 4_000);
+            for (found, expected) in sampled.players().iter().zip(exact.players()) {
+                let allowed = 5.0 * found.standard_error() + 1e-9;
+                assert!(
+                    (found.equity() - expected.equity()).abs() < allowed,
+                    "{weight} {seed}: {} {}",
+                    found.equity(),
+                    expected.equity()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_smallest_and_the_largest_weights_are_scaled_in_steps() {
+    let board = Card::parse_list("2c 3c 4c 9d").unwrap();
+    let hand = |codes: &str, weight: f64| -> Vec<WeightedHand> {
+        let cards = Card::parse_list(codes).unwrap();
+        vec![([cards[0], cards[1]], weight)]
+    };
+    let exact = EquityOptions::new().with_exhaustive_limit(u64::MAX);
+    let sampled = EquityOptions::new()
+        .with_exhaustive_limit(0)
+        .with_samples(2_000);
+    let plain = equity(&[hand("AsAh", 1.0), hand("KsKh", 1.0)], &board, &[], &exact).unwrap();
+    // Below 5.6e-309 a single scale would have to be larger than the
+    // largest number.
+    for weight in [1e-309, 5e-324, f64::MAX] {
+        let players = [hand("AsAh", weight), hand("KsKh", weight)];
+        for options in [&exact, &sampled] {
+            let found = equity(&players, &board, &[], options).unwrap();
+            assert!(
+                (found.players()[0].equity() - plain.players()[0].equity()).abs() < 0.03,
+                "{weight}: {}",
+                found.players()[0].equity()
+            );
+        }
+        let found = equity(&players, &board, &[], &exact).unwrap();
+        assert!((found.players()[0].equity() - plain.players()[0].equity()).abs() < 1e-12);
+    }
+    // Two hands whose weights add up to more than the largest number are
+    // drawn half of the time each.
+    let cards = Card::parse_list("AsAh 7h2d").unwrap();
+    let heavy = vec![
+        ([cards[0], cards[1]], 1.7e308),
+        ([cards[2], cards[3]], 1.7e308),
+    ];
+    let even = vec![([cards[0], cards[1]], 1.0), ([cards[2], cards[3]], 1.0)];
+    let expected = equity(&[even, hand("KsKh", 1.0)], &board, &[], &exact).unwrap();
+    let found = equity(&[heavy, hand("KsKh", 1.0)], &board, &[], &sampled).unwrap();
+    let allowed = 5.0 * found.players()[0].standard_error();
+    assert!((found.players()[0].equity() - expected.players()[0].equity()).abs() < allowed);
+}

@@ -18,10 +18,10 @@ const MAX_ERROR_INPUT_CHARS: usize = 24;
 
 /// The largest number of bytes of range notation that is read.
 ///
-/// A range that lists each of the 1,326 hands with a weight of four
-/// decimals has about 17,000 bytes. A token can stand for all hands, so the
-/// work of reading grows with the number of tokens.
-const MAX_NOTATION_BYTES: usize = 32_768;
+/// A range that lists each of the 1,326 hands with a weight of 17 digits,
+/// which is what a 64-bit float prints at most, has about 33,000 bytes.
+/// The limit is twice that.
+const MAX_NOTATION_BYTES: usize = 65_536;
 
 /// The longest token that can be valid, in bytes. `A5s-A2s` has 7.
 const MAX_TOKEN_BYTES: usize = 8;
@@ -54,7 +54,7 @@ const WEIGHT_SCALE: u32 = 10_000;
 ///
 /// A weight is written with a period. A comma always separates two tokens:
 /// `AA:0,55` removes the aces and adds the fives, it does not give the aces
-/// the weight 0.55. Notation of more than 32,768 bytes is not read.
+/// the weight 0.55. Notation of more than 65,536 bytes is not read.
 ///
 /// [`Display`](fmt::Display) writes a canonical, compact notation that parses
 /// back to the same range. It writes weights with up to four decimals, so a
@@ -105,8 +105,8 @@ pub enum RangeError {
     /// The two ends of a span do not fit together.
     #[error("{0:?}: both ends need the same top card and the same suffix")]
     MismatchedSpan(String),
-    /// The notation is longer than 32,768 bytes.
-    #[error("range notation is longer than 32,768 bytes")]
+    /// The notation is longer than 65,536 bytes.
+    #[error("range notation is longer than 65,536 bytes")]
     TooLong,
 }
 
@@ -305,6 +305,10 @@ impl FromStr for HandRange {
             return Err(RangeError::TooLong);
         }
         let mut by_combo = BTreeMap::new();
+        // The weight of the last token for all hands. Such a token
+        // overrides everything before it, so the hands are filled in once
+        // at the end and not once per token.
+        let mut all_hands = None;
         let mut tokens = 0usize;
         for token in notation
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -312,12 +316,22 @@ impl FromStr for HandRange {
         {
             tokens += 1;
             let (body, weight) = split_weight(token)?;
+            if is_all_hands(body) {
+                by_combo.clear();
+                all_hands = Some(weight);
+                continue;
+            }
             for combo in expand(body)? {
                 by_combo.insert(canonical(combo), weight);
             }
         }
         if tokens == 0 {
             return Err(RangeError::Empty);
+        }
+        if let Some(weight) = all_hands {
+            for combo in all_combos() {
+                by_combo.entry(canonical(combo)).or_insert(weight);
+            }
         }
         Ok(HandRange::from_map(by_combo))
     }
@@ -393,12 +407,17 @@ fn class_combos(high: Rank, low: Rank, suffix: Option<Suffix>) -> Vec<Combo> {
 }
 
 /// Expands one token without its weight into the hands it stands for.
+/// Returns `true` for the tokens that stand for all 1,326 hands.
+fn is_all_hands(token: &str) -> bool {
+    token.eq_ignore_ascii_case("random") || token.eq_ignore_ascii_case("any")
+}
+
 fn expand(token: &str) -> Result<Vec<Combo>, RangeError> {
     let invalid = || RangeError::InvalidToken(clip(token));
     if token.len() > MAX_TOKEN_BYTES {
         return Err(invalid());
     }
-    if token.eq_ignore_ascii_case("random") || token.eq_ignore_ascii_case("any") {
+    if is_all_hands(token) {
         return Ok(all_combos());
     }
     let chars: Vec<char> = token.chars().collect();
@@ -709,7 +728,7 @@ mod tests {
             Err(RangeError::InvalidWeight("9".repeat(MAX_ERROR_INPUT_CHARS)))
         );
         // Notation up to the largest length is read, and one byte more is
-        // not. A token for all hands is the most work per byte.
+        // not.
         let longest = "any,".repeat(MAX_NOTATION_BYTES / 4);
         assert_eq!(longest.len(), MAX_NOTATION_BYTES);
         assert_eq!(
@@ -720,6 +739,32 @@ mod tests {
             format!("{longest} ").parse::<HandRange>(),
             Err(RangeError::TooLong)
         );
+        // Every hand with the longest weight that a float prints fits.
+        let listed: Vec<String> = HandRange::full()
+            .iter()
+            .map(|(hand, _)| format!("{}{}:0.33333333333333331", hand[0], hand[1]))
+            .collect();
+        let listed = listed.join(", ");
+        assert!(listed.len() > 33_000 && listed.len() < MAX_NOTATION_BYTES);
+        assert_eq!(
+            listed.parse::<HandRange>().map(|range| range.len()),
+            Ok(1_326)
+        );
+        // A token for all hands overrides what came before it and is
+        // overridden by what comes after it, wherever it stands.
+        for (notation, expected) in [
+            ("AA:0.5, any", "random"),
+            ("any, AA:0.5", "any, AA:0.5"),
+            ("any:0.5, KK, random:0.25, AA", "random:0.25, AA"),
+            ("any, any:0", "AA:0"),
+        ] {
+            let found = notation.parse::<HandRange>();
+            if expected == "AA:0" {
+                assert_eq!(found.map(|range| range.len()), Ok(0), "{notation}");
+            } else {
+                assert_eq!(found, expected.parse::<HandRange>(), "{notation}");
+            }
+        }
         // A comma separates tokens, also after a weight.
         assert_eq!(
             "AA:0,55"
