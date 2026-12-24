@@ -12,7 +12,11 @@ use crate::{Category, HandValue, evaluate_unchecked};
 pub const MAX_PLAYERS: usize = 9;
 
 /// The number of attempts to deal card-compatible hands for one sample.
-const MAX_REJECTIONS: usize = 10_000;
+///
+/// Six players who all hold queens or better find a deal in about one of
+/// 1,750 attempts. The limit is far above that, so that a sample fails
+/// only where there is no deal at all or next to none.
+const MAX_REJECTIONS: usize = 1_000_000;
 
 /// A two-card hand.
 type Hand = [Card; 2];
@@ -237,7 +241,10 @@ pub enum EquityError {
     /// Two players are each fixed to one hand and the hands share a card.
     #[error("two players hold the same card")]
     SharedCard,
-    /// The ranges overlap so much that no compatible hands can be dealt.
+    /// The ranges overlap so much that no compatible hands can be dealt:
+    /// enumeration found no deal, or a sample found none in a million
+    /// attempts. Also returned if the weights of the hands that can be
+    /// dealt together are too small to add up to a number above 0.
     #[error("the ranges overlap too heavily to deal compatible hands")]
     Incompatible,
     /// Too few cards are left to complete the board.
@@ -417,41 +424,30 @@ impl Calculation<'_> {
     fn enumerate(&self) -> Result<EquityResult, EquityError> {
         let mut tally = Tally::new(self.available.len());
         let mut hands = Vec::with_capacity(self.available.len());
-        self.each_assignment(&mut hands, self.known, 1.0, &mut |hands, used, weight| {
-            let stub: Vec<Card> = Card::all().filter(|card| used & card.mask() == 0).collect();
-            let mut runout = Vec::with_capacity(self.runout);
-            for_each_combination(&stub, self.runout, 0, &mut runout, &mut |runout| {
-                tally.add(hands, self.board, runout, weight);
-            });
-        });
-        if tally.count == 0 {
+        // The weights of each player are scaled by a power of two that
+        // brings the largest one near 1. Equities do not depend on the
+        // scale, a power of two changes no bit of a result, and the
+        // product of the weights of a deal then cannot leave the range of
+        // the numbers because all weights are tiny or huge.
+        let scaled: Vec<Vec<WeightedHand>> =
+            self.available.iter().map(|hands| near_one(hands)).collect();
+        each_assignment(
+            &scaled,
+            &mut hands,
+            self.known,
+            1.0,
+            &mut |hands, used, weight| {
+                let stub: Vec<Card> = Card::all().filter(|card| used & card.mask() == 0).collect();
+                let mut runout = Vec::with_capacity(self.runout);
+                for_each_combination(&stub, self.runout, 0, &mut runout, &mut |runout| {
+                    tally.add(hands, self.board, runout, weight);
+                });
+            },
+        );
+        if tally.count == 0 || !(tally.total > 0.0 && tally.total.is_finite()) {
             return Err(EquityError::Incompatible);
         }
         Ok(tally.result(&self.available, EquityMethod::Exact, None))
-    }
-
-    /// Calls `visit` for every card-compatible assignment of hands, with the
-    /// cards in use and the product of the weights of the chosen hands.
-    fn each_assignment(
-        &self,
-        hands: &mut Vec<Hand>,
-        used: u64,
-        weight: f64,
-        visit: &mut dyn FnMut(&[Hand], u64, f64),
-    ) {
-        let Some(candidates) = self.available.get(hands.len()) else {
-            visit(hands, used, weight);
-            return;
-        };
-        for &(hand, hand_weight) in candidates {
-            let mask = hand_mask(hand);
-            if used & mask != 0 {
-                continue;
-            }
-            hands.push(hand);
-            self.each_assignment(hands, used | mask, weight * hand_weight, visit);
-            hands.pop();
-        }
     }
 
     fn simulate(&self, samples: u32, seed: u64) -> Result<EquityResult, EquityError> {
@@ -523,6 +519,49 @@ impl Calculation<'_> {
         }
         Err(EquityError::Incompatible)
     }
+}
+
+/// Calls `visit` for every card-compatible assignment of hands, with the
+/// cards in use and the product of the weights of the chosen hands.
+fn each_assignment(
+    available: &[Vec<WeightedHand>],
+    hands: &mut Vec<Hand>,
+    used: u64,
+    weight: f64,
+    visit: &mut dyn FnMut(&[Hand], u64, f64),
+) {
+    let Some(candidates) = available.get(hands.len()) else {
+        visit(hands, used, weight);
+        return;
+    };
+    for &(hand, hand_weight) in candidates {
+        let mask = hand_mask(hand);
+        if used & mask != 0 {
+            continue;
+        }
+        hands.push(hand);
+        each_assignment(available, hands, used | mask, weight * hand_weight, visit);
+        hands.pop();
+    }
+}
+
+/// Returns the hands with their weights times the power of two that
+/// brings the largest weight to at least one half and below 1.
+fn near_one(hands: &[WeightedHand]) -> Vec<WeightedHand> {
+    let largest = hands.iter().map(|&(_, weight)| weight).fold(0.0, f64::max);
+    let mut scale = 1.0;
+    if largest > 0.0 && largest.is_finite() {
+        while largest * scale >= 1.0 {
+            scale *= 0.5;
+        }
+        while largest * scale < 0.5 {
+            scale *= 2.0;
+        }
+    }
+    hands
+        .iter()
+        .map(|&(hand, weight)| (hand, weight * scale))
+        .collect()
 }
 
 /// Returns the number of ways to choose `k` of `n` items.

@@ -16,6 +16,13 @@ pub type Combo = [Card; 2];
 /// The longest piece of rejected input that a [`RangeError`] keeps.
 const MAX_ERROR_INPUT_CHARS: usize = 24;
 
+/// The largest number of bytes of range notation that is read.
+///
+/// A range that lists each of the 1,326 hands with a weight of four
+/// decimals has about 17,000 bytes. A token can stand for all hands, so the
+/// work of reading grows with the number of tokens.
+const MAX_NOTATION_BYTES: usize = 32_768;
+
 /// The longest token that can be valid, in bytes. `A5s-A2s` has 7.
 const MAX_TOKEN_BYTES: usize = 8;
 
@@ -44,6 +51,10 @@ const WEIGHT_SCALE: u32 = 10_000;
 /// each `KK` hand half the time. Later tokens override earlier ones for the
 /// same hands, so `QQ+, KK:0.5` gives `KK` the weight 0.5 and `AKs, AsKs:0`
 /// removes one hand. A weight of 0 removes hands.
+///
+/// A weight is written with a period. A comma always separates two tokens:
+/// `AA:0,55` removes the aces and adds the fives, it does not give the aces
+/// the weight 0.55. Notation of more than 32,768 bytes is not read.
 ///
 /// [`Display`](fmt::Display) writes a canonical, compact notation that parses
 /// back to the same range. It writes weights with up to four decimals, so a
@@ -94,6 +105,9 @@ pub enum RangeError {
     /// The two ends of a span do not fit together.
     #[error("{0:?}: both ends need the same top card and the same suffix")]
     MismatchedSpan(String),
+    /// The notation is longer than 32,768 bytes.
+    #[error("range notation is longer than 32,768 bytes")]
+    TooLong,
 }
 
 fn clip(input: &str) -> String {
@@ -287,6 +301,9 @@ impl FromStr for HandRange {
 
     /// Parses range notation. See [`HandRange`] for the notation.
     fn from_str(notation: &str) -> Result<HandRange, RangeError> {
+        if notation.len() > MAX_NOTATION_BYTES {
+            return Err(RangeError::TooLong);
+        }
         let mut by_combo = BTreeMap::new();
         let mut tokens = 0usize;
         for token in notation
@@ -690,6 +707,25 @@ mod tests {
         assert_eq!(
             weight.parse::<HandRange>(),
             Err(RangeError::InvalidWeight("9".repeat(MAX_ERROR_INPUT_CHARS)))
+        );
+        // Notation up to the largest length is read, and one byte more is
+        // not. A token for all hands is the most work per byte.
+        let longest = "any,".repeat(MAX_NOTATION_BYTES / 4);
+        assert_eq!(longest.len(), MAX_NOTATION_BYTES);
+        assert_eq!(
+            longest.parse::<HandRange>().map(|range| range.len()),
+            Ok(1_326)
+        );
+        assert_eq!(
+            format!("{longest} ").parse::<HandRange>(),
+            Err(RangeError::TooLong)
+        );
+        // A comma separates tokens, also after a weight.
+        assert_eq!(
+            "AA:0,55"
+                .parse::<HandRange>()
+                .map(|range| range.to_string()),
+            Ok("55".to_owned())
         );
     }
 
