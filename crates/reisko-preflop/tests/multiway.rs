@@ -489,6 +489,8 @@ fn the_result_does_not_depend_on_the_number_of_threads() -> TestResult {
     }
     // No threads means one thread.
     assert_eq!(MultiwayOptions::new().with_threads(0).threads(), 1);
+    // More than 256 threads are 256.
+    assert_eq!(MultiwayOptions::new().with_threads(100_000).threads(), 256);
     assert_eq!(MultiwayOptions::new().threads(), 1);
     Ok(())
 }

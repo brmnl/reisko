@@ -113,10 +113,21 @@ impl PreflopNode {
 ///   of the seats.
 /// - A player facing a bet folds, calls or raises. A player who posted the
 ///   largest forced bet and faces no raise checks or raises.
-/// - A raise is at least as large as the raise before it. The first raise
-///   is at least to twice the largest forced bet.
-/// - An all-in that raises by less than that is allowed. It does not reopen
-///   the betting: a player who already acted can only call it or fold.
+/// - A full raise is at least as large as the full raise before it. The
+///   first raise is at least to twice the largest forced bet.
+/// - An all-in that raises by less than that is allowed. It is not a full
+///   raise.
+/// - A player who has acted may raise again only if the bet has grown by at
+///   least the last full raise since that action. One all-in below a full
+///   raise therefore does not reopen the betting for a player who already
+///   acted, and several such all-ins do once they add up to a full raise.
+/// - The sizes of a raise follow the number of full raises so far: the
+///   opens, then the 3-bets, then the 4-bets, then only the all-in. The
+///   bet that is raised is the bet to match, also after an all-in below a
+///   full raise. The callers that a size counts are the players who called
+///   or went all-in for less than a full raise since the last full raise.
+/// - Calling the largest forced bet before anyone has raised is a limp. A
+///   player who has no raise may always call.
 /// - A line ends when all players but one have folded, when at most one of
 ///   the players who are left has chips behind, or when every player with
 ///   chips has acted and matched the bet. See [`PreflopNodeKind`].
@@ -143,7 +154,7 @@ impl PreflopTree {
             folded: 0,
             all_in: 0,
             had_turn: 0,
-            may_raise: (1 << players) - 1,
+            acted_at: [0; MAX_PLAYERS],
             current: 0,
             last_raise: 0,
             raises: 0,
@@ -218,16 +229,16 @@ struct State {
     all_in: u16,
     /// The seats that have acted at least once.
     had_turn: u16,
-    /// The seats for which the betting is open: they have not acted since
-    /// the last full raise.
-    may_raise: u16,
+    /// The bet to match when each seat acted last.
+    acted_at: [u32; MAX_PLAYERS],
     /// The bet to match.
     current: u32,
     /// The size of the last full raise, which is the smallest next raise.
     last_raise: u32,
-    /// The number of raises so far.
+    /// The number of full raises so far.
     raises: u8,
-    /// The number of players who called the current bet.
+    /// The number of players who called or went all-in for less than a
+    /// full raise since the last full raise.
     callers: u8,
 }
 
@@ -330,49 +341,54 @@ impl Builder<'_> {
         let to_call = state.current - state.bets[seat];
         let behind = self.behind(state, seat);
         let all = state.bets[seat].saturating_add(behind);
-        // A raise needs open betting, chips beyond a call and another
-        // player with chips who can answer.
+        // A raise needs chips beyond a call and another player with chips
+        // who can answer. A seat that has acted also needs a bet that has
+        // grown by a full raise since then.
         let answer = (0..players).any(|other| other != seat && !state.is_out(other));
-        let can_raise = state.may_raise >> seat & 1 == 1 && behind > to_call && answer;
+        let reopened = state.had_turn >> seat & 1 == 0
+            || state.current - state.acted_at[seat] >= state.last_raise;
+        let mut raises = Vec::new();
+        if reopened && behind > to_call && answer {
+            let sizes = &self.config.sizes[seat];
+            let multiples: &[f64] = match state.raises {
+                0 => &sizes.open,
+                1 => &sizes.three_bet,
+                2 => &sizes.four_bet,
+                _ => &[],
+            };
+            let smallest = state.current.saturating_add(state.last_raise);
+            let mut totals: Vec<u32> = multiples
+                .iter()
+                .map(|multiple| {
+                    let factor = multiple + sizes.per_caller * f64::from(state.callers);
+                    to_chips(f64::from(state.current) * factor).max(smallest)
+                })
+                .filter(|&total| total < all)
+                .collect();
+            // A sized raise that the stack does not cover is an all-in,
+            // and after a 4-bet the all-in is the only raise. Sizes that
+            // give the same chips are one raise.
+            let covered = totals.len() == multiples.len();
+            totals.sort_unstable();
+            totals.dedup();
+            raises.extend(totals.iter().map(|&total| PreflopAction::Raise(total)));
+            if self.config.all_in || !covered || state.raises >= 3 {
+                raises.push(PreflopAction::AllIn(all));
+            }
+        }
         let mut actions = Vec::new();
         if to_call == 0 {
             actions.push(PreflopAction::Check);
         } else {
             actions.push(PreflopAction::Fold);
-            // Calling a forced bet before any raise is a limp. A player who
-            // cannot raise may always call.
-            if state.raises > 0 || self.config.limp || !can_raise {
+            // Calling the largest forced bet before any raise is a limp. A
+            // player who has no raise may always call.
+            let forced = self.config.straddle.unwrap_or(self.config.big_blind);
+            if state.current > forced || self.config.limp || raises.is_empty() {
                 actions.push(PreflopAction::Call);
             }
         }
-        if !can_raise {
-            return actions;
-        }
-        let sizes = &self.config.sizes[seat];
-        let multiples: &[f64] = match state.raises {
-            0 => &sizes.open,
-            1 => &sizes.three_bet,
-            2 => &sizes.four_bet,
-            _ => &[],
-        };
-        let smallest = state.current.saturating_add(state.last_raise);
-        let mut totals: Vec<u32> = multiples
-            .iter()
-            .map(|multiple| {
-                let factor = multiple + sizes.per_caller * f64::from(state.callers);
-                to_chips(f64::from(state.current) * factor).max(smallest)
-            })
-            .filter(|&total| total < all)
-            .collect();
-        totals.sort_unstable();
-        totals.dedup();
-        actions.extend(totals.iter().map(|&total| PreflopAction::Raise(total)));
-        // A sized raise that the stack does not cover is an all-in, and
-        // after a 4-bet the all-in is the only raise.
-        let covered = totals.len() == multiples.len();
-        if self.config.all_in || !covered || state.raises >= 3 {
-            actions.push(PreflopAction::AllIn(all));
-        }
+        actions.extend(raises);
         actions
     }
 
@@ -381,7 +397,6 @@ impl Builder<'_> {
         let bit = 1 << seat;
         let mut next = *state;
         next.had_turn |= bit;
-        next.may_raise &= !bit;
         match action {
             PreflopAction::Fold => next.folded |= bit,
             PreflopAction::Check => {}
@@ -398,18 +413,21 @@ impl Builder<'_> {
                 let raise = total - state.current;
                 next.bets[seat] = total;
                 next.current = total;
-                next.raises = next.raises.saturating_add(1);
                 if matches!(action, PreflopAction::AllIn(_)) {
                     next.all_in |= bit;
                 }
-                // Only a full raise reopens the betting for the others.
                 if raise >= state.last_raise {
+                    // A full raise: the next raise is sized one level up.
                     next.last_raise = raise;
-                    next.may_raise = ((1 << self.config.players()) - 1) & !bit;
+                    next.raises = next.raises.saturating_add(1);
                     next.callers = 0;
+                } else {
+                    // An all-in for less: one more player in the pot.
+                    next.callers = next.callers.saturating_add(1);
                 }
             }
         }
+        next.acted_at[seat] = next.current;
         next
     }
 }
