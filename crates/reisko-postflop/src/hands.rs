@@ -210,6 +210,11 @@ pub(crate) struct Removal {
     by_card: [f64; Card::COUNT],
 }
 
+/// The share of the total reach below which a sum of terms that cancel is
+/// taken as 0. The rounding of sums over the hands of a range stays far
+/// below it.
+const CANCELED: f64 = 1e-12;
+
 impl Removal {
     /// Sums the reach of the other player's hands, in total and per card.
     pub(crate) fn new(other: &Hands, reach: &[f64]) -> Removal {
@@ -229,10 +234,20 @@ impl Removal {
     /// The hands that contain either card are subtracted. The one hand that
     /// contains both, the same hand in the other player's list, is
     /// subtracted twice and added back.
+    ///
+    /// When every hand of the other player shares a card with the own hand,
+    /// the terms cancel, and rounding can leave a rest that is not exactly
+    /// 0. A rest below a part in a trillion of the total reach is such a
+    /// rest and counts as 0.
     pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[f64]) -> f64 {
         let [a, b] = own.ids[index];
         let twin = own.twin[index].map_or(0.0, |twin| reach[twin]);
-        self.total - self.by_card[a] - self.by_card[b] + twin
+        let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
+        if rest > self.total * CANCELED {
+            rest
+        } else {
+            0.0
+        }
     }
 }
 

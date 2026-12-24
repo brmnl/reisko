@@ -224,8 +224,12 @@ impl Solver {
     /// another thread sets. The solver itself reads no clock. One iteration
     /// is the longest time between two checks.
     ///
-    /// A solve that was stopped can go on with another call. Its result then
-    /// equals the result of a solve that was never stopped.
+    /// A solve that was stopped can go on with another call with the same
+    /// options. Its result then equals the result of a solve that was never
+    /// stopped: the exploitability is compared with the target only at the
+    /// multiples of the check interval and at the limit, not where a call
+    /// starts. The report of a stopped solve still says whether the target
+    /// was reached at the iteration where it stopped.
     ///
     /// # Examples
     ///
@@ -275,18 +279,29 @@ impl Solver {
             }
         };
         loop {
-            let reached = report(self, false);
-            if reached.converged || reached.iterations >= options.max_iterations {
+            // The exploitability is checked at the multiples of the
+            // interval and at the limit, wherever an earlier call ended. A
+            // solve that was stopped between two checks and goes on then
+            // ends where a solve without the stop ends.
+            let iterations = self.iterations();
+            let reached = (iterations.is_multiple_of(interval)
+                || iterations >= options.max_iterations)
+                .then(|| report(self, false));
+            if let Some(reached) = reached
+                && (reached.converged || reached.iterations >= options.max_iterations)
+            {
                 return reached;
             }
-            let next_check = (reached.iterations / interval)
+            let next_check = (iterations / interval)
                 .saturating_add(1)
                 .saturating_mul(interval)
                 .min(options.max_iterations);
             while self.iterations() < next_check {
                 if stop(self.iterations()) {
                     // Nothing ran since the check above.
-                    if self.iterations() == reached.iterations {
+                    if let Some(reached) = reached
+                        && self.iterations() == reached.iterations
+                    {
                         return SolveReport {
                             stopped: true,
                             ..reached
