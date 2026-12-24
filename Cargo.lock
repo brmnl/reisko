@@ -569,6 +569,7 @@ name = "reisko-study"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rand",
  "reisko-cards",
  "reisko-cfr",
  "reisko-eval",
