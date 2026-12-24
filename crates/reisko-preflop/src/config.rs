@@ -32,6 +32,10 @@ pub enum PreflopError {
     /// exist.
     #[error("a raise size must be a finite number above 1, for a seat of the table")]
     InvalidSizes,
+    /// The chips of the table do not fit: the stacks sum to more than a
+    /// 32-bit number holds.
+    #[error("the stacks of the table sum to more chips than a 32-bit number holds")]
+    TooManyChips,
     /// The tree has more nodes than the limit allows.
     #[error("the tree has more than {0} nodes")]
     TooManyNodes(usize),
@@ -208,12 +212,22 @@ impl PreflopConfig {
         .checked()
     }
 
-    /// Checks that every stack covers the ante and the forced bets.
+    /// Checks that the chips of the table fit into a number and that every
+    /// stack covers the ante and the forced bets.
     fn checked(self) -> Result<PreflopConfig, PreflopError> {
-        let needed = self
-            .straddle
-            .unwrap_or(self.big_blind)
-            .saturating_add(self.ante);
+        // With all chips in one number, no pot can overflow.
+        let total = self
+            .stacks
+            .iter()
+            .try_fold(0u32, |total, stack| total.checked_add(*stack));
+        if total.is_none() {
+            return Err(PreflopError::TooManyChips);
+        }
+        // An ante and a forced bet that do not fit are more than any stack.
+        let forced = self.straddle.unwrap_or(self.big_blind);
+        let Some(needed) = forced.checked_add(self.ante) else {
+            return Err(PreflopError::StackTooSmall(0));
+        };
         match self.stacks.iter().position(|&stack| stack < needed) {
             Some(seat) => Err(PreflopError::StackTooSmall(seat)),
             None => Ok(self),

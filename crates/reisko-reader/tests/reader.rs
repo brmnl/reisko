@@ -448,7 +448,23 @@ fn damage_outside_the_blocks_is_found_when_the_pack_is_opened() -> TestResult {
             0..8 => matches!(error, ReaderError::Pack(PackError::BadMagic)),
             8..12 => matches!(error, ReaderError::Pack(PackError::UnsupportedVersion(_))),
             12..96 => matches!(error, ReaderError::Pack(PackError::HeaderChecksum)),
-            _ if position < blocks => matches!(error, ReaderError::Pack(PackError::IndexChecksum)),
+            // The index is checked entry by entry as it is read, and its
+            // checksum at the end. Damage that breaks a rule of the index
+            // is reported as that rule. Damage to the checksum of the block
+            // in the entry, at bytes 24 to 27, breaks no rule.
+            _ if position < blocks && (24..28).contains(&(position - 96)) => {
+                matches!(error, ReaderError::Pack(PackError::IndexChecksum))
+            }
+            _ if position < blocks => matches!(
+                error,
+                ReaderError::Pack(
+                    PackError::IndexChecksum
+                        | PackError::InvalidEntry(0)
+                        | PackError::BlockOutOfBounds(0)
+                        | PackError::BlockOverlap(0)
+                        | PackError::BlockMisplaced(0)
+                )
+            ),
             _ => matches!(error, ReaderError::Pack(PackError::ManifestChecksum)),
         };
         assert!(expected, "{position}: {error}");
@@ -520,18 +536,42 @@ fn a_block_that_does_not_decode_is_an_error() -> TestResult {
         reader.frequencies(flop, 0, first),
         Err(ReaderError::Block(BlockError::Length { .. }))
     ));
-    // The block has one hand: the first hand is there, the others are not.
-    assert_eq!(
-        reader.frequencies(flop, 1, first)?,
-        Lookup::Found(vec![0.5, 0.5])
-    );
+    // The block has one hand, and a flop has 1,176: no hand is answered
+    // from it, also not the first one.
+    for held in [first, last] {
+        assert!(matches!(
+            reader.frequencies(flop, 1, held),
+            Err(ReaderError::Hands(1))
+        ));
+    }
     assert!(matches!(
-        reader.frequencies(flop, 1, last),
-        Err(ReaderError::Block(BlockError::NoSuchHand(1_175)))
+        reader.block(&Key::new(rainbow, 1, BlockKind::FREQUENCIES)?),
+        Err(ReaderError::Hands(1))
     ));
     assert!(matches!(
         reader.values(flop, 1, first),
         Err(ReaderError::Block(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_file_that_only_claims_a_large_index_is_refused_at_its_first_entry() -> TestResult {
+    // A header for 33 million entries, which are 1 GiB, and a file of that
+    // length without content. The reader does not read the index to its
+    // end before it refuses the file: the first entry is not valid.
+    let header = Header::new(1 << 25, 0, b"{}")?;
+    let path =
+        std::env::temp_dir().join(format!("reisko-reader-claimed-{}.pack", std::process::id()));
+    let file = std::fs::File::create(&path)?;
+    std::io::Write::write_all(&mut &file, &header.to_bytes())?;
+    file.set_len(header.file_len())?;
+    drop(file);
+    let result = PackReader::open(&path);
+    std::fs::remove_file(&path)?;
+    assert!(matches!(
+        result,
+        Err(ReaderError::Pack(PackError::InvalidEntry(0)))
     ));
     Ok(())
 }

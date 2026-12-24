@@ -16,6 +16,10 @@
 //! values, the category of every hand on the flop, and a summary of how
 //! the range takes each action.
 //!
+//! [`Library::report`] adds up a decision over all flops of a pack, by
+//! flop and by flop type. [`Library::sample`] selects spots for drills with
+//! a seed, by player, line, flop type and difficulty.
+//!
 //! # What is covered
 //!
 //! A pack holds the decisions of the flop of its situation. A spot on a
@@ -52,8 +56,11 @@
 
 mod category;
 mod evaluate;
+mod flop_type;
 mod library;
 mod range_view;
+mod report;
+mod sampler;
 mod translate;
 
 pub use category::{Group, HandCategory, Made, PairKind, StraightDraw};
@@ -61,5 +68,8 @@ pub use evaluate::{
     ActionResult, Evaluated, Evaluation, Loss, NotCovered, OffTree, Reference, ReferenceKind,
     Selected, Spot, Translation,
 };
+pub use flop_type::{FlopType, SuitPattern};
 pub use library::{DecisionPoint, Library, StudyError};
 pub use range_view::{ActionSummary, ClassRow, HandRow, RangeView, Viewed};
+pub use report::{FlopLine, Report, Reported, Totals};
+pub use sampler::{SampledSpot, SpotFilter};
