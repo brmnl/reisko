@@ -30,8 +30,9 @@ them, so no pack becomes unreadable, and nothing was published without them.
 
 - A block has at most 1 MiB. The largest block of the kinds of this project,
   1,176 hands with 255 numbers of 16 bits each, has about 600,000 bytes.
-- The manifest has at most 16 MiB. It holds a job of at most 1 MiB and a few
-  numbers per flop.
+- The manifest has at most 4 MiB. It holds a job of at most 1 MiB and a few
+  numbers per flop. Reading its JSON text can need several times that
+  memory, because a short number takes more memory than its text.
 - The index has no limit on its length, because a large library has a large
   index. A reader checks the entries in the order of the file and gives up
   at the first one that breaks a rule. A file that only claims a large
@@ -49,9 +50,9 @@ Writers refuse to write what a reader would refuse to read.
 
 ### Consequences
 
-- Good: a reader never allocates more than a fixed amount for a part whose
-  length a file states, and the memory for an index grows only with entries
-  that passed their checks.
+- Good: a reader allocates at most a fixed amount for a block and for the
+  text of the manifest, whatever a file states, and the memory for an index
+  grows only with entries that passed their checks.
 - Good: tools can print the texts of a manifest as they are.
 - Bad: a damaged index can be refused with the error of the rule that an
   entry breaks, not with the error of the checksum, because the entries are

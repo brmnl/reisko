@@ -702,12 +702,14 @@ impl IndexEntry {
 /// whatever an index says.
 pub const MAX_BLOCK_LEN: u32 = 1 << 20;
 
-/// The largest number of bytes of the manifest of a pack: 16 MiB.
+/// The largest number of bytes of the manifest of a pack: 4 MiB.
 ///
 /// A manifest holds the settings, which are a job file of at most 1 MiB,
 /// and a few numbers per flop. The limit bounds what a reader allocates
-/// before it can check the manifest, whatever a header says.
-pub const MAX_MANIFEST_LEN: u64 = 16 << 20;
+/// before it can check the manifest, whatever a header says. A reader of
+/// the JSON text can need several times its size while it reads: a number
+/// of two characters takes more memory than its text.
+pub const MAX_MANIFEST_LEN: u64 = 4 << 20;
 
 /// Reads and checks the index of a pack.
 ///

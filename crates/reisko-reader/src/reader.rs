@@ -384,8 +384,9 @@ impl PackReader {
     ///
     /// Returns [`ReaderError::InvalidCards`] if the five cards are not all
     /// different, [`ReaderError::Io`] if the file cannot be read,
-    /// [`ReaderError::Pack`] if the block is damaged, and
-    /// [`ReaderError::Block`] if it cannot be decoded.
+    /// [`ReaderError::Pack`] if the block is damaged,
+    /// [`ReaderError::Block`] if it cannot be decoded, and
+    /// [`ReaderError::Hands`] if it does not list 1,176 hands.
     pub fn frequencies(
         &self,
         flop: [Card; 3],

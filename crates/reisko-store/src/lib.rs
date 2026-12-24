@@ -98,7 +98,7 @@
 //!
 //! The manifest is JSON text in UTF-8. See [`Manifest`] for its fields. It
 //! holds the SHA-256 hashes of the index and of the blocks. It has at most
-//! [`MAX_MANIFEST_LEN`] bytes, which is 16 MiB.
+//! [`MAX_MANIFEST_LEN`] bytes, which is 4 MiB.
 //!
 //! ## Integrity
 //!
