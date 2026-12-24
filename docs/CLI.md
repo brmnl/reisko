@@ -398,7 +398,7 @@ reisko resume packs/button.pack.work --max-flops 100
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file. |
+| `<JOB>` | required | The job file. Its name has 1 to 230 bytes and no control character or path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--work <DIR>` | `<PACK>.work` | The work directory. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
@@ -527,9 +527,15 @@ reisko resume packs/button.pack.work
 
 The job, the date and the name of the job file are read from the work
 directory, so the job file is not needed again. Every part is checked in
-full. A part that is damaged, that belongs to another flop or to another
-job is reported and solved again. A flop that was being solved when a run
-stopped starts again.
+full. A part is reported and solved again if it is damaged, if it belongs
+to another flop or to another job, if it states another version of the
+solver or another date than the work directory, or if it holds a block in
+an encoding that this version does not read. A flop that was being solved
+when a run stopped starts again.
+
+The name of the job file in `state.json` goes into the manifest of the
+pack. A state file whose name is not the name of a file, by the rule for
+the job file of `generate`, is refused.
 
 A job is finished by the same version of the tool that started it. A work
 directory of another version is refused, because another version of the
@@ -562,7 +568,14 @@ reisko merge jobs/button.json parts/1.pack parts/2.pack parts/3.pack parts/4.pac
 
 A part is a job file: the job with every default filled in and some of its
 flops, and nothing else changed. Its file has the name of the job file with
-the number of the part, such as `button.part-1-of-4.json`. The flops are
+the number of the part, such as `button.part-1-of-4.json`. The name of the
+job file and the names of its parts follow the rule for the job file of
+`generate`. `split` checks them before it writes anything or creates the
+directory of the parts, so a part that it writes is never refused for its
+name. The limit of 230 bytes leaves room for the temporary name under which
+a part is written, on a file system whose names have at most 255 bytes. The
+name of a part is longer than that of the job file by the number of the
+part, 17 bytes for up to 9 parts. The flops are
 dealt out in turn, in the order of the job: the first flop to the first
 part, the second to the second, and so on. With all flops of a job, every
 part gets flops of every type, so the parts take about the same time.
@@ -571,7 +584,7 @@ A part is generated, resumed, estimated and verified like every job.
 
 | Argument of `merge` | Default | Meaning |
 |---|---|---|
-| `<JOB>` | required | The job file that was split. |
+| `<JOB>` | required | The job file that was split. Its name follows the rule for the job file of `generate`. |
 | `<PACK>...` | required | The packs of the parts, in any order. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--date <DATE>` | the date of the parts | The date of the generation that the manifest records. |
@@ -585,7 +598,9 @@ then:
   was given, apart from its flops, and its flops are flops of the job. A
   pack of another job is refused with the field that differs.
 - **Complete parts.** Every pack holds all flops of its own job, with all
-  blocks.
+  blocks. No block is in an encoding that this version does not read.
+- **Its own flops only.** The manifest of a pack states the exploitability
+  of the flops that the pack holds, and of no other flop.
 - **No overlap.** A flop is in one pack only. A part that is given twice is
   refused with the flop and the two packs.
 - **Nothing missing.** Every flop of the job is in a pack. A missing part
@@ -604,6 +619,12 @@ If every pack has its report next to it, the reports are put together to
 the report of the pack, which is then also the same as that of one run.
 Otherwise no report is written, and the result says so.
 
+A report is checked against its pack before anything is written, as
+`verify` checks it: the job, the date, the version of the solver, the
+flops, and the exploitability of every flop. A report that does not agree
+with its pack is refused. The number of iterations is only in the report,
+so `merge` cannot check it. `verify` checks it when it solves a flop again.
+
 ## `reisko verify`
 
 Checks a pack and solves a sample of its flops again.
@@ -621,7 +642,13 @@ reisko verify packs/button.pack --sample 10 --seed 7 --json
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop. |
 | `--allow-missed` | off | Accept flops that are above the target of the job. |
+| `--max-iterations <COUNT>` | 1000 | The largest iteration limit of a job whose flops are solved again. |
+| `--memory-limit <SIZE>` | 1GiB | The largest memory of the solve of a flop, as a number of bytes with an optional unit as for `solve postflop`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The sample is picked with the seed, so the default checks the same two
+flops of a pack on every run. `--all` or another `--seed` checks the
+others.
 
 The checks, in this order:
 
@@ -634,11 +661,13 @@ The checks, in this order:
    of the job is in the pack. Every flop has a block of frequencies and a
    block of values for every decision of the flop street of the betting
    tree of the job, with the number of actions of the decision, 1,176
-   hands and the precision of the job. Every block decodes. The manifest
+   hands and the precision of the job. Every block decodes, and none is
+   stored in an encoding that this version does not read. The manifest
    states an exploitability for every flop.
 4. **Report.** If `<PACK>.report.json` exists, it is of the same job, it
-   lists the flops of the pack, and it states the exploitability of the
-   manifest for each of them. A pack without a report passes.
+   states the date and the solver version of the manifest, it lists the
+   flops of the pack, and it states the exploitability of the manifest for
+   each of them. A pack without a report passes.
 5. **Target.** No flop is above the target exploitability of the job.
    `generate` stores such a flop and names it. `--allow-missed` accepts
    it.
@@ -671,6 +700,23 @@ the postflop solver does not offer yet.
 A pack of another version of the tool cannot be solved again, because
 another version of the solver may give other numbers. The accuracy check
 then fails with a message that says so. `--sample 0` checks the rest.
+
+### Limits of the new solve
+
+The job that is solved again comes from the manifest of the pack, and a
+pack can come from anywhere. So the manifest does not decide how long
+`verify` runs or how much memory it takes:
+
+- If the job allows more iterations for a flop than `--max-iterations`,
+  that is a problem, and no flop is solved again. The default is the
+  default of a job file, 1,000.
+- If the solve of a sampled flop needs more memory than `--memory-limit`,
+  that is a problem, and no flop is solved again. The memory is computed
+  before anything is solved, as `generate` computes it. The default is the
+  default of a job file, 1 GiB.
+
+The message of the problem names the option. A pack of a job with higher
+limits is checked with these options set as high as the job needs.
 
 ### Result and exit status
 
@@ -732,6 +778,11 @@ pack holds the decisions of the flop street only.
 
 The flop and the hand are given with their real suits. The pack holds the
 flop in its canonical form, and the suits of the hand are renamed with it.
+
+If the decision cannot be shown, the message says which of three things is
+the case: the pack does not hold the flop, the pack holds the flop but not
+this node of it, or the pack holds the block in an encoding that this
+version does not read.
 
 ```text
 pack: packs/tiny.pack
