@@ -17,12 +17,10 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage`, `diff` and `solve preflop` write text
-  for people, and so do the study commands `evaluate`, `range`, `report` and
-  `sample`. With `--json` or `--pretty` they write JSON like the other
-  commands.
-- `verify`, `inspect`, `coverage`, `diff` and `bench` write text for people.
-  With `--json` or `--pretty` they write JSON like the other commands.
+- `verify`, `inspect`, `coverage`, `diff`, `bench` and `solve preflop` write
+  text for people, and so do the study commands `evaluate`, `range`,
+  `report` and `sample`. With `--json` or `--pretty` they write JSON like
+  the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
@@ -1154,19 +1152,6 @@ reisko evaluate packs/button.pack --flop Ks7d4c --hand AhAd --line check,bet:40 
 # A decision of the turn, against a solve that is made now.
 reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
     --turn 2h --turn-line check
-## `reisko bench`
-
-Measures speed and memory on this machine.
-
-```sh
-# Less than a minute.
-reisko bench --quick
-
-# The river and the turn, solved to the target on one thread.
-reisko bench --case river --case turn --threads 1
-
-# All cases, with room for the flop.
-reisko bench --memory-limit 4GiB --json
 ```
 
 | Argument | Default | Meaning |
@@ -1448,6 +1433,24 @@ a line that ends the betting of the flop, leads to no decision. The command
 then fails with the exit status 1 and the reason, as it would find no spot.
 A smallest gap above the largest gap is an error of the command line, with
 the exit status 2.
+
+## `reisko bench`
+
+Measures speed and memory on this machine.
+
+```sh
+# Less than a minute.
+reisko bench --quick
+
+# The river and the turn, solved to the target on one thread.
+reisko bench --case river --case turn --threads 1
+
+# All cases, with room for the flop.
+reisko bench --memory-limit 4GiB --json
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
 | `--quick` | off | Time a few iterations of the turn and the flop instead of solving them. |
 | `--case <CASE>` | all | A case to run: `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a subgame. |
@@ -2181,7 +2184,6 @@ A decision:
 | `missed` | The flops above the target, in the order of the job. |
 
 ### Evaluate
-### Bench
 
 ```json
 {
@@ -2435,6 +2437,12 @@ The kind is `decision_report`. The kind `report` is that of the
 | `spots[].node`, `.player` | The node of the decision in the betting tree, and who acts. |
 | `spots[].gap` | The gap between the values of the two best actions for the hand, as a share of the pot at the decision. `null` for a decision with one action. |
 | `spots[].arguments` | The spot as arguments of `evaluate`. |
+
+### Bench
+
+```json
+{
+  "schema": 1,
   "kind": "bench",
   "version": "0.1.0",
   "quick": true,

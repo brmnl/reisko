@@ -23,8 +23,8 @@ pub(crate) const MAX_DEALS: i64 = 1_000_000;
 /// Reisko GTO Solver: a No-Limit Hold'em solver
 ///
 /// Results are written to standard output as JSON. The commands that check,
-/// show and study packs, and solve preflop, write text unless --json is
-/// given. Messages and progress are written to standard error.
+/// show and study packs, bench and solve preflop write text unless --json
+/// is given. Messages and progress are written to standard error.
 ///
 /// The exit status is 0 on success, 1 if a spot or a job cannot be solved
 /// as given, a file cannot be read or written or a pack is not valid, and 2
