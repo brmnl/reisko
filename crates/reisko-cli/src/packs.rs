@@ -16,7 +16,32 @@ use serde_json::Value;
 
 use crate::error::CliError;
 use crate::generate::{Report, report_path};
-use crate::work::shown;
+use crate::work::{flop_name, shown};
+
+/// The longest piece of the content of a file that a message quotes.
+pub(crate) const MAX_QUOTE_CHARS: usize = 200;
+
+/// Returns at most [`MAX_QUOTE_CHARS`] characters of a text that comes from
+/// a file, for a message.
+pub(crate) fn quoted(text: &str) -> String {
+    text.chars().take(MAX_QUOTE_CHARS).collect()
+}
+
+/// The reason for a block that is stored in a form that this version does
+/// not read.
+pub(crate) const UNREADABLE: &str = "the block is stored in an encoding that this version does \
+                                     not read";
+
+/// Returns the first entry of an index whose block is stored in an encoding
+/// that this version does not read. Such a block cannot be decoded, and its
+/// bytes must not be stored again as if they were plain.
+pub(crate) fn unreadable<'a>(
+    entries: impl IntoIterator<Item = &'a IndexEntry>,
+) -> Option<&'a IndexEntry> {
+    entries
+        .into_iter()
+        .find(|entry| !entry.encoding().is_known())
+}
 
 /// Returns the error of a pack that cannot be used.
 pub(crate) fn rejected(path: &Path, reason: impl Into<String>) -> CliError {
@@ -105,6 +130,85 @@ pub(crate) fn read_report(pack: &Path) -> Result<Option<Report>, String> {
         return Err(format!("{} is not a report of this version", shown(&path)));
     }
     Ok(Some(report))
+}
+
+/// Checks that a report agrees with the job and the manifest of its pack:
+/// the job, the date and the version of the solver, the flops, and for
+/// every flop the exploitability, whether the target was reached and the
+/// iterations. `shares` holds the flops of the pack, each with the
+/// exploitability that the manifest states.
+///
+/// Returns what is wrong, each with its flop if it is about one.
+pub(crate) fn report_problems(
+    report: &Report,
+    job: &Job,
+    info: &PackInfo,
+    shares: &[([Card; 3], f64)],
+) -> Vec<(Option<[Card; 3]>, String)> {
+    let mut problems = Vec::new();
+    let options = job.solve_options();
+    let same_job = report.job == job.name()
+        && report.target.to_bits() == options.target().to_bits()
+        && report.max_iterations == options.max_iterations();
+    if !same_job {
+        let reason = String::from("the report is of another job than the manifest");
+        problems.push((None, reason));
+    }
+    for (what, reported, stated) in [
+        ("date", &report.generated, info.generated()),
+        (
+            "solver version",
+            &report.solver_version,
+            info.solver_version(),
+        ),
+    ] {
+        if reported != stated {
+            let reason = format!(
+                "the report states the {what} {}, and the manifest states {}",
+                quoted(reported),
+                quoted(stated)
+            );
+            problems.push((None, reason));
+        }
+    }
+    if report.flops.len() != shares.len() {
+        let reason = format!(
+            "the report lists {} flops, and the pack holds {}",
+            report.flops.len(),
+            shares.len()
+        );
+        problems.push((None, reason));
+    }
+    for (flop, share) in shares {
+        let name = flop_name(*flop);
+        let Some(reported) = report.flops.iter().find(|reported| reported.flop == name) else {
+            let reason = String::from("the report does not list the flop");
+            problems.push((Some(*flop), reason));
+            continue;
+        };
+        if reported.exploitability_share.to_bits() != share.to_bits() {
+            let reason = format!(
+                "the report states an exploitability of {} and the manifest states {}",
+                reported.exploitability_share, share
+            );
+            problems.push((Some(*flop), reason));
+        }
+        if reported.converged != (*share <= options.target()) {
+            let reason = String::from(
+                "the report does not say the same as the manifest about reaching the target",
+            );
+            problems.push((Some(*flop), reason));
+        }
+        if reported.iterations > options.max_iterations() {
+            let reason = format!(
+                "the report states {} iterations, and the limit of the job is {}",
+                reported.iterations,
+                options.max_iterations()
+            );
+            problems.push((Some(*flop), reason));
+        }
+    }
+    problems
 }
 
 /// An action as a result names it.

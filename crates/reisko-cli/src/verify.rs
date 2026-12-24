@@ -18,6 +18,11 @@
 //!    stored. The stored numbers must be within the error of the
 //!    quantization of them, and the exploitability and the iterations must
 //!    be those that the manifest and the report state.
+//!
+//! The job comes from the manifest of the pack, so it does not decide how
+//! long this command runs or how much memory it takes: a job that allows
+//! more iterations than `--max-iterations`, or a flop that needs more than
+//! `--memory-limit`, is a problem, and no flop is solved again.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,16 +30,19 @@ use std::io::{self, Write};
 
 use reisko_cards::Card;
 use reisko_cli::Job;
+use reisko_job::DecisionTable;
 use reisko_store::{BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, ValueBlock, hands};
 use serde::Serialize;
 
 use crate::SCHEMA;
 use crate::cli::VerifyArgs;
 use crate::error::CliError;
-use crate::estimate::precision;
 use crate::flops::sample;
-use crate::generate::{Report, Table, report_path, solve_tables, threads};
-use crate::packs::{by_flop, flop_cards, flop_decisions, job_of, line, percent, read_report};
+use crate::generate::{Report, report_path, solve, threads};
+use crate::packs::{
+    UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, line, percent, read_report,
+    report_problems,
+};
 use crate::work::{SOLVER_VERSION, flop_name, shown};
 
 /// The largest number of problems that a result lists.
@@ -233,7 +241,9 @@ fn check(
     };
     if let Some(report) = &report {
         output.report = Some(shown(&report_path(&args.pack)));
-        check_report(report, job, &shares, problems);
+        for (flop, reason) in report_problems(report, job, info, &shares) {
+            problems.add("report", flop, None, reason);
+        }
     }
 
     let missed: Vec<[Card; 3]> = shares
@@ -296,6 +306,12 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
             );
             problems.add("blocks", Some(flop), None, reason);
         }
+        // The pack parser checks the bytes of a block and not its encoding.
+        // A reader skips a block in an encoding that it does not know.
+        for entry in entries.iter().filter(|entry| !entry.encoding().is_known()) {
+            let node = Some(entry.key().node());
+            problems.add("blocks", Some(flop), node, String::from(UNREADABLE));
+        }
         for decision in &decisions {
             let node = u32::try_from(decision.node).unwrap_or(u32::MAX);
             let actions = decision.actions.len();
@@ -309,7 +325,7 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
                 let block = FrequencyBlock::parse(bytes).map_err(|error| error.to_string())?;
                 let shaped = block.actions() == actions
                     && block.hands() == HANDS_PER_FLOP
-                    && block.precision() == precision(job.frequency_bits());
+                    && block.precision() == job.frequency_precision();
                 if !shaped {
                     return Err(String::from("the block does not have the shape of the job"));
                 }
@@ -330,7 +346,7 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
                 let block = ValueBlock::parse(bytes).map_err(|error| error.to_string())?;
                 let shaped = block.columns() == actions
                     && block.hands() == HANDS_PER_FLOP
-                    && block.precision() == precision(job.value_bits());
+                    && block.precision() == job.value_precision();
                 if !shaped {
                     return Err(String::from("the block does not have the shape of the job"));
                 }
@@ -359,74 +375,26 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
         .map(|flop| flop_name(*flop))
         .collect();
     if !missing.is_empty() {
-        let shown: Vec<&str> = missing.iter().take(10).map(String::as_str).collect();
-        let more = if missing.len() > shown.len() {
-            ", ..."
-        } else {
-            ""
-        };
-        let reason = format!(
-            "{} of the {} flops of the job are missing: {}{more}",
-            missing.len(),
-            job.flops().len(),
-            shown.join(", ")
-        );
-        problems.add("blocks", None, None, reason);
+        problems.add("blocks", None, None, missing_flops(&missing, job));
     }
     sound
 }
 
-/// Checks that a report agrees with the job and the manifest of its pack.
-fn check_report(report: &Report, job: &Job, shares: &[([Card; 3], f64)], problems: &mut Problems) {
-    let options = job.solve_options();
-    let same_job = report.job == job.name()
-        && report.target.to_bits() == options.target().to_bits()
-        && report.max_iterations == options.max_iterations();
-    if !same_job {
-        let reason = String::from("the report is of another job than the manifest");
-        problems.add("report", None, None, reason);
-    }
-    if report.flops.len() != shares.len() {
-        let reason = format!(
-            "the report lists {} flops, and the pack holds {}",
-            report.flops.len(),
-            shares.len()
-        );
-        problems.add("report", None, None, reason);
-    }
-    for (flop, share) in shares {
-        let name = flop_name(*flop);
-        let Some(reported) = report.flops.iter().find(|reported| reported.flop == name) else {
-            problems.add(
-                "report",
-                Some(*flop),
-                None,
-                String::from("the report does not list the flop"),
-            );
-            continue;
-        };
-        if reported.exploitability_share.to_bits() != share.to_bits() {
-            let reason = format!(
-                "the report states an exploitability of {} and the manifest states {}",
-                reported.exploitability_share, share
-            );
-            problems.add("report", Some(*flop), None, reason);
-        }
-        if reported.converged != (*share <= options.target()) {
-            let reason = String::from(
-                "the report does not say the same as the manifest about reaching the target",
-            );
-            problems.add("report", Some(*flop), None, reason);
-        }
-        if reported.iterations > options.max_iterations() {
-            let reason = format!(
-                "the report states {} iterations, and the limit of the job is {}",
-                reported.iterations,
-                options.max_iterations()
-            );
-            problems.add("report", Some(*flop), None, reason);
-        }
-    }
+/// Names the flops of a job that a pack does not hold, the first ten of
+/// them by name.
+fn missing_flops(missing: &[String], job: &Job) -> String {
+    let shown: Vec<&str> = missing.iter().take(10).map(String::as_str).collect();
+    let more = if missing.len() > shown.len() {
+        ", ..."
+    } else {
+        ""
+    };
+    format!(
+        "{} of the {} flops of the job are missing: {}{more}",
+        missing.len(),
+        job.flops().len(),
+        shown.join(", ")
+    )
 }
 
 /// Solves a sample of the flops again and compares the stored numbers with
@@ -453,6 +421,9 @@ fn check_accuracy(
     }
     let threads = threads(args.threads);
     let sampled = sample(sound, count, args.seed);
+    if !within_limits(args, job, &sampled, problems) {
+        return None;
+    }
     let mut flops = Vec::with_capacity(sampled.len());
     for (index, flop) in sampled.iter().enumerate() {
         // A solve can take long. This says that the command is at work.
@@ -463,7 +434,7 @@ fn check_accuracy(
             sampled.len(),
             flop_name(*flop)
         );
-        let (tables, outcome) = match solve_tables(job, *flop, threads) {
+        let solved = match solve(job, *flop, threads) {
             Ok(solved) => solved,
             Err(error) => {
                 problems.add("accuracy", Some(*flop), None, error.to_string());
@@ -472,38 +443,39 @@ fn check_accuracy(
         };
         let before = problems.count;
         let stated = info.exploitability(flop.map(Card::id));
-        if stated.map(f64::to_bits) != Some(outcome.share.to_bits()) {
+        if stated.map(f64::to_bits) != Some(solved.exploitability_share().to_bits()) {
             let reason = format!(
                 "the manifest states an exploitability of {} of the pot, and the solve reaches \
                  {}",
                 stated.map_or_else(|| String::from("nothing"), percent),
-                percent(outcome.share)
+                percent(solved.exploitability_share())
             );
             problems.add("accuracy", Some(*flop), None, reason);
         }
         let name = flop_name(*flop);
         let reported = report.and_then(|report| report.flops.iter().find(|flop| flop.flop == name));
         if let Some(reported) = reported
-            && (reported.iterations != outcome.iterations
-                || reported.converged != outcome.converged)
+            && (reported.iterations != solved.iterations()
+                || reported.converged != solved.converged())
         {
             let reason = format!(
                 "the report states {} iterations, and the solve takes {}",
-                reported.iterations, outcome.iterations
+                reported.iterations,
+                solved.iterations()
             );
             problems.add("accuracy", Some(*flop), None, reason);
         }
         let mut accuracy = FlopAccuracy {
             flop: name,
-            iterations: outcome.iterations,
-            exploitability_share: outcome.share,
+            iterations: solved.iterations(),
+            exploitability_share: solved.exploitability_share(),
             largest_frequency_difference: 0.0,
             frequency_bound: 0.0,
             largest_value_difference: 0.0,
             value_bound: 0.0,
             accurate: false,
         };
-        for table in &tables {
+        for table in solved.tables() {
             compare(pack, job, *flop, table, &mut accuracy, problems);
         }
         accuracy.accurate = problems.count == before;
@@ -518,18 +490,62 @@ fn check_accuracy(
     })
 }
 
+/// Checks that solving the sampled flops again stays within the limits of
+/// this command. The job comes from the manifest of the pack, so its own
+/// limits do not count here. Returns `false`, with the problems added, if a
+/// limit would be passed. Nothing is solved then.
+fn within_limits(
+    args: &VerifyArgs,
+    job: &Job,
+    sampled: &[[Card; 3]],
+    problems: &mut Problems,
+) -> bool {
+    let before = problems.count;
+    let iterations = job.solve_options().max_iterations();
+    if iterations > args.max_iterations {
+        let reason = format!(
+            "the job of the pack allows {iterations} iterations for a flop, above the limit of \
+             {}; give a higher limit with --max-iterations to solve its flops again, or --sample \
+             0 to leave this check out",
+            args.max_iterations
+        );
+        problems.add("accuracy", None, None, reason);
+    }
+    // The memory check of `generate`, with the limit of this command: the
+    // bound of a flop first, and its exact number only if the bound is
+    // above the limit.
+    for flop in sampled {
+        if job.memory_bound(*flop) <= args.memory_limit {
+            continue;
+        }
+        let reason = match job.subgame(*flop) {
+            Ok(subgame) if subgame.memory_bytes() <= args.memory_limit => continue,
+            Ok(subgame) => format!(
+                "the solve of the flop needs {} bytes, above the limit of {} bytes; give a \
+                 higher limit with --memory-limit to solve it again, or --sample 0 to leave \
+                 this check out",
+                subgame.memory_bytes(),
+                args.memory_limit
+            ),
+            Err(error) => error.to_string(),
+        };
+        problems.add("accuracy", Some(*flop), None, reason);
+    }
+    problems.count == before
+}
+
 /// Compares the stored blocks of one decision with the solved numbers.
 fn compare(
     pack: &Pack<'_>,
     job: &Job,
     flop: [Card; 3],
-    table: &Table,
+    table: &DecisionTable,
     accuracy: &mut FlopAccuracy,
     problems: &mut Problems,
 ) {
     let ids = flop.map(Card::id);
     let stored = |kind| {
-        Key::new(ids, table.node, kind)
+        Key::new(ids, table.node(), kind)
             .ok()
             .and_then(|key| pack.block(&key))
     };
@@ -542,20 +558,21 @@ fn compare(
     // The blocks were checked before, so they are there and decode.
     let (Some(frequencies), Some(values)) = (frequencies, values) else {
         let reason = String::from("the blocks of the decision cannot be read");
-        problems.add("accuracy", Some(flop), Some(table.node), reason);
+        problems.add("accuracy", Some(flop), Some(table.node()), reason);
         return;
     };
 
     // A frequency is within a part of a step of the frequency that was
     // encoded. A value is within half a step of the range of its block.
-    let frequency_bound = precision(job.frequency_bits()).frequency_error(table.actions) + 1e-12;
-    let low = table.values.iter().copied().fold(f64::INFINITY, f64::min);
+    let actions = table.actions().len();
+    let frequency_bound = job.frequency_precision().frequency_error(actions) + 1e-12;
+    let low = table.values().iter().copied().fold(f64::INFINITY, f64::min);
     let high = table
-        .values
+        .values()
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    let value_bound = precision(job.value_bits()).value_error() * (high - low) + 1e-9;
+    let value_bound = job.value_precision().value_error() * (high - low) + 1e-9;
     accuracy.frequency_bound = accuracy.frequency_bound.max(frequency_bound);
     accuracy.value_bound = accuracy.value_bound.max(value_bound);
 
@@ -563,10 +580,10 @@ fn compare(
         (
             "frequency",
             &frequencies,
-            &table.frequencies,
+            table.frequencies(),
             frequency_bound,
         ),
-        ("value", &values, &table.values, value_bound),
+        ("value", &values, table.values(), value_bound),
     ];
     for (name, stored, solved, bound) in kinds {
         let mut largest = (0.0_f64, 0_usize);
@@ -584,7 +601,7 @@ fn compare(
             accuracy.largest_value_difference = accuracy.largest_value_difference.max(largest.0);
         }
         if different || largest.0.is_nan() || largest.0 > bound {
-            let (hand, action) = (largest.1 / table.actions, largest.1 % table.actions);
+            let (hand, action) = (largest.1 / actions, largest.1 % actions);
             let cards = hands(ids)
                 .and_then(|hands| hands.get(hand).copied())
                 .and_then(|[first, second]| Some((Card::from_id(first)?, Card::from_id(second)?)));
@@ -597,7 +614,7 @@ fn compare(
                 solved.get(largest.1).copied().unwrap_or(f64::NAN),
                 largest.0
             );
-            problems.add("accuracy", Some(flop), Some(table.node), reason);
+            problems.add("accuracy", Some(flop), Some(table.node()), reason);
         }
     }
 }

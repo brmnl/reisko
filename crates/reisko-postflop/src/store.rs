@@ -15,8 +15,18 @@ pub enum Storage {
     ///
     /// A regret is stored as a 16-bit float: a sign, 6 bits for the exponent
     /// and 9 bits for the mantissa. It is within 0.2 percent of the number
-    /// that was computed. Numbers below about one billionth of a chip become
-    /// 0, and numbers above about 8 billion chips are capped.
+    /// that was computed. Numbers below about one billionth become 0, and
+    /// numbers above about 8 billion are capped.
+    ///
+    /// These limits are fixed, and the stored numbers grow with the pot: a
+    /// regret is a number of chips times the weights of the hands of the
+    /// other player. The solver scales the weights of each range by a
+    /// power of two, so that the largest one is near 1, whatever the scale
+    /// of the range that was given. Compact storage is then made for pots
+    /// up to a few million chips. With a pot of a hundred million chips,
+    /// numbers fall outside the limits, and the solve ends far from the
+    /// equilibrium without an error. Full storage has no such limit in
+    /// practice.
     ///
     /// The average strategy of a hand is stored as the share of each action
     /// in steps of 1/65,535, with one 16-bit float per hand for the weight

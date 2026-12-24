@@ -13,6 +13,10 @@ readme.workspace = true
 [[bin]]
 name = "reisko"
 path = "src/main.rs"
+# The command has the name of the crate `reisko`, and the documentation of
+# both would be written to the same directory. The command is described in
+# docs/CLI.md and by `--help`.
+doc = false
 
 [dependencies]
 clap = { workspace = true }
@@ -34,6 +38,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The tests change a pack byte by byte and make its content hash fit again.
+sha2 = { workspace = true }
 
 [lints]
 workspace = true
