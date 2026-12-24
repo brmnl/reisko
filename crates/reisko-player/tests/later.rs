@@ -5,14 +5,17 @@
 #[path = "../../reisko-study/tests/common/mod.rs"]
 mod common;
 
-use common::{JOB_WITH_TURN_BETS, TestResult, job_with_river_bets, renamed, written_from};
+use common::{
+    JOB_WITH_TURN_BETS, TestResult, generated, job_with_river_bets, job_with_turn_values, renamed,
+    written_from,
+};
 use reisko_cards::{Card, SuitPermutation};
 use reisko_player::{Choice, Played, Player, Profile};
 use reisko_postflop::SolveOptions;
 use reisko_reader::PackReader;
 use reisko_study::{
-    Evaluated, Group, HandCategory, LaterSpot, Library, LiveOptions, NotCovered, StudyError,
-    TurnSolve,
+    Evaluated, Group, HandCategory, LaterSpot, Library, LiveOptions, NotCovered, ReferenceKind,
+    StudyError, TurnSolve,
 };
 use reisko_tree::{Action, Position};
 
@@ -78,6 +81,8 @@ fn the_player_follows_the_live_solve_on_the_turn_and_the_river() -> TestResult {
         let choice = choice.chosen().ok_or("the spot is covered")?;
         assert_eq!(choice.actions(), [Check, Bet(50)]);
         assert_eq!(choice.reference(), &frequencies[..]);
+        // The pack of this job holds no values for a safe re-solve.
+        assert_eq!(choice.reference_kind(), ReferenceKind::LiveSolve);
         assert_eq!(choice.frequencies(), &frequencies[..]);
         assert_eq!((choice.line(), choice.mapped()), (&[][..], &[][..]));
         counts[choice.index()] += 1;
@@ -308,6 +313,39 @@ fn the_player_draws_the_same_actions_for_a_renamed_deal() -> TestResult {
         let second = solve(permutation)?.covered().ok_or("the line is covered")?;
         assert_eq!(second.board(), renamed(permutation, first.board()));
         assert!(played(&second, permutation)? == expected, "{permutation:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_choice_states_the_kind_of_the_live_solve() -> TestResult {
+    // A pack with the values at the start of the turn.
+    let (path, _) = generated("player-safe", &job_with_turn_values()?)?;
+    let library = Library::new(PackReader::open(&path)?)?;
+    let options = LiveOptions::new()
+        .with_solve_options(SolveOptions::new().with_target(0.0).with_max_iterations(40));
+    let flop = cards(["Ks", "7d", "4c"])?;
+    let turn: Card = "2h".parse()?;
+    let player = Player::new(5);
+    for (options, kind) in [
+        (options, ReferenceKind::SafeResolve),
+        (options.with_ranges_only(true), ReferenceKind::LiveSolve),
+    ] {
+        let solve = library
+            .solve_turn(flop, &[Check, Check], turn, &options, |_| false)?
+            .covered()
+            .ok_or("the line is covered")?;
+        assert_eq!(solve.kind(), kind);
+        let (hand, _) = solve.hands(Position::OutOfPosition)[0];
+        let choice = player.act_later(&solve, hand, &[], None, 1)?;
+        let choice = choice.chosen().ok_or("the spot is covered")?;
+        assert_eq!(choice.reference_kind(), kind);
+        // On the river too.
+        let river: Card = "9s".parse()?;
+        let line = (river, &[][..]);
+        let later = player.act_later(&solve, hand, &[Check, Check], Some(line), 1)?;
+        let later = later.chosen().ok_or("the spot is covered")?;
+        assert_eq!(later.reference_kind(), kind);
     }
     Ok(())
 }

@@ -139,6 +139,43 @@ pub(crate) fn written(name: &str) -> Result<Written, Box<dyn std::error::Error>>
     written_from(name, JOB)
 }
 
+/// Solves a job as the command `generate` does and writes its pack: every
+/// block of every flop, with the values at the start of the turn if the
+/// job asks for them. Returns the path of the pack and the job.
+pub(crate) fn generated(
+    name: &str,
+    job: &str,
+) -> Result<(PathBuf, Job), Box<dyn std::error::Error>> {
+    let job = Job::parse(job)?;
+    let mut writer = PackWriter::new();
+    let mut info = PackInfo::new("0.1.0", "2026-12-24")
+        .with_settings(job.to_value())
+        .with_license(job.license())
+        .with_origin(job.generated_by(), "job.json");
+    for &flop in job.flops() {
+        let solved = job.solve_flop(flop, 1)?;
+        info = info.with_exploitability(flop.map(Card::id), solved.exploitability_share());
+        for (key, block) in solved.blocks()? {
+            writer.add(key, block)?;
+        }
+    }
+    let path = path(name);
+    write(&path, &writer.finish(&info)?)?;
+    Ok((path, job))
+}
+
+/// The job with a bet size on the turn, with a second flop of two suits
+/// and with the values for a safe re-solve of the turn.
+pub(crate) fn job_with_turn_values() -> Result<String, String> {
+    let (flops, bits) = ("\"flops\": [\"Ks 7d 4c\"]", "\"value_bits\": 16 }");
+    if !JOB_WITH_TURN_BETS.contains(flops) || !JOB_WITH_TURN_BETS.contains(bits) {
+        return Err(String::from("the job has another form"));
+    }
+    Ok(JOB_WITH_TURN_BETS
+        .replace(flops, "\"flops\": [\"Ks 7d 4c\", \"Ks 7s 4c\"]")
+        .replace(bits, "\"value_bits\": 16, \"turn_values\": true }"))
+}
+
 /// Solves a job and writes its pack. See [`written`].
 pub(crate) fn written_from(name: &str, job: &str) -> Result<Written, Box<dyn std::error::Error>> {
     let job = Job::parse(job)?;

@@ -42,6 +42,9 @@ pub(crate) struct ManifestView {
     content: Content,
     flops: usize,
     blocks: usize,
+    /// Whether the pack carries the values for a safe re-solve of the turn,
+    /// as its job says.
+    turn_values: bool,
     exploitability_share: Option<Shares>,
     /// The job that made the pack, with every default filled in.
     job: Job,
@@ -153,6 +156,7 @@ fn manifest(pack: &Opened) -> ManifestView {
         },
         flops: pack.flops().len(),
         blocks: pack.reader.entries().len(),
+        turn_values: pack.job.turn_values(),
         exploitability_share: (!shares.is_empty()).then(|| Shares {
             target,
             worst: shares.iter().copied().fold(0.0, f64::max),
@@ -367,6 +371,17 @@ impl ManifestView {
         line(
             &mut text,
             format_args!("content: {} blocks of {} flops", self.blocks, self.flops),
+        );
+        line(
+            &mut text,
+            format_args!(
+                "values for a safe re-solve of the turn: {}",
+                if self.turn_values {
+                    "stored"
+                } else {
+                    "not stored"
+                }
+            ),
         );
         if let Some(shares) = &self.exploitability_share {
             line(

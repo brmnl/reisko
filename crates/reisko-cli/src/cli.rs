@@ -189,9 +189,12 @@ pub(crate) enum Command {
     /// size of the tree, and the result says so.
     ///
     /// With --turn the decision is on the turn or the river. A pack holds
-    /// the decisions of the flop, so the rest of the hand is solved now, from
-    /// the ranges that the stored strategy brings to the turn. The result
-    /// then names its reference a live solve. It is not a safe re-solve.
+    /// the decisions of the flop, so the rest of the hand is solved now, for
+    /// the ranges that the stored strategy brings to the turn. If the pack
+    /// holds the values of the hands at the start of the turn, this is a safe
+    /// re-solve. If not, or with --from-ranges, it is a solve from the ranges
+    /// alone, which is not a safe re-solve. The result names the kind of its
+    /// reference.
     #[command(verbatim_doc_comment)]
     Evaluate(Box<EvaluateArgs>),
     /// Show the range of the player who acts at a decision of a flop
@@ -1521,6 +1524,10 @@ pub(crate) struct EvaluateArgs {
     /// Largest memory of the live solve, such as 512MiB [default: 1GiB]
     #[arg(long, value_name = "SIZE", requires = "turn", value_parser = parse::memory)]
     pub(crate) memory_limit: Option<u64>,
+
+    /// Solve the turn from the ranges alone, without the values of the pack
+    #[arg(long, requires = "turn")]
+    pub(crate) from_ranges: bool,
 
     /// The form of the output.
     #[command(flatten)]

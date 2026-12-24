@@ -605,3 +605,126 @@ fn errors_have_messages() -> TestResult {
     );
     Ok(())
 }
+
+/// The value that the test below writes for a hand, a column and a side.
+fn written_turn_value(position: usize, column: usize) -> f64 {
+    let step = u16::try_from((position * 13 + column * 7) % 1_000).unwrap_or(0);
+    f64::from(step) / 10.0 - 40.0
+}
+
+#[test]
+fn the_values_at_the_start_of_the_turn_are_looked_up_for_a_hand_and_a_turn_card() -> TestResult {
+    use reisko_store::{HANDS_PER_FLOP, TURN_CARDS, TURN_VALUE_COLUMNS, ValueBlock, turn_index};
+
+    // A pack with the values after one line of one flop, and nothing else.
+    let canonical = flop(FLOPS[0])?;
+    let stored = ids(canonical);
+    let values: Vec<f64> = (0..HANDS_PER_FLOP)
+        .flat_map(|position| {
+            (0..TURN_VALUE_COLUMNS).map(move |column| written_turn_value(position, column))
+        })
+        .collect();
+    let block = ValueBlock::encode(&values, TURN_VALUE_COLUMNS, Precision::Bits16)?;
+    let mut writer = PackWriter::new();
+    writer.add(Key::new(stored, 7, BlockKind::TURN_VALUES)?, block)?;
+    // A block of the kind with the shape of another kind.
+    let narrow = ValueBlock::encode(&vec![0.0; HANDS_PER_FLOP * 3], 3, Precision::Bits16)?;
+    writer.add(Key::new(stored, 8, BlockKind::TURN_VALUES)?, narrow)?;
+    let info = PackInfo::new("0.1.0", "2026-12-24")
+        .with_license("CC-BY-4.0")
+        .with_origin("Example Lab", "job.json")
+        .with_exploitability(stored, 0.003);
+    let file = TempFile::new("turn-values", &writer.finish(&info)?)?;
+    let reader = PackReader::open(file.path())?;
+    let bound = 100.0 * Precision::Bits16.value_error() * 1.000_001;
+
+    // On the canonical flop: the two values of the hand for the turn card,
+    // for the player out of position and for the player in position.
+    let all = hands(stored).ok_or("the hands of the flop")?;
+    let mut looked_up = 0;
+    for (position, held) in all.iter().enumerate().step_by(37) {
+        let held = cards(*held)?;
+        for turn in (0..52).filter_map(Card::from_id).step_by(5) {
+            if canonical.contains(&turn) || held.contains(&turn) {
+                continue;
+            }
+            let column = turn_index(stored, turn.id()).ok_or("a turn card")?;
+            let found = reader.turn_values(canonical, 7, turn, held)?;
+            let Lookup::Found([first, second]) = found else {
+                return Err("the pack holds the values".into());
+            };
+            assert!((first - written_turn_value(position, column)).abs() <= bound);
+            let other = written_turn_value(position, TURN_CARDS + column);
+            assert!((second - other).abs() <= bound);
+            assert!((first - second).abs() > 1e-6);
+            looked_up += 1;
+        }
+    }
+    assert!(looked_up > 200, "{looked_up}");
+
+    // With other suits: the flop, the hand and the turn card are renamed
+    // together, and the lookup gives the values of the canonical cards.
+    let renamed = |card: Card, permutation: &SuitPermutation| permutation.apply(card);
+    let held = hand("Ah Qd")?;
+    let turn: Card = "9s".parse()?;
+    let expected = reader.turn_values(canonical, 7, turn, held)?;
+    assert!(expected.is_found());
+    let mut renamings = 0;
+    for permutation in SuitPermutation::ALL {
+        let actual = canonical.map(|card| renamed(card, &permutation));
+        let found = reader.turn_values(
+            actual,
+            7,
+            renamed(turn, &permutation),
+            held.map(|card| renamed(card, &permutation)),
+        )?;
+        assert_eq!(found, expected);
+        renamings += 1;
+    }
+    assert_eq!(renamings, 24);
+
+    // What the pack does not hold, and cards that do not fit.
+    assert_eq!(
+        reader.turn_values(canonical, 9, turn, held)?,
+        Lookup::NotCovered
+    );
+    let on_the_flop = reader.turn_values(canonical, 7, canonical[0], held);
+    assert!(matches!(on_the_flop, Err(ReaderError::InvalidCards)));
+    let in_the_hand = reader.turn_values(canonical, 7, held[0], held);
+    assert!(matches!(in_the_hand, Err(ReaderError::InvalidCards)));
+    // A block of the kind with another number of values for a hand.
+    let narrow = reader.turn_values(canonical, 8, turn, held);
+    assert!(
+        matches!(narrow, Err(ReaderError::TurnValues(3))),
+        "{narrow:?}"
+    );
+    let key = Key::new(stored, 8, BlockKind::TURN_VALUES)?;
+    assert!(matches!(
+        reader.block(&key),
+        Err(ReaderError::TurnValues(3))
+    ));
+    assert_eq!(
+        ReaderError::TurnValues(3).to_string(),
+        "a block of values at the start of the turn has 3 values for a hand, and the kind has 98"
+    );
+
+    // Several hands with one read give what the single lookups give.
+    let several = [hand("Ah Qd")?, hand("3c 3s")?, hand("Td 9d")?];
+    let Lookup::Found(together) = reader.turn_values_of(canonical, 7, turn, &several)? else {
+        return Err("the pack holds the values".into());
+    };
+    assert_eq!(together.len(), 3);
+    for (held, pair) in several.iter().zip(&together) {
+        assert_eq!(
+            reader.turn_values(canonical, 7, turn, *held)?,
+            Lookup::Found(*pair)
+        );
+    }
+    assert_ne!(together[0], together[1]);
+    let none = reader.turn_values_of(canonical, 7, turn, &[])?;
+    assert_eq!(none, Lookup::Found(Vec::new()));
+    let with_the_turn = [hand("Ah Qd")?, [turn, canonical[0]]];
+    let invalid = reader.turn_values_of(canonical, 7, turn, &with_the_turn);
+    assert!(matches!(invalid, Err(ReaderError::InvalidCards)));
+    Ok(())
+}

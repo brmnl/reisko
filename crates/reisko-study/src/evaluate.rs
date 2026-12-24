@@ -281,8 +281,16 @@ pub enum ReferenceKind {
     /// A solve of the turn and the river that was made on request, from
     /// the ranges that a stored strategy brings to the turn. It is not a
     /// safe re-solve: the ranges are taken as given, without the values
-    /// that the stored solution had for them.
+    /// that the stored solution had for them. Nothing bounds how much the
+    /// strategy can be exploited after the stored strategy of the flop.
     LiveSolve,
+    /// A safe re-solve of the turn and the river that was made on
+    /// request, with the values that the pack holds for the hands at the
+    /// start of the turn. Played after the stored strategy of the flop,
+    /// the strategy of each player cannot be exploited more than the
+    /// stored solution, up to the accuracy of the re-solve and of the
+    /// stored numbers. See [`TurnSolve`](crate::TurnSolve).
+    SafeResolve,
     /// A live solve in which one or more decisions were fixed to a
     /// declared strategy. The frequencies and the values are those of
     /// play around that strategy, not of an equilibrium, and the
@@ -314,6 +322,13 @@ impl Reference {
     /// the pot at its start: the start of the flop for a stored solution
     /// and the start of the turn for a live solve. It is `None` if the
     /// manifest of the pack does not state it.
+    ///
+    /// A safe re-solve is two solves, one for the strategy of each
+    /// player, each in a game in which the other player may end the hand
+    /// for a stored value. The number is the larger exploitability of the
+    /// two, each in its own game. It says how accurate the re-solve is,
+    /// and it is not the exploitability of the two strategies against each
+    /// other from the ranges at the start of the turn.
     #[must_use]
     pub const fn exploitability_share(&self) -> Option<f64> {
         self.exploitability_share

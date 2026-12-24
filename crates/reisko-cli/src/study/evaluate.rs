@@ -184,6 +184,7 @@ pub(crate) fn evaluate(args: &EvaluateArgs) -> Result<EvaluateOutput, CliError> 
             if let Some(limit) = args.memory_limit {
                 options = options.with_memory_limit(limit);
             }
+            options = options.with_ranges_only(args.from_ranges);
             // The command has no time limit, so the solve is never stopped.
             let solved = library
                 .solve_turn(args.flop.0, &flop.actions, turn, &options, |_| false)
@@ -353,6 +354,7 @@ fn view(evaluation: &Evaluation, live: Live) -> EvaluationView {
             kind: match reference.kind() {
                 ReferenceKind::Stored => "stored",
                 ReferenceKind::LiveSolve => "live_solve",
+                ReferenceKind::SafeResolve => "safe_resolve",
                 // The library can name more kinds in a later version.
                 _ => "other",
             },
@@ -487,8 +489,12 @@ impl EvaluationView {
         );
         let source = match (reference.iterations, reference.converged) {
             (Some(iterations), Some(converged)) => format!(
-                "a live solve from ranges, not a safe re-solve, {iterations} iterations, target \
-                 {}",
+                "{}, {iterations} iterations, target {}",
+                if reference.kind == "safe_resolve" {
+                    "a safe re-solve with the values of the pack"
+                } else {
+                    "a live solve from ranges, not a safe re-solve"
+                },
                 if converged { "reached" } else { "missed" }
             ),
             _ => String::from("the stored solution"),

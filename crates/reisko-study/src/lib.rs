@@ -32,11 +32,15 @@
 //! The crate never answers with a nearby spot instead.
 //!
 //! Decisions of the turn and the river are evaluated against a live solve:
-//! [`Library::solve_turn`] solves the rest of the hand from the ranges that
-//! the stored strategy brings to the turn. See [`TurnSolve`] for what such
-//! a solve is and is not. A live solve runs in a canonical order of the
-//! suits, so a spot and the same spot with its suits renamed give the same
-//! bits.
+//! [`Library::solve_turn`] solves the rest of the hand for the ranges that
+//! the stored strategy brings to the turn. If the pack holds the values of
+//! the hands at the start of the turn, the solve is a safe re-solve, whose
+//! strategy cannot be exploited more than the stored solution. If not, it
+//! is a solve from the ranges alone, without that bound. Every result
+//! states which one it is: [`TurnSolve::kind`] and [`ReferenceKind`]. See
+//! [`TurnSolve`] for what each kind is and is not. A live solve runs in a
+//! canonical order of the suits, so a spot and the same spot with its
+//! suits renamed give the same bits.
 //!
 //! [`Library::solve_turn_locked`] does the same with decisions that are
 //! fixed to a declared strategy, a [`Lock`] each: node locking. The result

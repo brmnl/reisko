@@ -87,6 +87,11 @@ only, so the turn and the river are solved live. A live solve has budgets:
 an iteration limit, a memory limit, and a time limit that the caller
 enforces.
 
+A live solve of the turn is a [safe re-solve](#safe-re-solve) if the pack
+holds the [values at the start of the turn](#values-at-the-start-of-the-turn),
+and a [solve from ranges](#solve-from-ranges) if not. Every answer states
+which of the two it is.
+
 ## Manifest
 
 The description that every [pack](#pack) carries. It holds the format
@@ -125,8 +130,26 @@ stack behind, the rake and the betting tree at the start of the flop. A
 situation stands for a line before the flop, for example "the button raises
 and the big blind calls with 100 big blinds".
 
+## Solve from ranges
+
+A [live solve](#live-solve) of the turn that starts from the hands with
+which the stored strategy brings both players to the turn, and from nothing
+else. Its strategy is a best reply to these ranges as they are. Nothing
+bounds how much it can be exploited by a player who plays the flop in
+another way than the stored strategy. A [safe re-solve](#safe-re-solve) has
+such a bound.
+
 ## Suit isomorphism
 
 Two boards or hands are isomorphic when a renaming of suits turns one into
 the other. They are solved and stored once, in their canonical form. See
 [canonical flop](#canonical-flop).
+
+## Values at the start of the turn
+
+What every hand of both players is worth when the turn card is dealt, after
+a line of the flop and for every turn card: the value of a
+[best response](#best-response) against the stored strategy of the other
+player. A [safe re-solve](#safe-re-solve) of the turn needs them. A
+[pack](#pack) holds them only if its [job](#job) asks for them with the
+setting `pack.turn_values`, because they make a pack many times larger.

@@ -64,7 +64,7 @@ const COVERAGE: [&str; 3] = ["--list", "--json", "--pretty"];
 const DIFF: [&str; 3] = ["--top <COUNT>", "--json", "--pretty"];
 
 /// The options of `evaluate` as the help lists them.
-const EVALUATE: [&str; 15] = [
+const EVALUATE: [&str; 16] = [
     "--flop <CARDS>",
     "--hand <CARDS>",
     "--line <ACTIONS>",
@@ -78,6 +78,7 @@ const EVALUATE: [&str; 15] = [
     "--target <SHARE>",
     "--max-iterations <COUNT>",
     "--memory-limit <SIZE>",
+    "--from-ranges",
     "--json",
     "--pretty",
 ];

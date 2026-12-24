@@ -262,3 +262,115 @@ fn a_flop_without_hands_of_a_range_is_refused() -> TestResult {
     assert!(reason.contains("on the flop"), "{reason}");
     Ok(())
 }
+
+#[test]
+fn the_values_at_the_start_of_the_turn_are_the_best_responses_of_the_solver() -> TestResult {
+    use reisko_store::{TURN_CARDS, TURN_VALUE_COLUMNS, turn_index};
+    use reisko_tree::Position;
+
+    // Without the setting a solved flop has no such values, and its blocks
+    // are those of its decisions.
+    let plain = job()?;
+    let flop = cards(["4c", "7d", "Kh"])?;
+    let without = plain.solve_flop(flop, 1)?;
+    assert_eq!(without.turn_values(), []);
+    assert_eq!(without.blocks()?.len(), 2 * without.tables().len());
+
+    let job = job_with("pack", "turn_values", json!(true))?;
+    let solved = job.solve_flop(flop, 1)?;
+    // The decisions are the same with the setting.
+    assert_eq!(solved.tables(), without.tables());
+    let nodes = job.turn_nodes();
+    assert_eq!(solved.turn_values().len(), nodes.len());
+    assert!(nodes.len() >= 2);
+
+    // A solver that is run here in the same way gives the values.
+    let mut reference =
+        Solver::with_memory_limit(job.subgame(flop)?, Discount::dcfr(), job.memory_limit())?;
+    reference.solve(&job.solve_options());
+    let subgame = reference.subgame();
+    let ids = flop.map(Card::id);
+    let mut compared = 0;
+    for (table, dealt_at) in solved.turn_values().iter().zip(&nodes) {
+        assert_eq!(usize::try_from(table.node())?, *dealt_at);
+        assert_eq!(table.values().len(), HANDS_PER_FLOP * TURN_VALUE_COLUMNS);
+        let NodeKind::Chance { child } = subgame.tree().nodes()[*dealt_at].kind() else {
+            return Err("the turn card is dealt at a chance node".into());
+        };
+        let start = &subgame.tree().nodes()[*child];
+        let mut written = vec![false; table.values().len()];
+        for (side, player) in [Position::OutOfPosition, Position::InPosition]
+            .into_iter()
+            .enumerate()
+        {
+            // The chips that the player put in on the flop count back in.
+            let before = f64::from(start.invested(player));
+            for turn in (0..52).filter_map(Card::from_id) {
+                let Some(column) = turn_index(ids, turn.id()) else {
+                    assert!(flop.contains(&turn));
+                    continue;
+                };
+                let values = reference
+                    .best_response_hand_values_at(*child, &[turn], player)
+                    .ok_or("the solver has the values")?;
+                for (hand, value) in subgame.hands(player).iter().zip(values) {
+                    let row = hand_index(ids, hand.map(Card::id)).ok_or("a hand")?;
+                    let place = row * TURN_VALUE_COLUMNS + side * TURN_CARDS + column;
+                    let stored = table.hand_values(row).ok_or("a row")?[side * TURN_CARDS + column];
+                    if hand.contains(&turn) {
+                        // A hand that holds the turn card has no value.
+                        assert_eq!(stored.to_bits(), 0.0_f64.to_bits());
+                        continue;
+                    }
+                    assert_eq!(stored.to_bits(), (value + before).to_bits());
+                    written[place] = true;
+                    compared += 1;
+                }
+            }
+        }
+        // Every other number is that of a hand outside the range: 0.
+        for (place, value) in table.values().iter().enumerate() {
+            if !written[place] {
+                assert_eq!(value.to_bits(), 0.0_f64.to_bits(), "{place}");
+            }
+        }
+        assert!(table.hand_values(HANDS_PER_FLOP).is_none());
+    }
+    assert!(compared > 1_000, "{compared}");
+    // A best response value is not the same for all hands and lines.
+    let all: Vec<f64> = solved
+        .turn_values()
+        .iter()
+        .flat_map(|table| table.values().iter().copied())
+        .filter(|value| *value != 0.0)
+        .collect();
+    assert!(all.iter().any(|value| (value - all[0]).abs() > 1.0));
+
+    // The blocks: those of the decisions, then one of the new kind for
+    // every line to the turn, with the precision of the values of the job.
+    let blocks = solved.blocks()?;
+    assert_eq!(blocks.len(), 2 * solved.tables().len() + nodes.len());
+    assert_eq!(blocks[..2 * solved.tables().len()], without.blocks()?[..]);
+    for ((key, bytes), table) in blocks[2 * solved.tables().len()..]
+        .iter()
+        .zip(solved.turn_values())
+    {
+        assert_eq!(key.kind(), BlockKind::TURN_VALUES);
+        assert_eq!((key.flop(), key.node()), (ids, table.node()));
+        let block = ValueBlock::parse(bytes)?;
+        assert_eq!(block.columns(), TURN_VALUE_COLUMNS);
+        assert_eq!(block.hands(), HANDS_PER_FLOP);
+        assert_eq!(block.precision(), Precision::Bits16);
+        let low = table.values().iter().copied().fold(f64::INFINITY, f64::min);
+        let high = table
+            .values()
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bound = Precision::Bits16.value_error() * (high - low) * 1.000_001;
+        for (decoded, written) in block.decode()?.iter().zip(table.values()) {
+            assert!((decoded - written).abs() <= bound);
+        }
+    }
+    Ok(())
+}

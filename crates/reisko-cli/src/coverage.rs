@@ -14,14 +14,16 @@ use crate::packs::{Opened, leaves, line, percent, rejected};
 use crate::work::{flop_name, shown};
 
 /// The fields of a job that do not change the situation: its name and
-/// description, its flops, who made the data, and what a machine may use.
-const NOT_THE_SITUATION: [&str; 6] = [
+/// description, its flops, who made the data, what a machine may use, and
+/// whether the pack carries the values for a safe re-solve of the turn.
+const NOT_THE_SITUATION: [&str; 7] = [
     "name",
     "description",
     "flops",
     "data.license",
     "data.generated_by",
     "solve.memory_limit",
+    "pack.turn_values",
 ];
 
 /// The largest number of flops that the text lists without `--list`.
@@ -44,6 +46,9 @@ pub(crate) struct CoverageOutput {
     missing_of_job: Vec<String>,
     /// The flops that more than one pack holds.
     more_than_once: Vec<String>,
+    /// The number of solved flops that a pack holds with the values for a
+    /// safe re-solve of the turn.
+    with_turn_values: usize,
     target: f64,
     /// The solved flops that are above the target of their job.
     missed_target: Vec<Missed>,
@@ -120,10 +125,14 @@ pub(crate) fn coverage(args: &CoverageArgs) -> Result<CoverageOutput, CliError> 
     let mut more_than_once = BTreeSet::new();
     let mut of_job: BTreeSet<[Card; 3]> = BTreeSet::new();
     let mut missed_target = Vec::new();
+    let mut with_turn_values: BTreeSet<[Card; 3]> = BTreeSet::new();
     let target = first.job.solve_options().target();
     for pack in &packs {
         of_job.extend(pack.job.flops().iter().copied());
         for flop in pack.flops() {
+            if pack.job.turn_values() {
+                with_turn_values.insert(flop);
+            }
             if !solved.insert(flop) {
                 more_than_once.insert(flop);
             }
@@ -176,6 +185,7 @@ pub(crate) fn coverage(args: &CoverageArgs) -> Result<CoverageOutput, CliError> 
         missing,
         missing_of_job,
         more_than_once: names(&mut more_than_once.iter()),
+        with_turn_values: with_turn_values.len(),
         target,
         missed_target,
     })
@@ -201,6 +211,13 @@ impl CoverageOutput {
             format_args!(
                 "flops of the job: {} of {} solved, {} missing",
                 self.job.solved, self.job.count, self.job.missing
+            ),
+        );
+        line(
+            &mut text,
+            format_args!(
+                "values for a safe re-solve of the turn: {} of {} solved flops",
+                self.with_turn_values, self.all.solved
             ),
         );
         for counts in &self.types {

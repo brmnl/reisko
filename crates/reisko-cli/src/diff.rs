@@ -253,7 +253,10 @@ fn compare_blocks(
             };
             let same_shape = first.actions() == second.actions() && first.hands() == second.hands();
             same_shape.then(|| (first.actions(), first.decode(), second.decode()))
-        } else if key.kind() == BlockKind::VALUES {
+        } else if key.kind() == BlockKind::VALUES || key.kind() == BlockKind::TURN_VALUES {
+            // The values at the start of the turn are compared like the
+            // values of the actions. Their columns take the place of the
+            // actions.
             let parsed = (ValueBlock::parse(&first), ValueBlock::parse(&second));
             let (Ok(first), Ok(second)) = parsed else {
                 return Err(rejected(&a.path, "a block of values cannot be read"));

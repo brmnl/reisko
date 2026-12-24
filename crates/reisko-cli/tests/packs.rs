@@ -834,6 +834,7 @@ fn coverage_lists_solved_and_missing_flops() -> TestResult {
         "pack: {path}\n\
          all flops: 3 of 1755 solved, 1752 missing\n\
          flops of the job: 3 of 3 solved, 0 missing\n\
+         values for a safe re-solve of the turn: 0 of 3 solved flops\n\
          \x20 rainbow: 1 of 286 solved, 285 missing\n\
          \x20 two_tone: 0 of 858 solved, 858 missing\n\
          \x20 monotone: 1 of 286 solved, 285 missing\n\

@@ -5,7 +5,7 @@ use reisko_store::{BlockKind, FrequencyBlock, ValueBlock};
 use reisko_tree::{Action, NodeId, Position};
 
 use crate::category::{Group, HandCategory};
-use crate::evaluate::NotCovered;
+use crate::evaluate::{NotCovered, ReferenceKind};
 use crate::library::{DecisionPoint, Library, StudyError};
 
 /// A hand of a range view: what the stored strategy does with it at the
@@ -151,6 +151,7 @@ impl ActionSummary {
 /// class.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeView {
+    kind: ReferenceKind,
     node: NodeId,
     player: Position,
     pot: u32,
@@ -162,14 +163,14 @@ pub struct RangeView {
 impl RangeView {
     /// Puts a view together from the rows of its hands.
     pub(crate) fn assemble(
-        node: NodeId,
-        player: Position,
-        pot: u32,
+        kind: ReferenceKind,
+        (node, player, pot): (NodeId, Position, u32),
         actions: Vec<Action>,
         hands: Vec<HandRow>,
     ) -> RangeView {
         let classes = classes(&hands, actions.len());
         RangeView {
+            kind,
             node,
             player,
             pot,
@@ -177,6 +178,15 @@ impl RangeView {
             hands,
             classes,
         }
+    }
+
+    /// Returns the kind of strategy that the view shows: the stored
+    /// solution for a decision of the flop, and the kind of the live solve
+    /// for a decision of the turn or the river. See
+    /// [`TurnSolve::kind`](crate::TurnSolve::kind).
+    #[must_use]
+    pub const fn kind(&self) -> ReferenceKind {
+        self.kind
     }
 
     /// Returns the number of the decision node in the betting tree.
@@ -446,6 +456,7 @@ impl Library {
         }
         let classes = classes(&hands, point.actions().len());
         Ok(Viewed::Covered(RangeView {
+            kind: ReferenceKind::Stored,
             node: point.node(),
             player: point.player(),
             pot: point.pot(),
