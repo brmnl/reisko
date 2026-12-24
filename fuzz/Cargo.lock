@@ -253,12 +253,14 @@ dependencies = [
  "reisko-cfr",
  "reisko-job",
  "reisko-postflop",
+ "reisko-preflop",
  "reisko-pushfold",
  "reisko-ranges",
  "reisko-reader",
  "reisko-store",
  "reisko-study",
  "reisko-tree",
+ "reisko-values",
  "serde",
  "serde_json",
  "thiserror",
@@ -306,6 +308,17 @@ dependencies = [
  "reisko-cfr",
  "reisko-eval",
  "reisko-tree",
+ "thiserror",
+]
+
+[[package]]
+name = "reisko-preflop"
+version = "0.1.0"
+dependencies = [
+ "reisko-cfr",
+ "reisko-pushfold",
+ "reisko-ranges",
+ "reisko-values",
  "thiserror",
 ]
 

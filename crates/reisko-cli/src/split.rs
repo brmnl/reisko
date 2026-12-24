@@ -20,7 +20,7 @@ use serde::Serialize;
 use crate::SCHEMA;
 use crate::cli::{MergeArgs, SplitArgs};
 use crate::error::CliError;
-use crate::generate::{FlopReport, Report, check_output, report_path};
+use crate::generate::{FlopReport, Report, check_output, report_path, write_outputs};
 use crate::input;
 use crate::packs::{
     UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, leaves, quoted, read_report, rejected,
@@ -387,16 +387,17 @@ pub(crate) fn merge(args: &MergeArgs) -> Result<MergeOutput, CliError> {
     Pack::parse(&bytes).map_err(|error| store(&error))?;
     // The reports are checked before anything is written.
     let report = merged_report(&parts, &job, &date, &version)?;
-    write_file(&args.out, &bytes)?;
-
-    let report_file = match &report {
-        Some(report) => {
-            let path = report_path(&args.out);
-            write_file(&path, report.text()?.as_bytes())?;
-            Some(shown(&path))
-        }
-        None => None,
-    };
+    // A report of the pack that is replaced does not stay next to the new
+    // pack, also if the parts have no reports.
+    let report_text = report.as_ref().map(Report::text).transpose()?;
+    write_outputs(
+        None,
+        &args.out,
+        &bytes,
+        report_text.as_deref(),
+        args.overwrite,
+    )?;
+    let report_file = report.as_ref().map(|_| shown(&report_path(&args.out)));
 
     let target = job.solve_options().target();
     let shares: Vec<([Card; 3], f64)> = job

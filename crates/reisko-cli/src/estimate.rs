@@ -273,10 +273,17 @@ fn measure(
     Ok(measurement)
 }
 
-/// Returns a count as a floating-point number. Counts of this command are
-/// far below the 2^53 from which the conversion would round.
-fn count<T: TryInto<u32>>(number: T) -> f64 {
-    f64::from(number.try_into().unwrap_or(u32::MAX))
+/// Returns a count as a floating-point number. The conversion is exact up
+/// to 2^53. A larger count becomes the nearest number that exists, which
+/// is within one part in 2^53 of it.
+fn count<T: TryInto<u64>>(number: T) -> f64 {
+    let number: u64 = number.try_into().unwrap_or(u64::MAX);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a count above 2^53 is rounded, which the documentation states"
+    )]
+    let converted = number as f64;
+    converted
 }
 
 /// Returns the flops of each type with the means of what was measured.
@@ -469,6 +476,40 @@ mod tests {
 
     use super::*;
     use crate::flops::{MEASURE_ALL, SplitMix64};
+
+    #[test]
+    fn a_count_is_converted_without_a_cap() {
+        assert_eq!(count(0_usize).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(count(1_755_usize).to_bits(), 1_755.0_f64.to_bits());
+        // Above 2^32, and exact up to 2^53.
+        let above: u64 = (1 << 32) + 1;
+        assert_eq!(count(above).to_bits(), 4_294_967_297.0_f64.to_bits());
+        let largest_exact: u64 = 1 << 53;
+        assert_eq!(
+            count(largest_exact - 1).to_bits(),
+            9_007_199_254_740_991.0_f64.to_bits()
+        );
+        assert_eq!(
+            count(u64::MAX).to_bits(),
+            18_446_744_073_709_551_615.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn twice_the_iterations_take_twice_the_time_above_2_to_the_32() {
+        let types = [TypeSummary {
+            flop_type: FlopType::Rainbow,
+            count: 3,
+            measured: 3,
+            memory_bytes: 0,
+            seconds_per_iteration: Some(0.5),
+            seconds_per_check: Some(0.0),
+        }];
+        let low = seconds(&types, 4_294_967_295);
+        let high = seconds(&types, 8_589_934_590);
+        assert_eq!(low.to_bits(), (3.0 * 0.5 * 4_294_967_295.0_f64).to_bits());
+        assert_eq!(high.to_bits(), (2.0 * low).to_bits());
+    }
 
     #[test]
     fn the_storage_is_the_length_of_a_pack_with_that_layout() {

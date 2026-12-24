@@ -17,15 +17,19 @@ their defaults with `--help`, and a short form with `-h`.
 
 - A result is written to standard output as JSON, on one line that ends with
   a line break. `--pretty` indents it.
-- `verify`, `inspect`, `coverage` and `diff` write text for people, and so
-  do the study commands `evaluate`, `range`, `report` and `sample`. With
-  `--json` or `--pretty` they write JSON like the other commands.
+- `verify`, `inspect`, `coverage`, `diff` and `solve preflop` write text
+  for people, and so do the study commands `evaluate`, `range`, `report` and
+  `sample`. With `--json` or `--pretty` they write JSON like the other
+  commands.
 - `verify`, `inspect`, `coverage`, `diff` and `bench` write text for people.
   With `--json` or `--pretty` they write JSON like the other commands.
 - Messages are written to standard error. A failed command writes nothing to
   standard output. The one exception is `verify`: its result says what is
   wrong with a pack, so it is written also when the pack fails.
 - If the reader closes standard output early, the command ends quietly.
+- A message about a file that is refused quotes at most 200 characters of
+  the file: of a state file, of a report, and of the solver version and the
+  date of a manifest.
 
 | Exit status | Meaning |
 |---|---|
@@ -35,7 +39,7 @@ their defaults with `--help`, and a short form with `-h`.
 
 The same arguments give the same output on every run of `solve`. It reads
 no clock and no file. Its only randomness is the seeded sample of deals of a
-push/fold game of three or more players. `estimate` reads its job file, and
+push/fold game or a preflop tree of three or more players. `estimate` reads its job file, and
 it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
 `generate` and `resume` read the clock for the date of the generation,
@@ -166,6 +170,124 @@ estimated 128 bytes per node, is refused in the same way.
 
 A river subgame is small. A flop subgame with wide ranges and raises can
 need many gigabytes and hours. See [the benchmarks](BENCHMARKS.md).
+
+## `reisko solve preflop`
+
+Solves the round before the flop for two to nine players.
+
+The betting tree is built from the table and the raise sizes. A player who
+faces a bet folds, calls or raises. Seats are in the order in which they
+act: with three or more players the first seat is the one after the big
+blind, and the last two seats are the small blind and the big blind. With
+two players the first seat is the small blind.
+
+A tree of two players is solved on the 169 hand classes, and the result
+states its exploitability. A tree of three or more players is solved on a
+seeded sample of deals. Such a game can have many equilibria, so the result
+states what each seat could gain by deviating.
+
+```sh
+# Two players with 20 big blinds each.
+reisko solve preflop --stack 2000
+
+# The decision of the big blind after a raise, as JSON.
+reisko solve preflop --stack 2000 --line raise --json
+
+# Three players with unequal stacks on 20,000 sampled deals, with four threads.
+reisko solve preflop --stacks 1500,2500,4000 --deals 20000 --seed 1 --threads 4
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--stack <CHIPS>` | required | The stack of every seat in chips, before blinds and antes are posted. In place of `--stacks`. |
+| `--stacks <LIST>` | required | The stacks of the seats in the order in which they act. Two to nine whole numbers separated by commas. In place of `--stack`. |
+| `--players <COUNT>` | 2, or the number of stacks | The number of players, from 2 to 9. |
+| `--small-blind <CHIPS>` | 50 | The small blind in chips. |
+| `--big-blind <CHIPS>` | 100 | The big blind in chips. |
+| `--ante <CHIPS>` | 0 | The ante that every seat posts. |
+| `--straddle <CHIPS>` | none | A straddle that the first seat posts. It is larger than the big blind and needs three or more players. The first seat then acts last. |
+| `--limp` | off | Allow a call of the big blind before anyone has raised. |
+| `--open-sizes <LIST>` | 2.5 | The sizes of an open raise, as multiples of the bet that is raised. Numbers above 1 and of at most 1,000 separated by commas, or `none`. An open of 2.5 over a big blind of 100 is a raise to 250. |
+| `--three-bet-sizes <LIST>` | 3 | The sizes of a 3-bet, in the same form. |
+| `--four-bet-sizes <LIST>` | 2.3 | The sizes of a 4-bet. After a 4-bet the only raise is an all-in. |
+| `--per-caller <NUMBER>` | 1 | What a raise grows by for every player who already called, as a multiple of the bet that is raised, from 0 to 1,000. |
+| `--no-all-in` | off | Do not offer an all-in next to the sized raises at every decision. A sized raise that the stack does not cover is an all-in in any case. |
+| `--max-nodes <COUNT>` | 2000000 | The largest number of nodes of the tree. A larger tree is refused. |
+| `--payouts <LIST>` | none | Prizes of a tournament, starting with first place. With payouts a stack is worth its prize equity under the Independent Chip Model, and the values of the result are in the unit of the payouts. |
+| `--other-stacks <LIST>` | none | Stacks of the tournament players who are not in the hand, in chips. Needs `--payouts`. |
+| `--position-edge <SHARE>` | 0 | A setting of the model for a flop of two players: the share of the equity that the player out of position gives up, from 0 to 1. |
+| `--rake <RATE>` | 0 | A setting of the model: the share of a pot that reaches the flop that the house takes, from 0 to 1. |
+| `--rake-cap <CHIPS>` | no cap | The largest rake in chips. Needs `--rake`. |
+| `--target <BLINDS>` | 0.001 for two players, 0.01 for more | The target in big blinds: the exploitability for two players, and the largest gain of a seat from deviating for more. |
+| `--max-iterations <COUNT>` | 5000 for two players, 300 for more | Largest number of iterations. |
+| `--deals <COUNT>` | 50000 | Number of sampled deals. Only for three or more players. |
+| `--seed <NUMBER>` | 0 | Seed of the sample of deals. Only for three or more players. |
+| `--threads <COUNT>` | 1 | Number of threads, from 1 to 1,024. The result does not depend on it. Only for three or more players. |
+| `--memory-limit <SIZE>` | 2GiB | Largest memory of the solve, as a number of bytes with an optional unit as for `solve postflop`. A solve that needs more is refused before it starts. Only for three or more players. |
+| `--line <ACTIONS>` | none | Show the decision after these actions and no other. |
+| `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
+
+The raise sizes are those of every seat. The library takes sizes per seat,
+and this command does not offer that yet. `--deals`, `--seed`, `--threads`
+and `--memory-limit` are rejected for two players, whose solver does not
+use them. A table that is not valid, a tree above `--max-nodes` and a solve
+above `--memory-limit` are reported in one line, with the exit status 1.
+
+### Lines that reach the flop
+
+A line ends with a fold, with a showdown after an all-in, or on the flop. A
+fold and a showdown are settled exactly. A flop is valued by the equity
+model of `reisko-values`: each hand gets the share of the pot that it wins
+at a showdown against the ranges of the other players, with the settings
+`--position-edge`, `--rake` and `--rake-cap`. This is a model and not a
+solution. It knows nothing of the betting after the flop, in which strong
+ranges and position win more than their equity.
+
+The result says how the ends of the lines were valued: the numbers of
+lines that are exact, solved and modeled, and one word for the flops.
+`none` means that no line reaches the flop, as in a tree with all-in and
+fold only. `modeled` means that the flops are valued by the model. The
+exploitability and the gains of a result are exact within the model.
+Values from a library of packs are not offered by this command yet.
+
+### The text
+
+```text
+table: 2 players, stacks 2000 2000, blinds 50/100
+raises: open 2.5, 3-bet 3, 4-bet 2.3, 1 per caller; all-in on, limping off
+tree: 23 nodes, 8 decisions; the lines end in 8 folds, 4 showdowns and 3 flops
+solver: the 169 hand classes; 50 iterations, target of 0.001 big blinds reached
+values by seat in chips: -12.843 12.843
+gains from deviating by seat: 0.091 0.067; exploitability, the mean of the two gains: 0.079
+leaves: 12 exact, 0 solved, 3 modeled; the flops are valued by the equity model, which is a model and not a solution
+decisions: for each action the share of all hands that take it, and the hand classes that take it more than half of the time
+node 0, line -: seat 0 acts, pot 150
+  fold          48.0 percent  J4s-J2s, T6s-T2s, 95s-92s, 85s-82s, 75s-72s, 64s-62s, 52s+, 42s+, 32s, Q4o-Q2o, J7o-J2o, T8o-T2o, 92o+, 82o+, 72o+, 62o+, 52o+, 42o+, 32o
+  raise:250     31.3 percent  66+, A9s+, K2s+, QTs+, Q8s-Q2s, J7s-J5s, KTo-K2o, QTo-Q5o, J9o-J8o
+  all_in:2000   20.7 percent  55-22, A8s-A2s, Q9s, J8s+, T7s+, 96s+, 86s+, 76s, 65s, A2o+, KJo+, QJo, JTo, T9o
+7 more decisions are not shown; show one with --line, such as --line raise:250, or all of them with --json
+```
+
+- A value is what a seat wins or loses per hand on average, in chips, or
+  in prize equity with `--payouts`. A gain is what a seat could win more by
+  switching to its best strategy while the others keep theirs.
+- An action is written as in a line: `fold`, `check`, `call`, `raise:250`
+  or `all_in:2000`. The number is the chips that the bet of the player
+  totals after the action.
+- For each action the text states the share of all 1,326 hands that take
+  it, and in range notation the hand classes that take it more than half
+  of the time. A class that mixes three actions evenly is in no range. The
+  JSON has the frequency of every action for every class.
+- A tree can have many decisions. The text shows the decisions that only
+  folds lead to: the first decision of every seat but the last one to act.
+  If every other seat folds, the last seat wins the pot and has no
+  decision. The last line of the text says how many decisions are not
+  shown. `--line` shows one other decision, and `--json` writes all of
+  them.
+
+A line for `--line` is the actions from the start of the hand, separated by
+commas. The chips of a raise or an all-in are needed only if the decision
+has more than one such action.
 
 ## Job files
 
@@ -349,7 +471,7 @@ reisko estimate jobs/button.json --no-calibration
 | `--sample <COUNT>` | 2 | Flops of each flop type that are measured. |
 | `--seed <NUMBER>` | 0 | Seed of the sample of flops. |
 | `--threads <COUNT>` | all cores | Number of threads of the timed iterations. It replaces `solve.threads` of the job, as it does for `generate`, so the estimate is for the same number of threads. |
-| `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. |
+| `--iterations <LOW,HIGH>` | 190,370 | Assumed iterations of the solve of a flop. The time is computed exactly for counts up to 2^53, and a larger count is rounded to the nearest number that a 64-bit floating-point number can hold. |
 | `--pretty` | off | Indent the JSON. |
 
 The job is read and checked as described above. Then:
@@ -404,18 +526,71 @@ reisko resume packs/button.pack.work --max-flops 100
 |---|---|---|
 | `<JOB>` | required | The job file. Its name has 1 to 230 bytes and no control character or path separator, because the manifest of the pack records it. |
 | `--out <PACK>` | required | The path of the pack to write. |
-| `--work <DIR>` | `<PACK>.work` | The work directory. |
+| `--work <DIR>` | `<PACK>.work` | The work directory. It is not the path of the pack or of its report. |
 | `--date <DATE>` | today in UTC | The date of the generation as `YYYY-MM-DD`, which the manifest records. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop, from 1 to 1,024. It replaces `solve.threads` of the job. |
 | `--max-flops <COUNT>` | no limit | Solve at most this number of flops in this run. |
 | `--strict` | off | Fail and write no pack if a flop misses the target. |
-| `--overwrite` | off | Replace the pack if it exists. |
+| `--overwrite` | off | Replace the pack and its report if they exist. |
 | `--keep-work` | off | Keep the work directory after the pack is written. |
 | `--pretty` | off | Indent the JSON. |
 
 The job is read and checked in full before anything runs, including the
-memory of its largest flop. A pack that exists is not replaced without
-`--overwrite`. Then:
+memory of its largest flop. The path of the pack is checked before anything
+runs too:
+
+- A pack or a report `<PACK>.report.json` that exists is not replaced
+  without `--overwrite`.
+- Neither the path of the pack nor that of the report is a directory, and
+  the directory of the pack exists.
+- A file can be created next to the pack. For this the file with the
+  longest name that a run can write there is created and removed again:
+  `<PACK>.report.json.<number>.tmp`, with the number of the process. This
+  name is up to 27 bytes longer than the name of the pack. If it does not
+  fit into a file name of the file system, which has 255 bytes on most of
+  them, the pack is refused here, before anything is solved. The file is
+  created like every temporary file of a run: a file or a link of that
+  name is removed first, and no link is followed.
+- The work directory is not at the path of the pack or of its report.
+- When the pack is written at the end, a pack or a report that appeared in
+  the meantime is not replaced without `--overwrite`, and nothing is
+  written. The run then fails, and the work directory keeps the solved
+  flops for `reisko resume`. This last check and the renaming of the file
+  are two steps, so a file that appears between them is replaced.
+- With `--overwrite`, the pack is written first. The report of the pack
+  that was there is replaced or removed only when the new pack is in place,
+  so a pack that could not be replaced keeps its report. A report of the
+  replaced pack never stays next to the new one: it is removed also if the
+  new report cannot be written.
+
+A file is written under a temporary name and renamed when it is complete.
+A temporary name ends with the number of the process and `.tmp`, and the
+temporary file is removed if writing fails.
+
+- The pack and its report are written inside the work directory first, as
+  `output.<number>.tmp`, and renamed to their paths. What a run that is
+  killed leaves behind is then in the work directory, and it is removed
+  with it when the job is finished.
+- A file can be renamed only within one file system. If the work directory
+  is on another file system than the pack, the temporary file is written
+  next to the pack, as `<PACK>.<number>.tmp` and
+  `<PACK>.report.json.<number>.tmp`. `merge` has no work directory and
+  writes its temporary files in this way too.
+- A temporary file with the number of the running process is a leftover of
+  an earlier process with that number, and the run replaces it. A file
+  with another number may belong to a run that is alive, and it is never
+  touched.
+- An error of writing names the path that could not be written: the
+  temporary file, or the file that it was to be renamed to. The work
+  directory must be writable to finish a job, also if every flop is solved,
+  because the pack is written there first.
+
+A run that is killed can leave a temporary file behind: in the work
+directory, or next to the pack in the two cases above and during the check
+of the path. Such a file is never read. It is safe to delete when no run
+uses the pack or the work directory.
+
+Then:
 
 - **One flop at a time.** The flops are solved in the order of the job, each
   with all threads, so the memory of a run is that of one flop.
@@ -477,13 +652,70 @@ The work directory holds what a run needs to go on:
 - `<flop>.part`: one file for every finished flop, such as `2cKdAh.part`. A
   part is a pack with the blocks of one flop. Its manifest holds the
   iterations and the exploitability that the solve reached.
+- `lock`: a file with the one line `reisko work directory`. A run holds a
+  lock on it for as long as it uses the directory.
 
 Every file is written under a temporary name and renamed when it is
-complete. A work directory can be copied to another machine.
+complete. A work directory can be copied to another machine, with all of
+its files.
+
+The file `lock` is the mark of a work directory. A directory is taken as
+one only if it has a regular file `lock` with exactly that line. A link or
+any other kind of file of that name is not opened. The run that creates a
+work directory writes the file, and it does so only in a directory that it
+just made or that is empty. A run writes nothing into a directory that it
+refuses, and it removes files only from a directory with the mark.
+
+One run uses a work directory at a time. A second `generate` or `resume`
+on the same directory ends with the exit status 1 and a message that says
+that the work directory is in use. A run that only looks at a directory
+holds the lock for a moment, so a lock that is held is tried again for
+about a quarter of a second first. The operating system drops the lock
+when a process ends, so a run that was killed leaves no lock behind. The
+file `lock` stays, and by itself it locks nothing.
+
+Some file systems have no locks. On such a file system a run writes one
+warning to standard error and goes on without a lock. Then it is for the
+user to see that only one run uses the work directory.
 
 `generate` does not touch a directory that exists. If it is the work
 directory of the same job, the message says to go on with `reisko resume`.
-If it holds another job, the message names that job.
+If it holds another job, the message names that job. There are two
+exceptions:
+
+- A directory that is empty is used as if it were new.
+- A directory with the mark and without `state.json` is that of a run that
+  was killed right after its start, or while it removed the directory. It
+  holds no solved flop, and `generate` starts the job over in it. Such a
+  directory holds the file `lock` and nothing else but `job.json` and
+  temporary files of `job.json` and `state.json`.
+
+Every other directory is refused, and nothing in it is touched: a
+directory without the mark, also if it holds a file `job.json`, and a
+directory with the mark and a file that is none of the above. `resume`
+cannot go on without `state.json`. For a directory that `generate` starts
+over in, it says to start the job again with `generate`.
+
+When a job is finished, the run removes its files from the work directory
+and then the directory. This holds only for a directory with the mark. The
+files of a job are those with these names:
+
+- `job.json`, `state.json` and `lock`.
+- `<flop>.part` for the flops of the job.
+- The temporary files of `job.json`, `state.json` and these parts:
+  `<name>.<number>.tmp`, and `<name>.tmp` as an earlier version wrote it.
+- `output.<number>.tmp`, the temporary file of the pack and its report.
+
+The parts and the temporary files are removed first, then `state.json`,
+then `job.json`, and `lock` last, while the run still holds the lock. A run
+that is killed on the way leaves a directory that `resume` can finish, or
+one that `generate` starts over in.
+
+An entry that no run wrote stays, and so does the directory. The same
+holds if a file of the job cannot be removed: the removal stops there. The
+pack is in place by then, so the run succeeds with the exit status 0. It
+writes a warning to standard error that names the entry in the way, and
+the field `work` of the result names the directory that is left.
 
 ### The report
 
@@ -525,7 +757,7 @@ reisko resume packs/button.pack.work
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `<WORK>` | required | The work directory of the job. |
+| `<WORK>` | required | The work directory of the job. A separator at the end of the path is ignored. |
 | `--out <PACK>` | `<WORK>` without `.work` | The path of the pack to write. Needed if the name of the work directory does not end with `.work`. |
 | `--threads`, `--max-flops`, `--strict`, `--overwrite`, `--keep-work`, `--pretty` | | As for `generate`. |
 
@@ -592,7 +824,7 @@ A part is generated, resumed, estimated and verified like every job.
 | `<PACK>...` | required | The packs of the parts, in any order. |
 | `--out <PACK>` | required | The path of the pack to write. |
 | `--date <DATE>` | the date of the parts | The date of the generation that the manifest records. |
-| `--overwrite` | off | Replace the pack if it exists. |
+| `--overwrite` | off | Replace the pack and its report if they exist. |
 | `--pretty` | off | Indent the JSON. |
 
 `merge` checks every pack in full, as `verify` checks its structure, and
@@ -617,7 +849,10 @@ The pack is then written from the blocks of the parts, with the job that
 was given as its settings. It is the same, byte for byte, as the pack of one
 run of `generate` on the job file with the same date. The manifest records
 the name of the job file that was given to `merge`. Nothing is written if a
-check fails.
+check fails. The path of the pack is checked as `generate` checks it, and
+the pack and its report are written in the same way. With `--overwrite`,
+the pack is written first, and a report that exists is then replaced. It is
+removed if the parts have no reports and no new report is written.
 
 If every pack has its report next to it, the reports are put together to
 the report of the pack, which is then also the same as that of one run.
@@ -1451,6 +1686,103 @@ The example is shortened where it shows `"..."`.
 The entries of a path have the fields `action` and `amount` with the same
 meaning as those of an action.
 
+### Preflop
+
+The result of `reisko solve preflop --stack 2000 --line raise --pretty`,
+with the lists shortened:
+
+```json
+{
+  "schema": 1,
+  "kind": "preflop",
+  "settings": {
+    "stacks": [2000, 2000],
+    "small_blind": 50,
+    "big_blind": 100,
+    "ante": 0,
+    "straddle": null,
+    "limp": false,
+    "all_in": true,
+    "open_sizes": [2.5],
+    "three_bet_sizes": [3.0],
+    "four_bet_sizes": [2.3],
+    "per_caller": 1.0,
+    "max_nodes": 2000000,
+    "payouts": null,
+    "other_stacks": [],
+    "position_edge": 0.0,
+    "rake": 0.0,
+    "rake_cap": null,
+    "target": 0.001,
+    "max_iterations": 5000,
+    "deals": null,
+    "seed": null
+  },
+  "tree": { "nodes": 23, "decisions": 8, "folds": 8, "showdowns": 4, "flops": 3 },
+  "report": {
+    "solver": "classes",
+    "iterations": 50,
+    "converged": true,
+    "unit": "chips",
+    "values": [-12.842681028553345, 12.842681028553288],
+    "gains": [0.09123012710008638, 0.06736361770698096],
+    "exploitability": 0.07929687240353367,
+    "leaves": { "exact": 12, "solved": 0, "modeled": 3 },
+    "flop_values": "modeled"
+  },
+  "hands": ["AA", "AKs", "AQs", "..."],
+  "decisions": [
+    {
+      "node": 2,
+      "seat": 1,
+      "line": [{ "action": "raise", "amount": 250 }],
+      "pot": 350,
+      "actions": [
+        { "action": "fold", "amount": null },
+        { "action": "call", "amount": null },
+        { "action": "raise", "amount": 750 },
+        { "action": "all_in", "amount": 2000 }
+      ],
+      "frequencies": [
+        [5.824111822947003e-6, 5.8241118229470055e-6, "..."],
+        [5.824111822947003e-6, 5.8241118229470055e-6, "..."],
+        [0.025945300885844274, 0.0016969794856227921, "..."],
+        [0.9740430508905098, 0.9982913722907314, "..."]
+      ],
+      "values": [
+        [-100.0, -100.0, "..."],
+        [176.06728318054172, 84.49976861573873, "..."],
+        [530.7399567872784, 254.43948137829528, "..."],
+        [539.9129655707775, 269.0103327447554, "..."]
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `settings` | The settings that the result depends on, with the defaults filled in. `payouts` is `null` when a stack is worth its chips. `rake_cap` is `null` for a rake without a cap. `deals` and `seed` are `null` for two players. The number of threads and the memory limit do not change the result and are not listed. |
+| `tree` | The number of nodes of the betting tree, and how many of them are decisions, folds, showdowns and flops. |
+| `report.solver` | `classes` for two players, who are solved on the 169 hand classes, and `sample` for three or more, who are solved on sampled deals. |
+| `report.iterations`, `report.converged` | The iterations that were run, and whether the target was reached. |
+| `report.unit` | `chips`, or `prize_equity` with `--payouts`. It is the unit of the values, the gains and the exploitability. |
+| `report.values` | What each seat wins or loses per hand on average. |
+| `report.gains` | What each seat gains by switching to its best strategy while the others keep theirs. |
+| `report.exploitability` | For two players the mean of the two gains. For three or more players the largest gain. |
+| `report.leaves` | How the ends of the lines were valued: `exact` for folds and showdowns, `solved` for flops valued by solved play, `modeled` for flops valued by a model. |
+| `report.flop_values` | `none` if no line reaches the flop, `modeled` if the flops are valued by the equity model. `solved` and `mixed` are for sources of values that this command does not offer yet. |
+| `hands` | The names of the 169 hand classes, in the order of the frequencies and the values. |
+| `decisions[]` | Every decision of the tree in the order of its nodes, or the one decision of `--line`. |
+| `decisions[].node`, `.seat`, `.pot` | The number of the node, the seat that acts, and the chips in the pot with the antes. |
+| `decisions[].line` | The actions that lead to the decision from the start of the hand. `amount` is the chips that the bet of the player totals after a raise or an all-in, and `null` for the other actions. |
+| `decisions[].actions` | The actions of the decision, in the order of the tree. |
+| `decisions[].frequencies` | One list per action: how often each hand class takes the action. The frequencies of a class sum to one over the actions. |
+| `decisions[].values` | One list per action: the value of the action for each hand class, in the unit of the report. It is what the player wins or loses on average from the start of the hand, with the blinds and antes that the player posted counted as lost. |
+
+A result with every decision of a large tree is large: 169 frequencies and
+169 values for every action of every decision.
+
 ### Estimate
 
 ```json
@@ -1583,7 +1915,7 @@ machine that does other work at the same time gives longer times.
 | `kind` | `"generate"`, also for `resume`. |
 | `job` | The name of the job. |
 | `complete` | `true` if every flop is solved and the pack is written. `false` after a run that `--max-flops` stopped. |
-| `work` | The path of the work directory. `null` when it was removed. |
+| `work` | The path of the work directory. `null` when it was removed. It is the path also for a finished job whose work directory could not be removed. |
 | `pack`, `report` | The paths of the pack and of its report. `null` while the job is not complete. |
 | `pack_bytes` | The size of the pack. `null` while the job is not complete. |
 | `threads` | The number of threads of this run. |
