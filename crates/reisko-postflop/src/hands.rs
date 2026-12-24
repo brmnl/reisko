@@ -20,14 +20,16 @@ pub(crate) struct Hands {
     pub(crate) weights: Vec<f64>,
     /// The weight of each hand in the range as it was given, above 0.
     pub(crate) given: Vec<f64>,
-    /// The power of two that the given weights are multiplied with.
+    /// The two powers of two that the given weights are multiplied with,
+    /// one after the other. The second is 1 unless the weights are near
+    /// the smallest numbers.
     ///
     /// Strategies and values do not depend on the scale of the weights of
     /// a range, and a power of two changes no bit of them. The numbers
     /// that a solve stores do depend on it, and compact storage has a
     /// fixed range. With weights near 1 the stored numbers stay in that
     /// range whatever the scale of the range that was given.
-    pub(crate) scale: f64,
+    pub(crate) scale: [f64; 2],
     /// The identifiers of the two cards of each hand.
     pub(crate) ids: Vec<[usize; 2]>,
     /// The bits of the two cards of each hand.
@@ -86,18 +88,27 @@ impl Hands {
         }
         card_start.push(with_card.len());
         let given: Vec<f64> = kept.iter().map(|&(_, weight)| weight).collect();
-        let largest = given.iter().copied().fold(0.0, f64::max);
-        let mut scale = 1.0;
-        while largest * scale > 1.0 {
-            scale *= 0.5;
-        }
-        while largest * scale <= 0.5 {
-            scale *= 2.0;
+        // The scale is found in two steps, each within the range of the
+        // numbers: the smallest weights are further from 1 than one number
+        // can express as a factor.
+        let mut weights = given.clone();
+        let mut scale = [1.0; 2];
+        for step in &mut scale {
+            let largest = weights.iter().copied().fold(0.0, f64::max);
+            while largest * *step > 1.0 && *step > 1e-300 {
+                *step *= 0.5;
+            }
+            while largest * *step <= 0.5 && *step < 1e300 {
+                *step *= 2.0;
+            }
+            for weight in &mut weights {
+                *weight *= *step;
+            }
         }
         Ok(Hands {
             card_start,
             with_card,
-            weights: given.iter().map(|weight| weight * scale).collect(),
+            weights,
             given,
             scale,
             ids: cards

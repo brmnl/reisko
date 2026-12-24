@@ -634,9 +634,9 @@ impl Solver {
         let mut solved = self.reach_to(node, &located.contexts, player)?;
         // The solver works with weights times a power of two. The weights
         // are returned in the scale of the range that was given.
-        let scale = self.subgame.hands[player.index()].scale;
+        let [first, second] = self.subgame.hands[player.index()].scale;
         for weight in &mut solved {
-            *weight /= scale;
+            *weight = *weight / second / first;
         }
         Some(self.renamed(player, &located.renamings, &solved))
     }

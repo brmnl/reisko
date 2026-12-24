@@ -366,6 +366,21 @@ fn a_solve_does_not_depend_on_the_scale_of_the_ranges() -> Result<(), Box<dyn st
             }
         }
 
+        // The smallest weights that a number can hold are scaled in two
+        // steps, and the values are those of weights of 1.
+        for weight in [5e-309, 1e-320] {
+            let mut scaled = weighted(weight, 1.0, storage)?;
+            scaled.run(iterations);
+            let found = scaled.exploitability_share();
+            assert!(
+                found < 2.0 * exploitability + 1e-4,
+                "{storage:?} {weight}: {found}"
+            );
+            assert!((scaled.values()[0] - plain.values()[0]).abs() < 1.0);
+            let reach = scaled.reach_at(0, &[], OOP).ok_or("the reach")?;
+            assert!(reach.iter().all(|reach| reach.is_finite() && *reach > 0.0));
+        }
+
         // Another factor rounds the weights differently, so bits may
         // differ. The solve is as accurate as with weights of 1.
         for (first, second) in [
