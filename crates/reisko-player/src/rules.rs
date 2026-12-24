@@ -34,6 +34,10 @@ pub enum RuleError {
     /// The pot is empty.
     #[error("the pot is empty")]
     EmptyPot,
+    /// The chips to call are more than the pot, which holds the bet that
+    /// is to call.
+    #[error("the chips to call are more than the pot")]
+    CallAbovePot,
 }
 
 /// A decision after the flop that the rules of the player choose an action
@@ -69,7 +73,8 @@ impl RuleSpot {
     ///
     /// `board` holds the three to five cards on the table. `players` is the
     /// number of players who are still in the hand, the seat included.
-    /// `pot` holds all chips in the middle, with the bets of this street.
+    /// `pot` holds all chips in the middle, with the bets of this street,
+    /// so the chips to call are never more than the pot.
     #[must_use]
     pub fn new(board: &[Card], hand: [Card; 2], players: usize, pot: u32) -> RuleSpot {
         RuleSpot {
@@ -276,7 +281,7 @@ impl Player {
     ///   thirds of the pot after the call.
     /// - **Chips.** A bet or a raise that needs the rest of the chips or
     ///   more is an all-in. A seat that cannot cover the call folds or
-    ///   calls with what it has.
+    ///   calls with what it has, and a seat without chips checks or calls.
     ///
     /// The profile of the player then scales these frequencies like those
     /// of a reference: folds, bets and raises, and bets and raises with a
@@ -291,7 +296,8 @@ impl Player {
     ///
     /// Returns a [`RuleError`] if the board does not have three to five
     /// cards, if a card is used twice, if the number of players is not
-    /// from 2 to 9, or if the pot is empty.
+    /// from 2 to 9, if the pot is empty, or if the chips to call are more
+    /// than the pot.
     ///
     /// # Examples
     ///
@@ -325,6 +331,9 @@ impl Player {
         }
         if spot.pot == 0 {
             return Err(RuleError::EmptyPot);
+        }
+        if spot.to_call > spot.pot {
+            return Err(RuleError::CallAbovePot);
         }
         let category =
             HandCategory::on_board(&spot.board, spot.hand).ok_or(RuleError::InvalidCards)?;
@@ -384,6 +393,10 @@ impl RuleSpot {
 
     /// Returns the actions and their frequencies where a bet is to call.
     fn facing_a_bet(spot: &RuleSpot, share: f64) -> (Vec<Action>, Vec<f64>) {
+        if spot.stack == 0 {
+            // A seat without chips has nothing to pay and nothing to fold.
+            return (vec![Action::Call], vec![1.0]);
+        }
         let call = spot.to_call.min(spot.stack);
         let after = f64::from(spot.pot) + f64::from(call);
         let price = f64::from(call) / after;

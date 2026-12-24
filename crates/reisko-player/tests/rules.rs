@@ -180,9 +180,13 @@ fn the_chips_of_the_seat_limit_the_actions() -> TestResult {
         player.act_by_rules(&more, 0, 0)?.actions(),
         [Check, Bet(200)]
     );
-    // Without chips the seat checks.
+    // Without chips the seat checks, or calls for nothing: it never
+    // folds a hand that costs nothing to hold.
     let none = spot("Ks 7d 4c", "Kh Kd", 3, 300)?.with_stack(0);
     assert_eq!(player.act_by_rules(&none, 0, 0)?.actions(), [Check]);
+    let none = spot("Ks 7d 4c", "3h 2h", 9, 300)?.facing(100).with_stack(0);
+    let choice = player.act_by_rules(&none, 0, 0)?;
+    assert_eq!((choice.actions(), choice.rule()), (&[Call][..], &[1.0][..]));
     // A raise that needs the rest of the chips is an all-in.
     let raise = spot("Ks 7d 4c", "Kh Kd", 3, 500)?
         .facing(200)
@@ -293,6 +297,12 @@ fn spots_that_are_not_valid_are_errors() -> TestResult {
         rules(&spot("Ks 7d 4c", "Ah Kd", 3, 0)?),
         Err(RuleError::EmptyPot)
     );
+    // The pot holds the bet that is to call.
+    assert_eq!(
+        rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.facing(11)),
+        Err(RuleError::CallAbovePot)
+    );
+    assert!(rules(&spot("Ks 7d 4c", "Ah Kd", 3, 10)?.facing(10)).is_ok());
     // A card twice: in the hand, on the board, and in both.
     for (board, hand) in [
         ("Ks 7d 4c", "Ah Ah"),
@@ -340,6 +350,8 @@ mod props {
         ) {
             let cards: Vec<Card> = cards.iter().filter_map(|id| Card::from_id(*id)).collect();
             prop_assert_eq!(cards.len(), 7);
+            // The chips to call are a part of the pot.
+            let to_call = to_call.min(pot);
             let spot = RuleSpot::new(&cards[2..2 + board_cards], [cards[0], cards[1]], players, pot)
                 .facing(to_call)
                 .with_stack(stack);
@@ -365,14 +377,20 @@ mod props {
             let facing = to_call > 0;
             for action in choice.actions() {
                 match *action {
-                    Action::Fold | Action::Call => prop_assert!(facing),
+                    Action::Fold => prop_assert!(facing && stack > 0),
+                    Action::Call => prop_assert!(facing),
                     Action::Check => prop_assert!(!facing),
                     Action::Bet(chips) => prop_assert!(!facing && chips >= 1 && chips < stack),
                     Action::Raise(chips) => prop_assert!(facing && chips > to_call && chips < stack),
                     Action::AllIn(chips) => prop_assert!(chips == stack && stack > 0 && (!facing || stack > to_call)),
                 }
             }
-            prop_assert_eq!(choice.actions()[0], if facing { Action::Fold } else { Action::Check });
+            let first = match (facing, stack) {
+                (false, _) => Action::Check,
+                (true, 0) => Action::Call,
+                (true, _) => Action::Fold,
+            };
+            prop_assert_eq!(choice.actions()[0], first);
         }
     }
 }
