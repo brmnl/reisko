@@ -9,8 +9,8 @@ use std::error::Error;
 use common::{LATER_KIND, RAINBOW, TRIPS, key, patch_index, repair_header};
 use reisko_cards::{Card, canonical_flop, canonical_flops};
 use reisko_store::{
-    BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, PackError, PackPart, PackWriter,
-    ValueBlock, crc32, hands,
+    BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, MAX_BLOCK_LEN, Pack, PackError, PackPart,
+    PackWriter, ValueBlock, crc32, hands,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -422,5 +422,19 @@ fn every_canonical_flop_is_a_valid_key() -> TestResult {
     keys.sort();
     keys.dedup();
     assert_eq!(keys.len(), 1_755);
+    Ok(())
+}
+
+#[test]
+fn a_block_above_the_largest_size_is_not_added() -> TestResult {
+    let mut writer = PackWriter::new();
+    let largest = vec![0; usize::try_from(MAX_BLOCK_LEN)?];
+    let mut larger = largest.clone();
+    larger.push(0);
+    assert_eq!(
+        writer.add(key(RAINBOW, 0, 1)?, larger),
+        Err(PackError::TooLarge)
+    );
+    assert_eq!(writer.add(key(RAINBOW, 0, 1)?, largest), Ok(()));
     Ok(())
 }

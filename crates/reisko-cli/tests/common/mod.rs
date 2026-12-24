@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use reisko_cli::Job;
+use reisko_store::{ENTRY_LEN, HEADER_LEN, Header, Manifest, PackInfo};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// The result of a test or a helper that can fail in several ways.
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -239,6 +241,49 @@ pub(crate) fn result(run: &Run) -> TestResult<Value> {
         return Err(format!("the command failed: {run:?}").into());
     }
     Ok(serde_json::from_str(&run.stdout)?)
+}
+
+/// Returns the statement of a pack with another solver version and date.
+pub(crate) fn restated(info: &PackInfo, version: &str, date: &str) -> PackInfo {
+    let changed = PackInfo::new(version, date)
+        .with_settings(info.settings().clone())
+        .with_license(info.license())
+        .with_origin(info.generated_by(), info.job());
+    info.exploitabilities()
+        .fold(changed, |changed, (flop, share)| {
+            changed.with_exploitability(flop, share)
+        })
+}
+
+/// Returns a pack with the encoding of one entry of its index replaced by
+/// a number that no version knows. The checksums of the header and the
+/// hash of the index in the manifest are made to fit again, so the pack
+/// passes every check of its bytes.
+pub(crate) fn with_unknown_encoding(bytes: &[u8], entry: usize) -> TestResult<Vec<u8>> {
+    let header = Header::parse(bytes.get(..HEADER_LEN).ok_or("a header")?)?;
+    let blocks_at = usize::try_from(header.blocks_offset())?;
+    let manifest_at = usize::try_from(header.manifest_offset())?;
+    let mut index = bytes[HEADER_LEN..blocks_at].to_vec();
+    // The encoding is the two bytes at the position 10 of an entry.
+    index[entry * ENTRY_LEN + 10..][..2].copy_from_slice(&7_u16.to_le_bytes());
+    let blocks = &bytes[blocks_at..manifest_at];
+    // The hash in lowercase hexadecimal.
+    let mut hash = String::new();
+    for byte in Sha256::digest(&index) {
+        for digit in [byte >> 4, byte & 0xF] {
+            hash.push(char::from_digit(u32::from(digit), 16).ok_or("a digit")?);
+        }
+    }
+    let manifest = Manifest::from_json(&bytes[manifest_at..])?;
+    let manifest =
+        Manifest::new(manifest.info().clone(), &hash, manifest.blocks_sha256())?.to_json()?;
+    let header =
+        Header::new(header.index_count(), header.blocks_len(), &manifest)?.with_index(&index);
+    let mut changed = header.to_bytes().to_vec();
+    changed.extend_from_slice(&index);
+    changed.extend_from_slice(blocks);
+    changed.extend_from_slice(&manifest);
+    Ok(changed)
 }
 
 /// Writes a variant of the tiny job in which the first flop misses the

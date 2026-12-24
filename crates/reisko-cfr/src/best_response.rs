@@ -121,6 +121,20 @@ impl GameTree {
             best_actions: vec![None; self.info_sets.len()],
             values: vec![None; self.nodes.len()],
         };
+        // The information sets of the player, deepest first. A set below
+        // another one has all its states below states of that one, so its
+        // first state has a larger index, and it is settled first.
+        let mut own: Vec<(usize, usize)> = self
+            .info_sets
+            .iter()
+            .enumerate()
+            .filter(|(_, info_set)| info_set.player == player)
+            .filter_map(|(index, info_set)| Some((*info_set.nodes.iter().min()?, index)))
+            .collect();
+        own.sort_unstable_by(|first, second| second.cmp(first));
+        for (_, info_set) in own {
+            response.settle(info_set);
+        }
         response.value(0)
     }
 }
@@ -131,8 +145,9 @@ impl GameTree {
 /// values over its states, each weighted by the probability that chance and
 /// the other player lead there. The value of a state below depends on the
 /// best actions of deeper information sets only, because the game has perfect
-/// recall. So the recursion never returns to an information set it is
-/// working on.
+/// recall. The sets are therefore settled from the deepest up, and no
+/// function calls itself: the memory in use does not grow with the shape of
+/// the tree beyond a list of the states on one path and their children.
 struct BestResponse<'a> {
     tree: &'a GameTree,
     strategy: &'a Strategy,
@@ -143,51 +158,82 @@ struct BestResponse<'a> {
 }
 
 impl BestResponse<'_> {
-    /// Returns the value of a state for the responding player.
-    fn value(&mut self, index: usize) -> f64 {
-        if let Some(value) = self.values[index] {
-            return value;
-        }
+    /// Returns the value of a state for the responding player. The
+    /// information sets of the player below the state are settled.
+    fn value(&mut self, start: usize) -> f64 {
         let tree = self.tree;
-        let value = match tree.nodes[index] {
-            Node::Terminal { utility } => match self.player {
-                Player::First => utility,
-                Player::Second => -utility,
-            },
-            Node::Chance { first_child, count } => {
-                let mut sum = 0.0;
-                for offset in first_child..first_child + count {
-                    sum += tree.probabilities[offset] * self.value(tree.children[offset]);
-                }
-                sum
+        let strategy = self.strategy;
+        // The states whose values are still needed. A state stays in the
+        // list until its children have values.
+        let mut pending = vec![start];
+        while let Some(&index) = pending.last() {
+            if self.values[index].is_some() {
+                pending.pop();
+                continue;
             }
-            Node::Decision {
-                info_set,
-                first_child,
-            } => {
-                if tree.info_sets[info_set].player == self.player {
-                    let action = self.best_action(info_set);
-                    self.value(tree.children[first_child + action])
-                } else {
-                    let strategy = self.strategy;
+            // The places of the children that the value is made of.
+            let children = match tree.nodes[index] {
+                Node::Terminal { .. } => 0..0,
+                Node::Chance { first_child, count } => first_child..first_child + count,
+                Node::Decision {
+                    info_set,
+                    first_child,
+                } => {
+                    if tree.info_sets[info_set].player == self.player {
+                        // A set that is not settled counts with its first
+                        // action. The order of the sets rules this out.
+                        let action = self.best_actions[info_set].unwrap_or(0);
+                        first_child + action..first_child + action + 1
+                    } else {
+                        first_child..first_child + strategy.at(info_set).len()
+                    }
+                }
+            };
+            let waiting = pending.len();
+            for offset in children.clone() {
+                let child = tree.children[offset];
+                if self.values[child].is_none() {
+                    pending.push(child);
+                }
+            }
+            if pending.len() > waiting {
+                continue;
+            }
+            let of = |offset: usize| self.values[tree.children[offset]].unwrap_or(0.0);
+            let value = match tree.nodes[index] {
+                Node::Terminal { utility } => match self.player {
+                    Player::First => utility,
+                    Player::Second => -utility,
+                },
+                Node::Chance { .. } => {
                     let mut sum = 0.0;
-                    for (action, &probability) in strategy.at(info_set).iter().enumerate() {
-                        sum += probability * self.value(tree.children[first_child + action]);
+                    for offset in children {
+                        sum += tree.probabilities[offset] * of(offset);
                     }
                     sum
                 }
-            }
-        };
-        self.values[index] = Some(value);
-        value
+                Node::Decision { info_set, .. } => {
+                    if tree.info_sets[info_set].player == self.player {
+                        of(children.start)
+                    } else {
+                        let mut sum = 0.0;
+                        for (offset, &probability) in children.zip(strategy.at(info_set)) {
+                            sum += probability * of(offset);
+                        }
+                        sum
+                    }
+                }
+            };
+            self.values[index] = Some(value);
+            pending.pop();
+        }
+        self.values[start].unwrap_or(0.0)
     }
 
-    /// Returns the best action of an information set of the responding
-    /// player. Ties go to the action with the lowest index.
-    fn best_action(&mut self, info_set: usize) -> usize {
-        if let Some(action) = self.best_actions[info_set] {
-            return action;
-        }
+    /// Chooses the best action of an information set of the responding
+    /// player. Ties go to the action with the lowest index. The sets of the
+    /// player below this one are settled.
+    fn settle(&mut self, info_set: usize) {
         let tree = self.tree;
         let mut best = (0, f64::NEG_INFINITY);
         for action in 0..tree.info_sets[info_set].actions {
@@ -202,7 +248,6 @@ impl BestResponse<'_> {
             }
         }
         self.best_actions[info_set] = Some(best.0);
-        best.0
     }
 }
 

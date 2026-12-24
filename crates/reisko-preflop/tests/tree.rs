@@ -202,11 +202,13 @@ fn an_all_in_below_a_full_raise_does_not_reopen_the_betting() {
         (1, vec![Fold, Call, AllIn(399)])
     );
     // A player who has not acted yet may raise. The smallest raise is still
-    // by 150: to 549. The sized raise is 2.3 * 399, rounded: 918.
+    // by 150: to 549. The all-in is not a full raise, so the sized raise is
+    // still a 3-bet, of the bet to match with the all-in as one caller:
+    // 399 * (3 + 1) = 1,596.
     let line = [Raise(250), AllIn(399)];
     assert_eq!(
         decision(&tree, &line),
-        (2, vec![Fold, Call, Raise(918), AllIn(10_000)])
+        (2, vec![Fold, Call, Raise(1_596), AllIn(10_000)])
     );
     // Back at the opener after folds: call or fold, no raise.
     let line = [Raise(250), AllIn(399), Fold, Fold, Fold, Fold];
@@ -514,4 +516,176 @@ fn the_node_limit_is_enforced() {
         PreflopTree::build(&heads_up().with_max_nodes(22)),
         Err(PreflopError::TooManyNodes(22))
     );
+}
+
+#[test]
+fn all_ins_that_add_up_to_a_full_raise_reopen_the_betting() {
+    // The open to 250 is a raise of 150. Seat 1 is all-in for 350 and seat
+    // 2 for 450: each raises by 100, less than a full raise.
+    let config = six_players()
+        .with_stacks(&[10_000, 350, 450, 10_000, 10_000, 10_000])
+        .unwrap();
+    let tree = PreflopTree::build(&config).unwrap();
+    // After the first all-in the opener would face 100 more: no raise.
+    let line = [Raise(250), AllIn(350), Fold, Fold, Fold, Fold];
+    assert_eq!(decision(&tree, &line), (0, vec![Fold, Call]));
+    // After both, the opener faces 200 more, which is a full raise, and
+    // seat 3 has called and can answer. The opener may raise: the 3-bet of
+    // 450 with three callers is 450 * (3 + 3) = 2,700.
+    let line = [Raise(250), AllIn(350), AllIn(450), Call, Fold, Fold];
+    assert_eq!(
+        decision(&tree, &line),
+        (0, vec![Fold, Call, Raise(2_700), AllIn(10_000)])
+    );
+    // Seat 3 has not acted before and may raise in any case. The all-ins
+    // are no full raises, so the sizes are still those of a 3-bet:
+    // 450 * (3 + 2) = 2,250. The smallest raise would be to 600.
+    let line = [Raise(250), AllIn(350), AllIn(450)];
+    assert_eq!(
+        decision(&tree, &line),
+        (3, vec![Fold, Call, Raise(2_250), AllIn(10_000)])
+    );
+    // If the opener only calls the 450, the betting is closed for seat 3,
+    // who called 450 and faces nothing more.
+    let line = [Raise(250), AllIn(350), AllIn(450), Call, Fold, Fold, Call];
+    assert_eq!(walk(&tree, &line).kind(), &PreflopNodeKind::Flop);
+
+    // The same with limps: a limp of 100, then all-ins to 150 and to 200.
+    // The limper faces 100 more, which is a full raise of the big blind.
+    let config = six_players()
+        .with_stacks(&[10_000, 150, 200, 10_000, 10_000, 10_000])
+        .unwrap()
+        .with_limp(true);
+    let tree = PreflopTree::build(&config).unwrap();
+    let line = [Call, AllIn(150), AllIn(200), Call, Fold, Fold];
+    let (seat, actions) = decision(&tree, &line);
+    assert_eq!(seat, 0);
+    assert!(
+        actions.iter().any(|action| action.is_raise()),
+        "{actions:?}"
+    );
+    // After one of the all-ins the limper faces 50 more: no raise.
+    let line = [Call, AllIn(150), Fold, Call, Fold, Fold];
+    assert_eq!(decision(&tree, &line), (0, vec![Fold, Call]));
+}
+
+#[test]
+fn sizes_that_give_the_same_chips_are_one_raise() {
+    // Two open sizes that round to 200 chips, without the all-in option.
+    for sizes in [[2.0, 2.004], [1.5, 2.0]] {
+        let sizes = RaiseSizes::new(&sizes, &[3.0], &[2.3]);
+        let config = heads_up().with_sizes(&sizes).unwrap().with_all_in(false);
+        let tree = PreflopTree::build(&config).unwrap();
+        assert_eq!(decision(&tree, &[]), (0, vec![Fold, Raise(200)]));
+    }
+    // A size that the stack does not cover still becomes the all-in.
+    let sizes = RaiseSizes::new(&[2.0, 30.0], &[3.0], &[2.3]);
+    let config = table(2)
+        .with_stacks(&[2_000, 2_000])
+        .unwrap()
+        .with_sizes(&sizes)
+        .unwrap()
+        .with_all_in(false);
+    let tree = PreflopTree::build(&config).unwrap();
+    assert_eq!(
+        decision(&tree, &[]),
+        (0, vec![Fold, Raise(200), AllIn(2_000)])
+    );
+}
+
+#[test]
+fn a_seat_without_a_raise_may_call() {
+    // No open sizes, no all-in option and no limping: a seat that faces
+    // the big blind has no raise, so it may call.
+    let sizes = RaiseSizes::new(&[], &[3.0], &[2.3]);
+    let config = table(3).with_sizes(&sizes).unwrap().with_all_in(false);
+    let tree = PreflopTree::build(&config).unwrap();
+    assert_eq!(decision(&tree, &[]), (0, vec![Fold, Call]));
+    assert_eq!(decision(&tree, &[Call]), (1, vec![Fold, Call]));
+    // The big blind has no raise either and checks.
+    assert_eq!(decision(&tree, &[Call, Call]), (2, vec![Check]));
+    assert_eq!(
+        walk(&tree, &[Call, Call, Check]).kind(),
+        &PreflopNodeKind::Flop
+    );
+
+    // Calling an all-in is not a limp, also when the all-in is less than
+    // a raise of the big blind. Seat 0 has 150 chips, and limping is off.
+    let config = table(3).with_stacks(&[150, 10_000, 10_000]).unwrap();
+    let tree = PreflopTree::build(&config).unwrap();
+    assert_eq!(decision(&tree, &[]), (0, vec![Fold, AllIn(150)]));
+    let (seat, actions) = decision(&tree, &[AllIn(150)]);
+    assert_eq!((seat, &actions[..2]), (1, &[Fold, Call][..]));
+}
+
+#[test]
+fn a_call_for_less_and_an_all_in_for_less_count_as_callers() {
+    // Seat 1 has 180 chips and calls the open to 250 for less. Seat 2 is
+    // sized with one caller: 250 * (3 + 1) = 1,000.
+    let config = table(5)
+        .with_stacks(&[10_000, 180, 10_000, 10_000, 10_000])
+        .unwrap()
+        .with_all_in(false);
+    let tree = PreflopTree::build(&config).unwrap();
+    assert_eq!(
+        decision(&tree, &[Raise(250), Call]),
+        (2, vec![Fold, Call, Raise(1_000)])
+    );
+    // A full raise starts the count again: the 4-bet over the raise to
+    // 1,000 has no caller, 1,000 * 2.3 = 2,300.
+    let line = [Raise(250), Call, Raise(1_000), Fold, Fold];
+    assert_eq!(decision(&tree, &line), (0, vec![Fold, Call, Raise(2_300)]));
+}
+
+#[test]
+fn a_size_counts_the_other_players_once_each() {
+    // Two limps of 100, then all-ins to 150 and to 200. Together the
+    // all-ins are a full raise of the big blind, so the limpers may raise
+    // when the betting comes back. The bet to raise is 200, and an open is
+    // 2.5 times the bet plus one bet per caller.
+    let config = six_players()
+        .with_stacks(&[10_000, 10_000, 150, 200, 10_000, 10_000])
+        .unwrap()
+        .with_limp(true)
+        .with_all_in(false);
+    let tree = PreflopTree::build(&config).unwrap();
+    // Seat 0 limped before. The other players in the pot are the second
+    // limper and the two all-ins: 200 * (2.5 + 3) = 1,100. The seat does
+    // not count its own limp.
+    let line = [Call, Call, AllIn(150), AllIn(200), Fold, Fold];
+    assert_eq!(decision(&tree, &line), (0, vec![Fold, Call, Raise(1_100)]));
+    // Seat 0 calls again. For seat 1 it is still one player: 1,100.
+    let line = [Call, Call, AllIn(150), AllIn(200), Fold, Fold, Call];
+    assert_eq!(decision(&tree, &line), (1, vec![Fold, Call, Raise(1_100)]));
+    // With the blinds in the pot too there are five other players, at a
+    // table of six: 200 * (2.5 + 5) = 1,500.
+    let line = [Call, Call, AllIn(150), AllIn(200), Call, Call, Call];
+    assert_eq!(decision(&tree, &line), (1, vec![Fold, Call, Raise(1_500)]));
+    // A caller who folds when the betting comes back still counts: the
+    // chips of the call are in the pot.
+    let line = [Call, Call, AllIn(150), AllIn(200), Call, Call, Fold];
+    assert_eq!(decision(&tree, &line), (1, vec![Fold, Call, Raise(1_500)]));
+}
+
+#[test]
+fn tables_whose_chips_do_not_fit_are_rejected() {
+    assert_eq!(
+        PreflopConfig::new(2, u32::MAX, 50, 100),
+        Err(PreflopError::TooManyChips)
+    );
+    assert_eq!(
+        table(3).with_stacks(&[2_000_000_000, 2_000_000_000, 1_000_000_000]),
+        Err(PreflopError::TooManyChips)
+    );
+    // An ante that no number can add to the blind is more than any stack.
+    assert_eq!(
+        table(2).with_ante(u32::MAX),
+        Err(PreflopError::StackTooSmall(0))
+    );
+    // The largest table that fits: the pot of a called all-in is exact.
+    let config = PreflopConfig::new(2, 2_147_483_647, 50, 100).unwrap();
+    let tree = PreflopTree::build(&config).unwrap();
+    let showdown = walk(&tree, &[AllIn(2_147_483_647), Call]);
+    assert_eq!(showdown.pot(), 4_294_967_294);
+    assert!(PreflopError::TooManyChips.to_string().contains("32-bit"));
 }
