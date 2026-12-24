@@ -122,7 +122,8 @@ cargo run -p reisko --example river
 # The round before the flop for two players, with the equity model.
 cargo run -p reisko --example preflop
 
-# A small job solved into a pack, and a hand looked up in the pack.
+# A small job solved into a pack, and a hand looked up in the pack and
+# compared with the solver.
 cargo run -p reisko --example pack
 ```
 
