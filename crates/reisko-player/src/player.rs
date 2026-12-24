@@ -359,7 +359,7 @@ impl Player {
         let frequencies = self.profile.apply_preflop(&actions, &reference);
         // The places before the flop come after those of the flop, the
         // turn and the river.
-        let drawn = self.draw(deal, (1 << 17) + node);
+        let drawn = self.draw(deal, node.wrapping_add(1 << 17));
         Some(PreflopChoice {
             index: pick(&frequencies, drawn),
             actions,
@@ -470,7 +470,7 @@ impl Player {
             // nothing stands for, is passed on as it is. The evaluation
             // below then says why the spot is not covered.
             let stand_in = decision.and_then(|(chips, actions, children)| {
-                let drawn = self.draw(deal, first + place);
+                let drawn = self.draw(deal, place.wrapping_add(first));
                 let (used, was_mapped) = Player::stand_in(actions, chips, played, drawn)?;
                 let index = actions.iter().position(|action| *action == used)?;
                 Some((used, was_mapped, children[index]))
@@ -502,7 +502,8 @@ impl Player {
             Evaluated::NotCovered(reason) => return Ok(Played::NotCovered(reason)),
         };
         let category = HandCategory::on_board(&board, hand);
-        let drawn = self.draw(deal, first + turn_line.len() + river_line.len());
+        let place_after = turn_line.len().wrapping_add(river_line.len());
+        let drawn = self.draw(deal, place_after.wrapping_add(first));
         let line = turn_actions.into_iter().chain(river_actions).collect();
         Ok(Played::Chosen(self.choose(
             &evaluation,

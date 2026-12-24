@@ -80,6 +80,8 @@ fn the_player_draws_preflop_actions_with_the_frequencies_of_the_class() -> TestR
         player.act_preflop(root, 0, hand, deal) != player.act_preflop(root, 1, hand, deal)
     });
     assert!(differs);
+    // Any number of a node gives an action.
+    assert!(player.act_preflop(root, usize::MAX, hand, 0).is_some());
     // The same card twice is no hand.
     assert_eq!(player.act_preflop(root, 0, [hand[0], hand[0]], 0), None);
 
