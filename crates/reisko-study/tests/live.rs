@@ -10,8 +10,8 @@ use reisko_postflop::SolveOptions;
 use reisko_reader::{PackReader, ReaderError};
 use reisko_store::hand_index;
 use reisko_study::{
-    Evaluated, Evaluation, LaterSpot, Library, LiveOptions, NotCovered, OffTree, ReferenceKind,
-    StudyError, TurnSolve, TurnSolved,
+    Evaluated, Evaluation, LaterSpot, Library, LiveOptions, Made, NotCovered, OffTree, PairKind,
+    ReferenceKind, StudyError, TurnSolve, TurnSolved, Viewed,
 };
 use reisko_tree::{Action, Position};
 
@@ -399,6 +399,118 @@ fn a_turn_with_bets_is_evaluated_against_the_live_solver() -> TestResult {
     assert_eq!(
         evaluation.actions()[0].value().to_bits(),
         worth[0].to_bits()
+    );
+    Ok(())
+}
+
+#[test]
+fn the_range_at_a_later_decision_is_that_of_the_live_solver() -> TestResult {
+    let library = with_turn_bets()?;
+    let solve = turn_after_checks(&library)?;
+    let solver = solve.solver();
+    // The start of the turn: every hand of the player out of position
+    // with its weight at the turn, and the numbers of an evaluation.
+    let Viewed::Covered(view) = solve.range_view(&[], None)? else {
+        return Err("the view is covered".into());
+    };
+    assert_eq!(
+        (view.node(), view.player(), view.pot()),
+        (0, Position::OutOfPosition, 100)
+    );
+    assert_eq!(view.actions(), [Check, Bet(50)]);
+    let weights = solve.hands(Position::OutOfPosition);
+    assert_eq!(view.hands().len(), weights.len());
+    for (row, (hand, weight)) in view.hands().iter().zip(&weights) {
+        assert_eq!(row.hand(), *hand);
+        assert_eq!(row.weight().to_bits(), weight.to_bits());
+        let evaluation = covered(&solve, &LaterSpot::new(*hand))?;
+        for (index, action) in evaluation.actions().iter().enumerate() {
+            assert_eq!(
+                row.frequencies()[index].to_bits(),
+                action.frequency().to_bits()
+            );
+            assert_eq!(row.values()[index].to_bits(), action.value().to_bits());
+        }
+    }
+    // The board is K-7-4-2: aces are an overpair, and seven-six is a pair
+    // of sevens, the second card of the board.
+    for row in view.hands() {
+        let class = reisko_ranges::HandClass::of(row.hand()).to_string();
+        let expected = match class.as_str() {
+            "AA" => Made::Pair(PairKind::Over),
+            "KK" => Made::ThreeOfAKind,
+            "AKs" => Made::Pair(PairKind::Top),
+            _ => Made::Pair(PairKind::Middle),
+        };
+        assert_eq!(row.category().made(), expected, "{class}");
+    }
+    // The summary is how often the range bets, with the weights.
+    let summary = view.summary();
+    let bets: f64 = view
+        .hands()
+        .iter()
+        .map(|row| row.weight() * row.frequencies()[1])
+        .sum();
+    assert!((summary[1].frequency() - bets / view.weight()).abs() < 1e-12);
+
+    // After a bet the other player decides, and a hand arrives with its
+    // weight at the turn: the player has not acted on the turn yet.
+    let Viewed::Covered(facing) = solve.range_view(&[Bet(50)], None)? else {
+        return Err("the view is covered".into());
+    };
+    assert_eq!((facing.player(), facing.pot()), (Position::InPosition, 150));
+    let weights = solve.hands(Position::InPosition);
+    for (row, (_, weight)) in facing.hands().iter().zip(&weights) {
+        assert!((row.weight() - weight).abs() < 1e-12);
+    }
+    // The player out of position on the river after a bet and a call: a
+    // hand arrives with how often it bet, and hands with the river card
+    // are left out.
+    let river: Card = "9s".parse()?;
+    let Viewed::Covered(later) = solve.range_view(&[Bet(50), Call], Some((river, &[])))? else {
+        return Err("the view is covered".into());
+    };
+    assert_eq!(
+        (later.player(), later.pot()),
+        (Position::OutOfPosition, 200)
+    );
+    assert!(later.hands().iter().all(|row| !row.hand().contains(&river)));
+    let reach = solver
+        .reach_at(later.node(), &[river], Position::OutOfPosition)
+        .ok_or("the reach")?;
+    for row in later.hands() {
+        let first = view
+            .hands()
+            .iter()
+            .find(|start| start.hand() == row.hand())
+            .ok_or("the hand")?;
+        assert!((row.weight() - first.weight() * first.frequencies()[1]).abs() < 1e-9);
+    }
+    assert!(reach.len() >= later.hands().len());
+
+    // Not covered, as for an evaluation.
+    assert_eq!(
+        solve.range_view(&[Call], None)?,
+        Viewed::NotCovered(NotCovered::Line(0))
+    );
+    assert_eq!(
+        solve.range_view(&[Check, Check], None)?,
+        Viewed::NotCovered(NotCovered::River)
+    );
+    assert_eq!(
+        solve.range_view(&[Bet(50), Fold], None)?,
+        Viewed::NotCovered(NotCovered::Ended)
+    );
+    // A size outside the tree is not translated in a view.
+    assert_eq!(
+        solve.range_view(&[Bet(70)], None)?,
+        Viewed::NotCovered(NotCovered::Line(0))
+    );
+    let turn: Card = "2h".parse()?;
+    assert!(
+        solve
+            .range_view(&[Check, Check], Some((turn, &[])))
+            .is_err()
     );
     Ok(())
 }
