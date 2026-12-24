@@ -127,6 +127,38 @@ const POSTFLOP: [&str; 21] = [
     "--pretty",
 ];
 
+/// The arguments of `solve preflop` as the help lists them.
+const PREFLOP: [&str; 28] = [
+    "--players <COUNT>",
+    "--stack <CHIPS>",
+    "--stacks <LIST>",
+    "--small-blind <CHIPS>",
+    "--big-blind <CHIPS>",
+    "--ante <CHIPS>",
+    "--straddle <CHIPS>",
+    "--limp",
+    "--open-sizes <LIST>",
+    "--three-bet-sizes <LIST>",
+    "--four-bet-sizes <LIST>",
+    "--per-caller <NUMBER>",
+    "--no-all-in",
+    "--max-nodes <COUNT>",
+    "--payouts <LIST>",
+    "--other-stacks <LIST>",
+    "--position-edge <SHARE>",
+    "--rake <RATE>",
+    "--rake-cap <CHIPS>",
+    "--target <BLINDS>",
+    "--max-iterations <COUNT>",
+    "--deals <COUNT>",
+    "--seed <NUMBER>",
+    "--threads <COUNT>",
+    "--memory-limit <SIZE>",
+    "--line <ACTIONS>",
+    "--json",
+    "--pretty",
+];
+
 #[test]
 fn help_goes_to_standard_output() -> TestResult {
     let run = reisko("--help")?;
@@ -135,7 +167,7 @@ fn help_goes_to_standard_output() -> TestResult {
     assert!(run.stdout.contains("Usage: reisko <COMMAND>"), "{run:?}");
     assert!(
         run.stdout
-            .contains("solve     Solve a single spot and print the result as JSON")
+            .contains("solve     Solve a single spot and print the result")
     );
     let estimate = "estimate  Predict the memory, the storage and the time of a job";
     assert!(run.stdout.contains(estimate), "{run:?}");
@@ -168,6 +200,11 @@ fn help_goes_to_standard_output() -> TestResult {
         run.stdout.contains("postflop  Solve a heads-up subgame"),
         "{run:?}"
     );
+    assert!(
+        run.stdout
+            .contains("preflop   Solve the round before the flop for 2 to 9 players"),
+        "{run:?}"
+    );
     Ok(())
 }
 
@@ -186,6 +223,7 @@ fn every_argument_of_solve_has_a_help_text() -> TestResult {
         ("diff", &DIFF[..]),
         ("solve pushfold", &PUSHFOLD[..]),
         ("solve postflop", &POSTFLOP[..]),
+        ("solve preflop", &PREFLOP[..]),
     ];
     for (spot, names) in commands {
         // The short help has one line per argument: its name and its text.

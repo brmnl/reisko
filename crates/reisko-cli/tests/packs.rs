@@ -1320,3 +1320,37 @@ fn verify_compares_the_date_and_the_version_of_a_report() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_message_quotes_a_bounded_part_of_a_report() -> TestResult {
+    let fixture = Fixture::new("long-report")?;
+    // A report whose schema is a text of 300,000 characters.
+    let long = format!("{{\"schema\": \"{}\"}}", "x".repeat(300_000));
+    let path = fixture.write("long", &fixture.bytes, Some(&long))?;
+    let run = reisko_on("verify", &[&path], "--sample 0 --json")?;
+    assert_eq!(run.status, Some(1), "{}", run.stderr.len());
+    let value: Value = serde_json::from_str(&run.stdout)?;
+    let found = problems(&value)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "report");
+    let quoted = found[0].2.matches('x').count();
+    assert!((100..=200).contains(&quoted), "{quoted}");
+    // Both streams stay small.
+    assert!(run.stdout.len() < 2_000, "{}", run.stdout.len());
+    assert!(run.stderr.len() < 2_000, "{}", run.stderr.len());
+
+    // A report that is far larger than any report is not read in full.
+    let huge = format!("{{\"schema\": \"{}\"}}", "x".repeat(17 << 20));
+    let path = fixture.write("huge", &fixture.bytes, Some(&huge))?;
+    let run = reisko_on("verify", &[&path], "--sample 0 --json")?;
+    assert_eq!(run.status, Some(1));
+    let value: Value = serde_json::from_str(&run.stdout)?;
+    assert!(
+        problems(&value)?[0]
+            .2
+            .ends_with(" is longer than the 16777216 bytes of the largest report"),
+        "{:?}",
+        problems(&value)?
+    );
+    Ok(())
+}
