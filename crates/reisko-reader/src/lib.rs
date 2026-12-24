@@ -11,6 +11,10 @@
 //! - [`PackReader::frequencies`] and [`PackReader::values`] look up one hand
 //!   at one decision. They take the actual cards and map their suits to the
 //!   canonical flop of the pack.
+//! - [`PackReader::turn_values`] looks up what a hand is worth at the start
+//!   of the turn after a line of the flop, for both players. A safe
+//!   re-solve of the turn needs these values, and a pack holds them only if
+//!   its job asked for them.
 //! - A lookup reads one block from the file with a positioned read. A
 //!   reader can be shared by any number of threads.
 //! - A flop or a decision that the pack does not hold gives

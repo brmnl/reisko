@@ -30,8 +30,10 @@ use std::io::{self, Write};
 
 use reisko_cards::Card;
 use reisko_cli::Job;
-use reisko_job::DecisionTable;
-use reisko_store::{BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, ValueBlock, hands};
+use reisko_job::{DecisionTable, TurnValueTable};
+use reisko_store::{
+    BlockKind, FrequencyBlock, HANDS_PER_FLOP, Key, Pack, TURN_VALUE_COLUMNS, ValueBlock, hands,
+};
 use serde::Serialize;
 
 use crate::SCHEMA;
@@ -282,11 +284,87 @@ fn check(
     }
 }
 
+/// Checks a block of values of a flop: the pack holds it, it has the
+/// given number of values for each of the hands of a flop and the
+/// precision of the job, and it decodes. Returns what is wrong.
+fn check_value_block(
+    pack: &Pack<'_>,
+    job: &Job,
+    (ids, node, kind): ([u8; 3], u32, BlockKind),
+    columns: usize,
+) -> Result<(), String> {
+    let bytes = Key::new(ids, node, kind)
+        .ok()
+        .and_then(|key| pack.block(&key))
+        .ok_or_else(|| String::from("the block is missing"))?;
+    let block = ValueBlock::parse(bytes).map_err(|error| error.to_string())?;
+    let shaped = block.columns() == columns
+        && block.hands() == HANDS_PER_FLOP
+        && block.precision() == job.value_precision();
+    if !shaped {
+        return Err(String::from("the block does not have the shape of the job"));
+    }
+    block
+        .decode()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Checks that every value of a block of values at the start of the turn
+/// is one that a hand can have: finite and from 0 to the pot and both
+/// stacks of the job, with one step of the precision over that range as
+/// the tolerance. A live solve makes the same check when it reads the
+/// values. Returns what is wrong.
+fn check_turn_values(pack: &Pack<'_>, job: &Job, ids: [u8; 3], node: u32) -> Result<(), String> {
+    let config = job.tree().config();
+    let limit = f64::from(config.starting_pot()) + 2.0 * f64::from(config.effective_stack());
+    let tolerance = 2.0 * job.value_precision().value_error() * limit;
+    let values = Key::new(ids, node, BlockKind::TURN_VALUES)
+        .ok()
+        .and_then(|key| pack.block(&key))
+        .and_then(|bytes| ValueBlock::parse(bytes).ok()?.decode().ok())
+        .ok_or_else(|| String::from("the block is missing"))?;
+    let outside = values.iter().find(|value| {
+        !(value.is_finite() && **value >= -tolerance && **value <= limit + tolerance)
+    });
+    match outside {
+        Some(value) => Err(format!(
+            "the block holds the value {value}, and a value is from 0 to {limit} chips"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Says that a flop does not have the number of blocks of the job:
+/// two for every decision, and one for every line to the turn if the job
+/// asks for the values at the start of the turn.
+fn wrong_block_count(job: &Job, found: usize, decisions: usize, turn_nodes: usize) -> String {
+    let values = if job.turn_values() {
+        format!(", and {turn_nodes} lines to the turn with one block of values each")
+    } else {
+        String::from("; the job asks for no values at the start of the turn")
+    };
+    format!(
+        "the flop has {found} blocks, and the betting tree of the job has {decisions} decisions \
+         on the flop with two blocks each{values}"
+    )
+}
+
 /// Checks that the pack holds the blocks that the job asks for, and
 /// returns the flops whose blocks are all sound, in the order of their
 /// cards.
 fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Card; 3]> {
     let decisions = flop_decisions(job.tree());
+    // The nodes of the blocks with the values at the start of the turn, if
+    // the job asks for them.
+    let turn_nodes: Vec<u32> = if job.turn_values() {
+        job.turn_nodes()
+            .into_iter()
+            .map(|node| u32::try_from(node).unwrap_or(u32::MAX))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let of_job: BTreeSet<[Card; 3]> = job.flops().iter().copied().collect();
     let stored = by_flop(pack.entries());
     let mut sound = Vec::new();
@@ -297,14 +375,18 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
             continue;
         };
         let before = problems.count;
-        if entries.len() != 2 * decisions.len() {
-            let reason = format!(
-                "the flop has {} blocks, and the betting tree of the job has {} decisions on \
-                 the flop with two blocks each",
-                entries.len(),
-                decisions.len()
-            );
+        if entries.len() != 2 * decisions.len() + turn_nodes.len() {
+            let reason = wrong_block_count(job, entries.len(), decisions.len(), turn_nodes.len());
             problems.add("blocks", Some(flop), None, reason);
+        }
+        for node in &turn_nodes {
+            let place = (*ids, *node, BlockKind::TURN_VALUES);
+            let stored = check_value_block(pack, job, place, TURN_VALUE_COLUMNS)
+                .and_then(|()| check_turn_values(pack, job, *ids, *node));
+            if let Err(reason) = stored {
+                let reason = format!("values at the start of the turn: {reason}");
+                problems.add("blocks", Some(flop), Some(*node), reason);
+            }
         }
         // The pack parser checks the bytes of a block and not its encoding.
         // A reader skips a block in an encoding that it does not know.
@@ -342,19 +424,7 @@ fn check_blocks(pack: &Pack<'_>, job: &Job, problems: &mut Problems) -> Vec<[Car
                     format!("frequencies: {reason}"),
                 );
             }
-            let values = block(BlockKind::VALUES).and_then(|bytes| {
-                let block = ValueBlock::parse(bytes).map_err(|error| error.to_string())?;
-                let shaped = block.columns() == actions
-                    && block.hands() == HANDS_PER_FLOP
-                    && block.precision() == job.value_precision();
-                if !shaped {
-                    return Err(String::from("the block does not have the shape of the job"));
-                }
-                block
-                    .decode()
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            });
+            let values = check_value_block(pack, job, (*ids, node, BlockKind::VALUES), actions);
             if let Err(reason) = values {
                 problems.add(
                     "blocks",
@@ -477,6 +547,9 @@ fn check_accuracy(
         };
         for table in solved.tables() {
             compare(pack, job, *flop, table, &mut accuracy, problems);
+        }
+        for table in solved.turn_values() {
+            compare_turn_values(pack, job, *flop, table, &mut accuracy, problems);
         }
         accuracy.accurate = problems.count == before;
         flops.push(accuracy);
@@ -616,6 +689,62 @@ fn compare(
             );
             problems.add("accuracy", Some(flop), Some(table.node()), reason);
         }
+    }
+}
+
+/// Compares the stored values at the start of the turn after one line of
+/// the flop with the solved numbers. A value is within half a step of the
+/// range of its block.
+fn compare_turn_values(
+    pack: &Pack<'_>,
+    job: &Job,
+    flop: [Card; 3],
+    table: &TurnValueTable,
+    accuracy: &mut FlopAccuracy,
+    problems: &mut Problems,
+) {
+    let ids = flop.map(Card::id);
+    let stored = Key::new(ids, table.node(), BlockKind::TURN_VALUES)
+        .ok()
+        .and_then(|key| pack.block(&key))
+        .and_then(|bytes| ValueBlock::parse(bytes).ok())
+        .and_then(|block| block.decode().ok());
+    let Some(stored) = stored else {
+        let reason = String::from("the values at the start of the turn cannot be read");
+        problems.add("accuracy", Some(flop), Some(table.node()), reason);
+        return;
+    };
+    let solved = table.values();
+    let low = solved.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = solved.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let bound = job.value_precision().value_error() * (high - low) + 1e-9;
+    accuracy.value_bound = accuracy.value_bound.max(bound);
+    let mut largest = (0.0_f64, 0_usize);
+    for (place, (stored, solved)) in stored.iter().zip(solved).enumerate() {
+        let difference = (stored - solved).abs();
+        if difference > largest.0 || difference.is_nan() {
+            largest = (difference, place);
+        }
+    }
+    accuracy.largest_value_difference = accuracy.largest_value_difference.max(largest.0);
+    if stored.len() != solved.len() || largest.0.is_nan() || largest.0 > bound {
+        let (hand, column) = (
+            largest.1 / TURN_VALUE_COLUMNS,
+            largest.1 % TURN_VALUE_COLUMNS,
+        );
+        let cards = hands(ids)
+            .and_then(|hands| hands.get(hand).copied())
+            .and_then(|[first, second]| Some((Card::from_id(first)?, Card::from_id(second)?)));
+        let hand = cards.map_or_else(String::new, |(first, second)| format!("{first}{second}"));
+        let reason = format!(
+            "the stored value at the start of the turn of the hand {hand} in the column \
+             {column} is {}, and the solve gives {}; the difference of {} is above the error \
+             of {bound} that the quantization allows",
+            stored.get(largest.1).copied().unwrap_or(f64::NAN),
+            solved.get(largest.1).copied().unwrap_or(f64::NAN),
+            largest.0
+        );
+        problems.add("accuracy", Some(flop), Some(table.node()), reason);
     }
 }
 

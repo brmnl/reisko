@@ -6,7 +6,8 @@ use std::path::Path;
 use reisko_cards::{Card, canonical_flop};
 use reisko_store::{
     BlockError, BlockKind, ENTRY_LEN, FrequencyBlock, HANDS_PER_FLOP, HEADER_LEN, Header,
-    IndexCheck, IndexEntry, Key, Manifest, PackError, ValueBlock, crc32, hand_index,
+    IndexCheck, IndexEntry, Key, Manifest, PackError, TURN_CARDS, TURN_VALUE_COLUMNS, ValueBlock,
+    crc32, hand_index, turn_index,
 };
 
 use crate::source::Source;
@@ -35,6 +36,13 @@ pub enum ReaderError {
     /// number of hands that it lists.
     #[error("a block of the pack lists {0} hands, and a flop has 1,176")]
     Hands(usize),
+    /// A block of values at the start of the turn does not have one value
+    /// for each of the two players and each of the 49 turn cards. The
+    /// number is the number of values that it has for a hand.
+    #[error(
+        "a block of values at the start of the turn has {0} values for a hand, and the kind has 98"
+    )]
+    TurnValues(usize),
 }
 
 /// The result of a lookup in a pack.
@@ -360,6 +368,12 @@ impl PackReader {
             Some(FrequencyBlock::parse(&block)?.hands())
         } else if key.kind() == BlockKind::VALUES {
             Some(ValueBlock::parse(&block)?.hands())
+        } else if key.kind() == BlockKind::TURN_VALUES {
+            let parsed = ValueBlock::parse(&block)?;
+            if parsed.columns() != TURN_VALUE_COLUMNS {
+                return Err(ReaderError::TurnValues(parsed.columns()));
+            }
+            Some(parsed.hands())
         } else {
             None
         };
@@ -420,6 +434,108 @@ impl PackReader {
         let key = place.key(node, BlockKind::VALUES)?;
         self.block(&key)?
             .try_map(|block| Ok(ValueBlock::parse(&block)?.hand(place.position())?))
+    }
+}
+
+impl PackReader {
+    /// Looks up the values of a hand at the start of the turn, for a safe
+    /// re-solve of the turn.
+    ///
+    /// `node` is the node of the betting tree at which the turn card is
+    /// dealt: the end of a line of the flop. The result has two values: that
+    /// of the hand for the player out of position, and that for the player
+    /// in position. Each is the best response value of the hand at the start
+    /// of the turn against the stored strategy of the other player, in
+    /// chips, with the chips that the player put in on the flop counted back
+    /// in. A hand outside the range of a player has the value 0 for that
+    /// player. Each value is within `Precision::value_error` times the range
+    /// of the values of the block of the value that was written.
+    ///
+    /// The cards are the actual ones. Their suits are renamed to those of
+    /// the canonical flop, the suit of the turn card with them.
+    ///
+    /// A pack holds these values only if its job asked for them. The result
+    /// is [`Lookup::NotCovered`] for a pack without them.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use reisko_cards::Card;
+    /// use reisko_reader::{Lookup, PackReader};
+    ///
+    /// let reader = PackReader::open("button-vs-big-blind.pack")?;
+    /// let flop = Card::parse_list("Ks 7h 2d")?;
+    /// let hand = Card::parse_list("Ah Qh")?;
+    /// let turn: Card = "9s".parse()?;
+    /// // The node 3 is where the turn card is dealt after two checks.
+    /// match reader.turn_values([flop[0], flop[1], flop[2]], 3, turn, [hand[0], hand[1]])? {
+    ///     Lookup::Found([out_of_position, in_position]) => {
+    ///         println!("worth {out_of_position} or {in_position} chips");
+    ///     }
+    ///     Lookup::NotCovered => println!("the pack does not hold these values"),
+    ///     Lookup::Unsupported => println!("the pack is newer than this reader"),
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReaderError::InvalidCards`] if the six cards are not all
+    /// different, [`ReaderError::TurnValues`] if the block does not have
+    /// the shape of its kind, and the errors of [`PackReader::frequencies`].
+    pub fn turn_values(
+        &self,
+        flop: [Card; 3],
+        node: u32,
+        turn: Card,
+        hand: [Card; 2],
+    ) -> Result<Lookup<[f64; 2]>, ReaderError> {
+        let found = self.turn_values_of(flop, node, turn, &[hand])?;
+        found.try_map(|values| values.first().copied().ok_or(ReaderError::InvalidCards))
+    }
+
+    /// Looks up the values of several hands at the start of the turn with
+    /// one read of their block. See [`PackReader::turn_values`]. The result
+    /// has the two values of every hand, in the order of the hands.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`PackReader::turn_values`]. Every hand must
+    /// be two cards that are not on the flop and not the turn card.
+    pub fn turn_values_of(
+        &self,
+        flop: [Card; 3],
+        node: u32,
+        turn: Card,
+        hands: &[[Card; 2]],
+    ) -> Result<Lookup<Vec<[f64; 2]>>, ReaderError> {
+        if flop.contains(&turn) || hands.iter().any(|hand| hand.contains(&turn)) {
+            return Err(ReaderError::InvalidCards);
+        }
+        let (canonical, permutation) = canonical_flop(flop);
+        let ids = canonical.map(Card::id);
+        let column =
+            turn_index(ids, permutation.apply(turn).id()).ok_or(ReaderError::InvalidCards)?;
+        let places = hands
+            .iter()
+            .map(|hand| HandPlace::locate(flop, *hand))
+            .collect::<Result<Vec<HandPlace>, ReaderError>>()?;
+        let key = Key::new(ids, node, BlockKind::TURN_VALUES)?;
+        self.block(&key)?.try_map(|block| {
+            let block = ValueBlock::parse(&block)?;
+            let mut found = Vec::with_capacity(places.len());
+            for place in &places {
+                let values = block.hand(place.position())?;
+                // `block` returns a block of this kind with 98 values for
+                // a hand only.
+                let pair = (values.get(column), values.get(TURN_CARDS + column));
+                let (Some(first), Some(second)) = pair else {
+                    return Err(ReaderError::TurnValues(values.len()));
+                };
+                found.push([*first, *second]);
+            }
+            Ok(found)
+        })
     }
 }
 

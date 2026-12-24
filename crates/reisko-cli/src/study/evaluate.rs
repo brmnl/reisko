@@ -92,6 +92,9 @@ struct ReferenceView {
     solver_version: String,
     generated: String,
     exploitability_share: Option<f64>,
+    /// The accuracy of a safe re-solve: the larger exploitability of its
+    /// two solves, each in its own game. `None` for every other kind.
+    re_solve_accuracy_share: Option<f64>,
     /// The iterations of a live solve. `None` for a stored solution.
     iterations: Option<u64>,
     /// Whether a live solve reached its target.
@@ -184,6 +187,7 @@ pub(crate) fn evaluate(args: &EvaluateArgs) -> Result<EvaluateOutput, CliError> 
             if let Some(limit) = args.memory_limit {
                 options = options.with_memory_limit(limit);
             }
+            options = options.with_ranges_only(args.from_ranges);
             // The command has no time limit, so the solve is never stopped.
             let solved = library
                 .solve_turn(args.flop.0, &flop.actions, turn, &options, |_| false)
@@ -353,6 +357,7 @@ fn view(evaluation: &Evaluation, live: Live) -> EvaluationView {
             kind: match reference.kind() {
                 ReferenceKind::Stored => "stored",
                 ReferenceKind::LiveSolve => "live_solve",
+                ReferenceKind::SafeResolve => "safe_resolve",
                 // The library can name more kinds in a later version.
                 _ => "other",
             },
@@ -360,6 +365,7 @@ fn view(evaluation: &Evaluation, live: Live) -> EvaluationView {
             solver_version: reference.solver_version().to_owned(),
             generated: reference.generated().to_owned(),
             exploitability_share: reference.exploitability_share(),
+            re_solve_accuracy_share: reference.re_solve_accuracy_share(),
             iterations: live.map(|(iterations, _)| iterations),
             converged: live.map(|(_, converged)| converged),
         },
@@ -480,17 +486,43 @@ impl EvaluationView {
                 format_args!("approximate: the numbers belong to the translated sizes"),
             );
         }
-        let reference = &self.reference;
+        self.reference.write(text);
+    }
+}
+
+impl ReferenceView {
+    /// Writes what the evaluation compares with, and how accurate it is.
+    fn write(&self, text: &mut String) {
+        let reference = self;
+        // The exploitability is that of the game that the numbers above
+        // are of. A safe re-solve names that game, because the number is
+        // not what its target is compared with.
         let accuracy = reference.exploitability_share.map_or_else(
             || String::from("exploitability not stated"),
-            |share| format!("exploitability {} of the pot", percent(share)),
+            |share| match reference.re_solve_accuracy_share {
+                Some(_) => format!(
+                    "exploitability of the two strategies against each other from the ranges \
+                     {} of the pot",
+                    percent(share)
+                ),
+                None => format!("exploitability {} of the pot", percent(share)),
+            },
         );
         let source = match (reference.iterations, reference.converged) {
-            (Some(iterations), Some(converged)) => format!(
-                "a live solve from ranges, not a safe re-solve, {iterations} iterations, target \
-                 {}",
-                if converged { "reached" } else { "missed" }
-            ),
+            (Some(iterations), Some(converged)) => {
+                let target = if converged { "reached" } else { "missed" };
+                match reference.re_solve_accuracy_share {
+                    Some(share) => format!(
+                        "a safe re-solve with the values of the pack, {iterations} iterations, \
+                         target {target}, accuracy of the re-solve in its own game {} of the pot",
+                        percent(share)
+                    ),
+                    None => format!(
+                        "a live solve from ranges, not a safe re-solve, {iterations} \
+                         iterations, target {target}"
+                    ),
+                }
+            }
             _ => String::from("the stored solution"),
         };
         line(
@@ -500,5 +532,15 @@ impl EvaluationView {
                 reference.job, reference.solver_version, reference.generated
             ),
         );
+        if reference.re_solve_accuracy_share.is_some() {
+            line(
+                text,
+                format_args!(
+                    "values: those of the actions against the re-solved strategy of the other \
+                     player; a safe strategy need not be a best response to it, so actions that \
+                     it mixes can differ in value"
+                ),
+            );
+        }
     }
 }

@@ -15,6 +15,12 @@
 //! the solve reached, and the same numbers as the blocks of a pack with
 //! their keys. A writer of packs adds the blocks of every flop of the job.
 //!
+//! A job can ask for the values that a safe re-solve of the turn needs,
+//! with its setting `pack.turn_values`. The solved flop then also has a
+//! [`TurnValueTable`] for every line of the flop that leads to the turn,
+//! and one more block for each. See [`Job::turn_values`]. The setting is
+//! off by default, because these values make a pack many times larger.
+//!
 //! The crate is pure: it does no I/O, reads no clock and has no global
 //! state. The command-line tool reads the files and prints the results.
 //!
@@ -50,5 +56,5 @@
 mod flop;
 mod job;
 
-pub use flop::{DecisionTable, FlopError, SolvedFlop};
+pub use flop::{DecisionTable, FlopError, SolvedFlop, TurnValueTable};
 pub use job::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES, NODE_BYTES};
