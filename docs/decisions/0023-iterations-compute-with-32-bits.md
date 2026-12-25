@@ -222,7 +222,9 @@ iteration are the same for every threshold from zero to a thousandth.
   with this solver on 19 games, 7 of them also after a lock, to targets from
   1 percent to 0.0001 percent of the pot: the rule, applied to the
   exploitability of 311 solves at every multiple of 10 iterations, ends
-  every one where a check every 10 iterations ends it. The
+  every one where a check every 10 iterations ends it. 156 of them were
+  also run in the solver with both schedules, and end at the same
+  iteration. The
   [benchmarks](../BENCHMARKS.md#checks-of-the-exploitability) have the
   games.
 - Bad: **32 bits put a floor under the exploitability of a solve.** 32

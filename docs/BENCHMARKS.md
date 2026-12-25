@@ -207,8 +207,7 @@ check every 10 iterations:
 - without a bound, if the exploitability is at or below the target at one
   multiple of 10 iterations and above it again at the next.
 
-Measured on 2026-12-25 with the solver as it was before the folds took their
-sums from the visits around them, which changes the rounding of a solve.
+Measured on 2026-12-25 with the solver of today, with 32-bit working values.
 Every game was solved with a check every 10 iterations up to a limit, and
 its exploitability at every multiple of 10 was recorded. The targets are 1,
 0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005,
@@ -229,27 +228,22 @@ its limit.
 | The four flops of `docs/jobs/example.json` | 3,000 |
 | Seven of these games again after a lock: solved to a target, then the decision after a check of the first player locked to a fixed strategy for all hands, then solved on | 1,500 to 8,000 after the lock |
 
-The rule, applied to the recorded exploitability of these 312 solves: every
+The rule, applied to the recorded exploitability of these 311 solves: every
 one ends at the iteration at which a check every 10 iterations ends it, and
-none runs to its limit. The rule makes 8,393 checks where a check every 10
-iterations makes 24,384.
+none runs to its limit. The rule makes 8,495 checks where a check every 10
+iterations makes 23,697.
 
-Of these solves, 151 were also run in the solver with both schedules: the
-games after a lock, the last of the seven in part, the four flops of the
-job, the turn of the reference game and the turn with about 100 hands. All
-end at the same iteration. The tests of `reisko-postflop` run the river of
-the reference game and the river of about 20 hands in the same way.
+Of these solves, 156 were also run in the solver with both schedules: six of
+the games after a lock, the four flops of the job, the turn and the river
+of the reference game and the river of about 20 hands. All end at the same
+iteration.
 
-With checks 10 iterations apart only within twice the target, one of these
-solves ended later: the river of about 20 hands to 0.001 percent, at 1,160
-iterations for 1,060. Its exploitability went up and down between one and
-two and a half times the target for hundreds of iterations, and was at the
-target at one multiple of 10. That is the third case above, and the reason
-for the two and a half. With the sums of the folds the same solve ended at
-1,210 iterations for 1,080 with such checks. With checks 10 iterations
-apart within two and a half times the target it ends at the same iteration
-with both schedules, like the six other solves of this river that a test
-runs.
+With checks 10 iterations apart only within twice the target, one solve of
+the solver before, with 64-bit working values, ended later: a river of about
+20 hands to 0.001 percent, at 1,160 iterations for 1,060. Its exploitability
+went up and down between one and two and a half times the target for
+hundreds of iterations, and was at the target at one multiple of 10. That is
+the third case above, and the reason for the two and a half.
 
 The checks of solves of the reference game, as the iterations at which they
 happen. The lists of the turn and of `river` are the rule applied to the
@@ -258,20 +252,17 @@ recorded exploitability, and the others are observed in the solver.
 | Solve | A check every 10 iterations | Predicted checks |
 |---|---|---|
 | `reference-river` to 0.5 percent | 19, to 180 | 12: 0, 10, 20, 40, 80, 120, then every 10 to 180 |
-| `reference-river` to 0.3 percent | 25, to 240 | 15: 0, 10, 20, 40, 80, 150, then every 10 to 240 |
+| `reference-river` to 0.3 percent | 26, to 250 | 16: 0, 10, 20, 40, 80, 150, then every 10 to 250 |
 | `reference-river` to 0.1 percent | 50, to 490 | 28: 0, 10, 20, 40, 80, 160, 280, then every 10 to 490 |
-| `river` to 0.3 percent | 32, to 310 | 16: 0, 10, 20, 40, 80, 160, 220, then every 10 to 310 |
+| `river` to 0.3 percent | 31, to 300 | 15: 0, 10, 20, 40, 80, 160, 220, then every 10 to 300 |
 | `reference-turn` to 0.5 percent | 15, to 140 | 9: 0, 10, 20, 40, 80, 110, 120, 130, 140 |
 | `reference-turn` to 0.3 percent | 20, to 190 | 12: 0, 10, 20, 40, 80, 130, then every 10 to 190 |
-| `reference-river` to 0.3 percent, then a lock, to 0.3 percent again | 39, from 240 to 620 | 22: 240, 250, 260, 280, 320, 390, 470, then every 10 to 620 |
+| `reference-river` to 0.3 percent, then a lock, to 0.3 percent again | 41, from 250 to 650 | 23: 250, 260, 270, 290, 330, 410, 490, then every 10 to 650 |
 
-A check of the turn of the reference game takes 0.07 s, about as much as an
-iteration. `reisko bench` of the turn to 0.5 percent on one thread, best of
-five runs at a load average of 8 to 10, before the sums of the folds: 11.74
-s with 11.13 s of processor time, for 12.40 s with 11.71 s with a check
-every 10 iterations. The 6 checks that are left out are 0.4 s of that. The
-times of the other sections of this page were measured with a check every 10
-iterations.
+A check of the turn of the reference game takes 0.07 s, about as much as one
+and a half iterations.
+[32 bits, sums of folds and predicted checks](#32-bits-sums-of-folds-and-predicted-checks)
+has the times.
 
 ### Cheaper iterations
 
