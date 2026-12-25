@@ -191,7 +191,7 @@ fn the_digests_belong_to_the_stated_revision_of_the_results() {
     // The digests and the iterations of this file are those of this
     // revision. A change that renews one of them raises the revision in
     // the solver and here.
-    assert_eq!(RESULTS_REVISION, 1);
+    assert_eq!(RESULTS_REVISION, 2);
 }
 
 #[test]

@@ -1513,31 +1513,22 @@ impl Plan<'_> {
             other: reach.1,
             facing: None,
         };
-        let out = Filled {
-            values,
-            facing: None,
-        };
-        self.update_with(store, fork, at, reach, out, stack);
+        self.update_with(store, fork, at, reach, values, stack);
     }
 
     /// One CFR update of a player below a node on a board, with what the
-    /// visit above knows and asks about the reach that the hands of the
-    /// player face. See [`Plan::update_node`].
+    /// visit above knows about the reach that the hands of the player face.
+    /// See [`Plan::update_node`].
     fn update_with(
         &self,
         store: &mut Store,
         fork: Option<&mut Fork<'_, Store>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
-        out: Filled<'_>,
+        values: &mut [f64],
         stack: &mut [f64],
     ) {
-        let Filled { values, facing } = out;
-        let out = Filled {
-            values: &mut *values,
-            facing,
-        };
-        self.update_node(store, fork, at, reach, out, stack);
+        self.update_node(store, fork, at, reach, &mut *values, stack);
         self.even_out(at.1, at.2, values);
     }
 
@@ -1620,8 +1611,8 @@ impl Plan<'_> {
     /// `reach` holds, per hand of the player and per hand of the other
     /// player, the range weight times the probability that the own actions
     /// of that player lead to the node. Hands that contain a dealt card have
-    /// a reach of 0. `out` gets the counterfactual value of every hand of
-    /// the player. `stack` is the working memory of the visit and of the
+    /// a reach of 0. `values` gets the counterfactual value of every hand
+    /// of the player. `stack` is the working memory of the visit and of the
     /// visits below it.
     ///
     /// # The reach that a hand faces
@@ -1640,29 +1631,48 @@ impl Plan<'_> {
     /// - At a decision of the other player, the shares of the actions of a
     ///   hand add up to 1. So the reach that a hand faces below the fold is
     ///   what the other actions leave of the reach that it faces at the
-    ///   decision. The visits below the other actions report theirs, in
-    ///   `out`.
+    ///   decision. The visits below the other actions report theirs: a
+    ///   showdown from its sweep, and a decision of the player as above.
     ///
     /// The sums are the same up to rounding, and added up in another order
     /// than by a pass of a fold.
+    ///
+    /// A fold of the other player is left out of the visits only if the
+    /// reach at its decision is known and every other action leads to a
+    /// showdown or to a decision of the player. In a tree of
+    /// [`reisko_tree::BetTree`] the players take turns and a board of five
+    /// cards has no card left to deal, so this holds for every fold of the
+    /// other player below a decision of the player on such a board. Any
+    /// other fold is valued by a pass over the hands of its own.
     fn update_node(
         &self,
         store: &mut Store,
         fork: Option<&mut Fork<'_, Store>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
-        mut out: Filled<'_>,
+        values: &mut [f64],
         stack: &mut [f64],
     ) {
         let (node, context, player) = at;
         let own_hands = &self.subgame.hands[player.index()];
         let other_hands = &self.subgame.hands[player.opponent().index()];
-        let (acting, children, offset) = match &self.steps[node] {
+        match &self.steps[node] {
             Step::Decision {
-                player,
+                player: acting,
                 children,
                 offset,
-            } => (*player, children, *offset),
+            } => {
+                let visit = self.acting(store, at, (*acting, children, *offset), stack);
+                if *acting == player {
+                    let out = Filled {
+                        values,
+                        facing: None,
+                    };
+                    self.player_acts(store, fork, at, reach, out, visit);
+                } else {
+                    self.other_acts(store, fork, at, reach, values, visit);
+                }
+            }
             Step::Chance { child } => {
                 let nexts = &self.subgame.contexts[context].children;
                 let visit =
@@ -1675,32 +1685,33 @@ impl Plan<'_> {
                         let at = (*child, nexts[index], player);
                         self.update(store, None, at, (kept_own, kept_other), below, stack);
                     };
-                self.deal(store, fork, (context, player), out.values, stack, visit);
-                return self.facing_if_asked(player, reach.other, out.facing);
+                self.deal(store, fork, (context, player), values, stack, visit);
             }
             Step::Fold(payoffs) => {
                 let payoff = payoffs[player.index()];
-                let Some(facing) = out.facing else {
-                    return fold_values(payoff, own_hands, other_hands, reach.other, out.values);
-                };
-                facing_reach(own_hands, other_hands, reach.other, facing);
-                for (value, facing) in out.values.iter_mut().zip(facing.iter()) {
-                    *value = payoff * facing;
-                }
-                return;
+                fold_values(payoff, own_hands, other_hands, reach.other, values);
             }
             Step::Showdown(payoffs) => {
                 let payoffs = payoffs[player.index()];
-                let sweeps = self.subgame.contexts[context].sweeps.as_ref();
-                if let (Some(facing), Some(sweeps)) = (out.facing.as_deref_mut(), sweeps) {
-                    let sweep = &sweeps[player.index()];
-                    let out = (&mut *out.values, facing);
-                    return showdown_and_facing(payoffs, sweep, reach.other, out, stack);
-                }
-                self.showdown((context, player), payoffs, reach.other, out.values, stack);
-                return self.facing_if_asked(player, reach.other, out.facing);
+                self.showdown((context, player), payoffs, reach.other, values, stack);
             }
-        };
+        }
+    }
+
+    /// Reads the strategy of a decision on a board for a visit of an
+    /// update. `at` is the node, the board and the player of the update.
+    /// `decision` is the player who acts, the nodes below the actions and
+    /// the place of the decision in the store. The strategy and what the
+    /// visit works with are taken from `stack`.
+    fn acting<'a>(
+        &'a self,
+        store: &Store,
+        at: (NodeId, usize, Position),
+        decision: (Position, &'a [NodeId], Offset),
+        stack: &'a mut [f64],
+    ) -> Acting<'a> {
+        let (node, context, player) = at;
+        let (acting, children, offset) = decision;
         let hands = self.subgame.hands[acting.index()].len();
         let actions = children.len();
         let range = self.range(offset, context, actions, hands);
@@ -1716,28 +1727,12 @@ impl Plan<'_> {
             let regrets = store.regrets.read_into(range.numbers.clone(), wide);
             strategy_from(regrets, wide, positive_part, strategy, scaled);
         }
-        let visit = Acting {
+        Acting {
             children,
             strategy,
             scaled,
             stack,
             learns: (acting == player && !locked).then_some(range),
-        };
-        if acting == player {
-            self.player_acts(store, fork, at, reach, out, visit);
-        } else {
-            self.other_acts(store, fork, at, reach, out, visit);
-        }
-    }
-
-    /// Writes the reach that the hands of a player face, if the visit above
-    /// asks for it and the visit has not come by it on its way. See
-    /// [`Plan::update_node`].
-    fn facing_if_asked(&self, player: Position, reach_other: &[f64], asked: Option<&mut [f64]>) {
-        if let Some(facing) = asked {
-            let own = &self.subgame.hands[player.index()];
-            let other = &self.subgame.hands[player.opponent().index()];
-            facing_reach(own, other, reach_other, facing);
         }
     }
 
@@ -1746,23 +1741,19 @@ impl Plan<'_> {
     /// values of the player below the actions add up.
     ///
     /// If the visit above knows the reach that the hands of the player
-    /// face, a fold of the other player is not visited. Its value comes
-    /// from what the other actions leave of that reach. See
-    /// [`Plan::update_node`].
+    /// face, and every other action can report its part of it, a fold of
+    /// the other player is not visited. Its value comes from what the other
+    /// actions leave of that reach. See [`Plan::update_node`].
     fn other_acts(
         &self,
         store: &mut Store,
         mut fork: Option<&mut Fork<'_, Store>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
-        out: Filled<'_>,
+        values: &mut [f64],
         visit: Acting<'_>,
     ) {
         let (_, context, player) = at;
-        let Filled {
-            values,
-            facing: asked,
-        } = out;
         let Acting {
             children,
             strategy,
@@ -1774,20 +1765,33 @@ impl Plan<'_> {
         values.fill(0.0);
         let (below, stack) = stack.split_at_mut(values.len());
         // The fold that is not visited: its place among the actions, its
-        // payoff and the reach that the hands face at this decision.
-        let fold = reach.facing.and_then(|known| {
+        // payoff, the reach that the hands face at this decision, and the
+        // sweep of the showdowns of the board.
+        let sweeps = self.subgame.contexts[context].sweeps.as_ref();
+        let fold = reach.facing.zip(sweeps).and_then(|(known, sweeps)| {
             let mut folds = children.iter().enumerate();
-            folds.find_map(|(index, &child)| match &self.steps[child] {
-                Step::Fold(payoffs) => Some((index, payoffs[player.index()], known)),
+            let (place, payoff) = folds.find_map(|(index, &child)| match &self.steps[child] {
+                Step::Fold(payoffs) => Some((index, payoffs[player.index()])),
                 _ => None,
-            })
+            })?;
+            // Every other action reports the reach below it.
+            let mut rest = children.iter().enumerate();
+            let reported = rest.all(|(index, &child)| {
+                index == place
+                    || match &self.steps[child] {
+                        Step::Showdown(_) => true,
+                        Step::Decision { player: acting, .. } => *acting == player,
+                        Step::Fold(_) | Step::Chance { .. } => false,
+                    }
+            });
+            reported.then_some((place, payoff, known, &sweeps[player.index()]))
         });
         // What the actions that are visited leave of the reach, and the
         // part of one action.
         let width = if fold.is_some() { values.len() } else { 0 };
         let (left, stack) = stack.split_at_mut(width);
         let (part, stack) = stack.split_at_mut(width);
-        if let Some((.., known)) = fold {
+        if let Some((_, _, known, _)) = fold {
             left.copy_from_slice(known);
         }
         let rows = children.iter().zip(strategy.chunks_exact(hands));
@@ -1796,17 +1800,37 @@ impl Plan<'_> {
                 continue;
             }
             scale(reach.other, probabilities, scaled);
+            let at = (child, context, player);
             let reach = Reach {
                 own: reach.own,
                 other: &*scaled,
                 facing: None,
             };
-            let out = Filled {
-                values: &mut *below,
-                facing: fold.is_some().then_some(&mut *part),
-            };
-            let at = (child, context, player);
-            self.update_with(store, fork.as_deref_mut(), at, reach, out, stack);
+            match (fold, &self.steps[child]) {
+                (Some((.., sweep)), Step::Showdown(payoffs)) => {
+                    let payoffs = payoffs[player.index()];
+                    let out = (&mut *below, &mut *part);
+                    showdown_and_facing(payoffs, sweep, reach.other, out, stack);
+                    self.even_out(context, player, below);
+                }
+                // With a fold that is not visited, a decision below is one
+                // of the player.
+                (
+                    Some(_),
+                    Step::Decision {
+                        children, offset, ..
+                    },
+                ) => {
+                    let visit = self.acting(store, at, (player, children, *offset), stack);
+                    let out = Filled {
+                        values: &mut *below,
+                        facing: Some(&mut *part),
+                    };
+                    self.player_acts(store, fork.as_deref_mut(), at, reach, out, visit);
+                    self.even_out(context, player, below);
+                }
+                _ => self.update_with(store, fork.as_deref_mut(), at, reach, below, stack),
+            }
             for (value, below) in values.iter_mut().zip(below.iter()) {
                 *value += below;
             }
@@ -1814,14 +1838,10 @@ impl Plan<'_> {
                 *left -= part;
             }
         }
-        if let Some((_, payoff, _)) = fold {
+        if let Some((_, payoff, ..)) = fold {
             for (value, left) in values.iter_mut().zip(left.iter()) {
                 *value += payoff * left;
             }
-        }
-        match (asked, reach.facing) {
-            (Some(asked), Some(known)) => asked.copy_from_slice(known),
-            (asked, _) => self.facing_if_asked(player, reach.other, asked),
         }
     }
 
@@ -1830,9 +1850,9 @@ impl Plan<'_> {
     /// strategy, and stores the regrets and the strategy if the decision
     /// learns.
     ///
-    /// On a board of five cards, the reach that the hands of the player
-    /// face is computed once here, if a fold below can use it or the visit
-    /// above asks for it. See [`Plan::update_node`].
+    /// The reach that the hands of the player face is computed once here,
+    /// if the visit above asks for it, or on a board of five cards if a
+    /// fold below can use it. See [`Plan::update_node`].
     fn player_acts(
         &self,
         store: &mut Store,
@@ -1864,7 +1884,7 @@ impl Plan<'_> {
             Step::Decision { children, .. } => children.iter().any(|&below| is_fold(below)),
             _ => is_fold(child),
         });
-        let needed = sweeps.is_some() && (folds || asked.is_some());
+        let needed = asked.is_some() || (sweeps.is_some() && folds);
         let (known, stack) = stack.split_at_mut(if needed { hands } else { 0 });
         // The showdown whose sweep has given the reach, if there is one.
         let mut shown = None;
@@ -1882,7 +1902,9 @@ impl Plan<'_> {
                 self.even_out(context, player, below);
                 shown = Some(index);
             } else {
-                self.facing_if_asked(player, reach.other, Some(&mut *known));
+                let own = &self.subgame.hands[player.index()];
+                let other = &self.subgame.hands[player.opponent().index()];
+                facing_reach(own, other, reach.other, known);
             }
             // Hands that are alike face the same reach, bit for bit, so
             // that their folds are worth the same.
@@ -1918,16 +1940,12 @@ impl Plan<'_> {
                 other: reach.other,
                 facing,
             };
-            let out = Filled {
-                values: below,
-                facing: None,
-            };
             let at = (child, context, player);
-            self.update_with(store, fork.as_deref_mut(), at, reach, out, stack);
+            self.update_with(store, fork.as_deref_mut(), at, reach, below, stack);
         }
-        match (asked, facing) {
-            (Some(asked), Some(known)) => asked.copy_from_slice(known),
-            (asked, _) => self.facing_if_asked(player, reach.other, asked),
+        // What is asked for is needed, so it is known.
+        if let Some(asked) = asked {
+            asked.copy_from_slice(known);
         }
         values.fill(0.0);
         let rows = strategy
@@ -2341,12 +2359,13 @@ struct Reach<'a> {
     facing: Option<&'a [f64]>,
 }
 
-/// What a visit of an update fills in for the visit above it.
+/// What the visit of a decision of the player fills in for the visit above
+/// it in an update.
 struct Filled<'a> {
     /// The counterfactual value of every hand of the player.
     values: &'a mut [f64],
-    /// The reach that every hand of the player faces at the node, if the
-    /// visit above asks for it. See [`Plan::update_node`].
+    /// The reach that every hand of the player faces at the decision, if
+    /// the visit above asks for it. See [`Plan::update_node`].
     facing: Option<&'a mut [f64]>,
 }
 

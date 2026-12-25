@@ -923,7 +923,7 @@ The report `<PACK>.report.json` says what the solve of every flop reached:
   "kind": "report",
   "job": "tiny",
   "generated": "2026-12-23",
-  "solver_version": "0.1.0+results.1",
+  "solver_version": "0.1.0+results.2",
   "target": 0.005,
   "max_iterations": 200,
   "flops": [
@@ -1696,7 +1696,7 @@ As text:
 
 ```text
 pack: packs/tiny.pack
-structure: 87329 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0+results.1, generated 2026-12-23
+structure: 87329 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0+results.2, generated 2026-12-23
 job: tiny
 report: packs/tiny.pack.report.json
 target: 0.500 percent of the pot; worst flop 0.104 percent, mean 0.073 percent; 0 above the target
@@ -1942,7 +1942,7 @@ check      0.9922    0.563      best
 bet:50     0.0078  -48.086  selected
 value of the hand: 0.183 chips
 loss of the selected action: 48.649 chips, 4.865 big blinds, 48.649 percent of the pot
-reference: the stored solution; job tiny, solver 0.1.0+results.1, generated 2026-12-23, exploitability 0.104 percent of the pot
+reference: the stored solution; job tiny, solver 0.1.0+results.2, generated 2026-12-23, exploitability 0.104 percent of the pot
 ```
 
 - The frequency of an action is how often the strategy takes it with the
@@ -2791,7 +2791,7 @@ The paths are written as they were given.
   "structure": {
     "bytes": 87329,
     "format_version": 1,
-    "solver_version": "0.1.0+results.1",
+    "solver_version": "0.1.0+results.2",
     "generated": "2026-12-23",
     "job": "tiny",
     "flops": 3,
@@ -2853,7 +2853,7 @@ The manifest of a pack:
   "kind": "manifest",
   "pack": "packs/tiny.pack",
   "format_version": 1,
-  "solver_version": "0.1.0+results.1",
+  "solver_version": "0.1.0+results.2",
   "generated": "2026-12-23",
   "license": "CC-BY-4.0",
   "origin": { "generated_by": "Example Lab", "job": "tiny.json" },
@@ -3011,7 +3011,7 @@ A decision:
   "pack_bytes": 87329,
   "parts": 2,
   "flops": 3,
-  "solver_version": "0.1.0+results.1",
+  "solver_version": "0.1.0+results.2",
   "generated": "2026-12-23",
   "exploitability_share": {
     "target": 0.005,
@@ -3168,7 +3168,7 @@ The lines are in the order of the nodes of the preflop tree.
     "reference": {
       "kind": "stored",
       "job": "tiny",
-      "solver_version": "0.1.0+results.1",
+      "solver_version": "0.1.0+results.2",
       "generated": "2026-12-23",
       "exploitability_share": 0.0010440236189766387,
       "re_solve_accuracy_share": null,
