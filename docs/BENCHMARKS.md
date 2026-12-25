@@ -142,8 +142,10 @@ The times of this section were measured before the iterations were made
 cheaper. [Cheaper iterations](#cheaper-iterations) has the times after that
 change, with the same iterations and stored values.
 [32 bits, sums of folds and predicted checks](#32-bits-sums-of-folds-and-predicted-checks)
-has the times of today. With the solver of today the river needs 250
-iterations to 0.3 percent, not 240.
+has the times of today on one thread, and
+[a queue for the branches](#a-queue-for-the-branches) those on several
+threads. With the solver of today the river needs 250 iterations to 0.3
+percent, not 240.
 
 Measured on 2026-12-24. The machine ran other work with a load average of 5
 to 15 on its 4 cores. The solves to a target are from `reisko bench` with
@@ -375,9 +377,9 @@ the last allocations out of an iteration and no time. A program outside
 the benchmarks set up the turn with compact storage and ran 30 iterations
 with their checks: 6.40 s of CPU time with this step and 6.28 s without it,
 best of three runs each at a load average of 9 to 11. With more than one
-thread, threads are still started for the cards of every line that reaches
-the first dealt card
-([issue 55](https://github.com/brmnl/reisko/issues/55)).
+thread, threads were still started for the cards of every line that reaches
+the first dealt card. That changed later, see
+[a queue for the branches](#a-queue-for-the-branches).
 
 ### 32 bits, sums of folds and predicted checks
 
@@ -548,6 +550,223 @@ pot.
 Not measured: the time of a solve with compact storage, the criterion
 benchmark `targets`, an idle machine and another processor.
 
+### A queue for the branches
+
+The threads of a solve take the branches below the first dealt card from a
+shared queue, the largest branch first, and they are started once for all
+lines of the starting street
+([issue 55](https://github.com/brmnl/reisko/issues/55)). A solve gives the
+same strategies, values, exploitability and number of iterations as before,
+to the last bit. Every digest that the tests of `reisko-postflop` pin is as
+it was, and the tests now compare it on 1, 2, 3, 4 and 8 threads.
+
+Everything in this section was measured on 2026-12-25 on the machine of
+this page, while it ran other work. Each paragraph states its load average.
+The build before the change and the build after it ran in turns.
+
+#### Where the time went
+
+Before the change the first cards were split into one block of cards for
+each thread, and the threads were started again at every line of the
+starting street that reaches the first dealt card. Timers in a build outside
+the repository measured one iteration of that solver, at a load average of 7
+to 9. Each column is the iteration with the shortest time: of three runs of
+40 iterations for the turn and of two runs of 6 for the flop on four
+threads, and of one run of 40 and of 4 iterations on one thread. The times
+of threads are by the clock, so a thread that waits for a core counts as at
+work.
+
+| One iteration before the change | `reference-turn` | `reference-flop-no-raises` |
+|---|---|---|
+| On one thread | 45.7 ms | 1,829 ms |
+| Of it outside the branches, which runs on one thread | 1.6 to 1.8 ms | 20 ms |
+| On four threads | 41.9 ms | 1,052 ms |
+| Lines that reach the first dealt card, for both players together | 14 | 6 |
+| Threads started | 56 | 24 |
+| From the start of the threads of a line to their end, all lines together | 40.2 ms | 1,028 ms |
+| Of it, the work of the thread of each line that worked longest | 12.9 ms | 1,019 ms |
+| Work of each of the four threads | 10.7, 12.4, 11.2 and 11.2 ms | 958, 768, 958 and 646 ms |
+| Cards of each thread | 12 each, of 48 river cards | 13, 13, 13 and 10, of 49 turn cards |
+
+- **The turn lost its time on starting threads.** Its blocks were even, and
+  the four threads worked about as long as each other: 45.5 ms together,
+  for what one thread does in 44.0 ms. But of the 40 ms from the start of
+  the threads to their end, the thread that worked longest worked 13 ms.
+  The other 27 ms went into starting 56 threads in an iteration and waiting
+  for them, on a machine where a new thread waits for a core. So four
+  threads took 41.9 ms for 45.7 ms on one.
+- **The flop waited for its longest block.** Starting threads costs it
+  nothing: 24 starts in a second. The fourth block has 10 cards where the
+  others have 13, and the thread that was done first worked 646 ms of
+  1,019 ms. Together the four threads worked 3,330 ms on what one thread
+  does in 1,809 ms. So the threads did not have a core each, and a thread
+  that the system held back kept its whole block waiting.
+- **The branches of the reference game are of one size.** No two suits are
+  alike on `Ks 7d 4c`, so every turn card has 48 river cards. Branches of
+  different sizes, which suit isomorphism gives, are not what held the
+  reference game back. The benchmark below has such a flop.
+- **The part outside the branches is small.** It is the starting street
+  itself: its strategies, its folds and the showdowns of its all-ins, which
+  deal the cards that are left on one thread. It is 4 percent of the turn
+  and 1 percent of the flop on one thread. So four threads on four idle
+  cores cannot be more than 3.6 times as fast as one for the turn and 3.9
+  times for the flop. This part was not changed.
+
+#### What changed
+
+- **One start of the threads for all lines.** A walk of the starting street
+  first finds the lines that reach the first dealt card and the reach of
+  both players at each. Then the threads compute the values below every
+  first card for all these lines. Then the walk of the starting street adds
+  them up. An iteration of the turn starts threads twice, once for each
+  player, where it started them 14 times.
+- **A queue.** A thread takes the next card from a queue that all threads
+  share, the card with the most boards below it first, until the queue is
+  empty. No thread is done while cards wait.
+- **The calling thread works too.** With four threads, three are started.
+- **The same additions in the same order.** The values below the cards are
+  added up in the order of the cards, whichever thread computed them, and a
+  branch reads and writes only its own stored values.
+
+The same timers after the change, in the runs next to those above:
+
+| One iteration after the change | `reference-turn` | `reference-flop-no-raises` |
+|---|---|---|
+| On one thread | 44.5 ms | 1,664 ms |
+| Of it outside the branches | 1.5 to 1.6 ms | 19 ms |
+| Of it finding the lines and their reach | 0.03 ms | 0.02 ms |
+| On four threads | 22.8 ms | 801 ms |
+| Threads started | 6 | 6 |
+| Work of each of the four threads | 18.9, 18.3, 16.3 and 17.5 ms | 780, 770, 774 and 754 ms |
+| Cards that each thread took, of both players | 37, 17, 24 and 18 of 96 | 27, 19, 27 and 25 of 98 |
+
+The best iteration of each of the three runs of the turn on four threads
+took 41.9, 44.6 and 48.9 ms before and 22.8, 23.1 and 23.8 ms after. That of
+each of the two runs of the flop took 1,052 and 1,068 ms before and 801 and
+931 ms after. The threads now work until the last card is taken. Their
+times add up to more than the time on one thread, 71 ms for 44.5 ms on the
+turn: at this load a thread often waits for a core. In these iterations of
+the turn a thread that was started took its first card 0.4 to 3 ms after
+the start.
+
+#### Solves
+
+`reisko bench`, with both builds in turns. A time is that of the solve by
+the clock. The processor time is the user and system time that the shell
+reports for the whole process, with the setup of the subgame.
+
+`reference-turn` to 0.5 percent of the pot, 140 iterations, nine runs for
+each number of threads and build, at a load average of 5 to 10:
+
+| Threads | Before: best, median | Before: processor time, median | After: best, median | After: processor time, median |
+|---|---|---|---|---|
+| 1 | 5.97 s, 7.57 s | 6.77 s | 6.86 s, 7.54 s | 6.68 s |
+| 2 | 4.62 s, 6.22 s | 7.51 s | 4.22 s, 4.84 s | 7.36 s |
+| 4 | 5.63 s, 6.76 s | 7.87 s | 3.69 s, 4.44 s | 7.58 s |
+
+- **One thread is as fast as before.** The new build took less processor
+  time in 7 of the 9 pairs of runs next to each other, and 0.12 s less in
+  the median of the pairs. The single runs took 5.98 to 7.67 s of processor
+  time before and 6.59 to 7.43 s after. The run of 5.98 s is also the best
+  time by the clock, 5.97 s. The next best runs before took 6.66 s of
+  processor time, and 6.83 s by the clock. So that run came at a moment with
+  less other work, and no run of the new build did.
+- **Four threads take a third less time than before on this busy
+  machine:** 3.69 s for 5.63 s in the best run and 4.44 s for 6.76 s in the
+  median. Before the change two threads were faster than four.
+- The system time of a solve on four threads fell from 0.50 to 0.67 s to
+  0.12 to 0.16 s. That is the starting of threads.
+- The peak memory of the process grew by 4 to 6 MiB: 50.7 to 51.0 MiB on
+  one thread for 46.8 to 46.9 MiB, and 53.1 to 53.3 MiB on four threads for
+  47.5 to 47.7 MiB. The values below all first cards are now kept for all
+  lines at once.
+
+`reference-flop-no-raises`:
+
+| Run | Before | After | Load average |
+|---|---|---|---|
+| To 0.3 percent of the pot on four threads, one run | 112 s, with 277 s of processor time | 97.7 s, with 289 s | 4 to 5 |
+| To 0.3 percent of the pot on one thread, one run | Not run | 280 s, with 253 s | 5 to 7 |
+| `--quick` on one thread, best of three | 1.92 s per iteration | 1.89 s | 4 to 5 |
+| `--quick` on two threads, best of three | 1.36 s | 1.33 s | 4 to 5 |
+| `--quick` on four threads, best of three | 1.11 s | 1.02 s | 4 to 5 |
+
+- The solve took 130 iterations with every build and every number of
+  threads.
+- On four threads the flop took 13 percent less time in this pair of runs.
+  The three runs with `--quick` took 1.11, 1.27 and 1.73 s per iteration
+  before and 1.02, 1.09 and 1.13 s after.
+- Four threads solved the flop 2.9 times as fast as one thread, by the
+  clock of the busy machine. Their processor time is 14 percent above that
+  of one thread.
+- A run with `--quick` on one thread took 6.6, 6.8 and 8.0 s of processor
+  time before and 6.3, 6.5 and 7.3 s after, the new build less in each pair
+  of runs.
+- A run with `--quick` times the first two iterations, in which the system
+  hands out the 1.5 GB of the stored values.
+
+#### The speedup from one thread to four on a flop
+
+The criterion benchmark `subgames` has a flop with branches of different
+sizes. Run it with:
+
+```sh
+cargo bench -p reisko-postflop --bench subgames -- flop/monotone_wide_ranges
+```
+
+The flop is `Ks 7s 4s` with ranges of 241 and 299 hands that treat all
+suits alike, one bet size and no raises: 96 nodes. With suit isomorphism
+its 49 turn cards are solved as 23 branches: 10 spades with 22 river cards
+each and 13 cards of another suit with 35 each. Its stored values need 81
+MB. Without isomorphism there are 49 branches with 48 river cards each, and
+the stored values need 280 MB. The time is that of one iteration, as
+criterion estimates it from 10 samples. The build after the change ran
+twice, before and after the build before the change, at a load average of 7
+to 10.
+
+| One iteration | Before | After, first run | After, second run |
+|---|---|---|---|
+| With isomorphism, 1 thread | 142 ms | 112 ms | 142 ms |
+| With isomorphism, 2 threads | 140 ms | 69 ms | 91 ms |
+| With isomorphism, 4 threads | 115 ms | 63 ms | 72 ms |
+| Speedup from 1 thread to 4 | 1.2 | 1.8 | 2.0 |
+| Without isomorphism, 1 thread | 435 ms | 384 ms | 427 ms |
+| Without isomorphism, 2 threads | 393 ms | 198 ms | 278 ms |
+| Without isomorphism, 4 threads | 304 ms | 164 ms | 185 ms |
+| Speedup from 1 thread to 4 | 1.4 | 2.3 | 2.3 |
+
+A second run of the two rows on one thread with the build before the change
+gave 154 ms and 377 ms. So the times on one thread differ as much between
+two runs of one build as between the two builds.
+
+The criterion benchmark `targets` for the turn of the reference game, at a
+load average of 8 to 10, first with the build before the change:
+
+| Benchmark | Before | After |
+|---|---|---|
+| `reference_turn/1_iteration/1_thread` | 50.0 ms | 48.7 ms |
+| `reference_turn/1_iteration/4_threads` | 49.2 ms | 32.8 ms |
+
+#### What the numbers show and what they do not
+
+- **They show a busy machine.** The load average was 4 to 10 on 4 cores, so
+  four threads never had four cores. The speedups of this section are those
+  of this machine at these moments.
+- **They do not show four idle cores.** An idle machine was not measured.
+  One and the same solve of the turn on one thread took between 6.0 and
+  10.8 s by the clock in these runs, with 6.0 to 7.7 s of processor time.
+- **Four threads take more processor time than one.** For the turn they
+  take 7.6 s where one thread takes 6.7 s, and they took 7.9 s before the
+  change. For the flop they took 289 s where one thread took 253 s, and
+  277 s in the run before the change, one run each. Why the flop took more
+  processor time after the change than before it was not looked into. The
+  threads now work at the same time more often, and work that shares the
+  memory of the machine may take more processor time then.
+- **The parts of the change were not measured one by one:** the single
+  start of the threads, the queue, and the calling thread that takes cards
+  too.
+- Other processors were not measured.
+
 ### Against the targets
 
 The targets are those of
@@ -557,14 +776,15 @@ not met is a goal. The measured numbers are those of 2026-12-25, after the
 iterations got 32 bits, the folds their sums from the tree and the solves
 predicted checks. The numbers of the same runs before these changes are
 beside them as "before", and those before the iterations were made cheaper
-as "at first".
+as "at first". The flop was measured once more on that day, after the
+threads got [a queue for the branches](#a-queue-for-the-branches).
 
 | Target of the PRD | Measured | Result |
 |---|---|---|
 | River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.05 s. Before: 0.10 s. At first: 0.14 s | Met |
 | Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 7.4 s on the busy machine, with 6.8 s of CPU time. Before: 12.4 s, with 11.7 s of CPU time. At first: 17.5 s, with 16.8 s of CPU time | Missed by a factor of 1.4 to 1.5. Before: 2.3 to 2.5. At first: 3.5 |
 | The same subgame: under 512 MB | 50 MB | Met |
-| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 2.6 minutes on four busy cores. 4.6 minutes of CPU time, so at best 1.2 minutes on four idle cores. Before: 4.2 minutes in a run next to the new one, with 7.7 minutes of CPU time. At first: 7.9 minutes, with 11.5 minutes of CPU time | Missed by a factor of 1.2 to 2.6. Before: 1.9 to 4.2. At first: 3 to 8 |
+| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 1.6 minutes on four busy cores, at a load average of 4 to 5. 4.8 minutes of CPU time, so at best 1.2 minutes on four idle cores. Without the queue for the branches: 1.9 minutes in a run next to that one, and 2.6 minutes at a load average of 11 to 14, with 4.6 minutes of CPU time. Before: 4.2 minutes in a run next to that one, with 7.7 minutes of CPU time. At first: 7.9 minutes, with 11.5 minutes of CPU time | Missed by a factor of 1.2 to 1.6. Without the queue: 1.2 to 2.6. Before: 1.9 to 4.2. At first: 3 to 8 |
 | The same subgame: under 2 GB | 1.54 GB | Met |
 | Flop subgame of the reference game with its raise: no target on this hardware | Needs 15.4 GB of stored values. Not run | Does not fit |
 
@@ -647,7 +867,15 @@ nodes. A test pins these numbers.
   means: without the hands of a weight below 0.01 a solve took 10 percent
   less, and with a stronger discount of the early iterations it needed 130
   iterations instead of 140.
-- **Four threads speed up a turn solve by less than a factor of two.** On
+- **Four threads speed up a turn solve by less than a factor of two on
+  this busy machine.** Since the threads take the river cards from a queue
+  and are started once for all lines of the turn, a solve to 0.5 percent
+  took 3.7 s on four threads and 6.9 s on one, the best of nine runs each
+  at a load average of 5 to 10, with 7.6 s of CPU time instead of 6.7 s.
+  See [a queue for the branches](#a-queue-for-the-branches). The part of an
+  iteration that the threads do not share bounds the gain on four idle
+  cores at a factor of 3.6. The rest of this point is from before the
+  queue. On
   2026-12-25, at a load average of 5 to 7, a solve to 0.5 percent took 5.9 s
   on four threads and 7.1 s on one, and used 8.1 s of CPU time instead of
   7.1 s. Later that day, at a load average of 10 to 12, it took 7.6 s on
@@ -661,7 +889,7 @@ nodes. A test pins these numbers.
   the gain depends on what else the machine runs. An idle machine was not
   measured. The threads share the work below the first dealt card. In a
   turn subgame that is the river card: every line of the turn that reaches
-  the river starts threads for the river cards, and the work below one
+  the river started threads for the river cards, and the work below one
   river card is small. A probe outside the benchmarks, before the change,
   showed that with four threads 96 percent of the CPU time runs in these
   threads, but one after another: 30 iterations took 3.9 s for 4.0 s of CPU
@@ -677,10 +905,13 @@ nodes. A test pins these numbers.
   a limit.
 - **The flop without raises meets its memory target and misses its time
   target.** It needs 1.50 GB, or 0.90 GB with compact storage. To 0.3
-  percent of the pot it took 2.6 minutes on four busy cores on 2026-12-25,
-  at a load average of 11 to 14, and 2.1 minutes earlier that day at a load
-  average of 7. Its 4.6 minutes of CPU time allow 1.2 minutes on four idle
-  cores at best, which is still above the target. On 2026-12-24,
+  percent of the pot it took 1.6 minutes on four busy cores on 2026-12-25,
+  at a load average of 4 to 5, since the threads take the turn cards from
+  [a queue](#a-queue-for-the-branches). Its 4.8 minutes of CPU time allow
+  1.2 minutes on four idle cores at best, which is still above the target.
+  Without the queue it took 1.9 minutes in a run next to that one, 2.6
+  minutes at a load average of 11 to 14 and 2.1 minutes at a load average
+  of 7, with 4.6 to 4.7 minutes of CPU time. On 2026-12-24,
   after the iterations were made cheaper, it took 3.3 minutes with 7.9
   minutes of CPU time. Before that it took 4.6 minutes in a run next to
   that one, and 7.9 minutes at a load average of 11 to 14, with 11.7 and
