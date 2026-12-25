@@ -88,6 +88,25 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+/// The revision of the results of the solver.
+///
+/// It is raised by every change that alters what a solve gives for the same
+/// subgame and the same settings: a strategy, a value, an exploitability
+/// or the iteration at which a solve ends. A change that only makes a solve
+/// faster leaves it as it is.
+///
+/// A program that stores results states this number with them, next to the
+/// version of the crate. Stored data of another revision is then never
+/// taken for data of this one: it cannot be compared with a new solve, and
+/// a job that was started with it cannot be finished. The command-line tool
+/// writes it into the version of the solver of a pack and of a work
+/// directory, such as `0.1.0+results.1`.
+///
+/// The tests of `tests/pinned.rs` hold a digest of the results of small
+/// solves. A change that renews a digest there, or the iterations of a
+/// solve, raises this number.
+pub const RESULTS_REVISION: u32 = 1;
+
 mod control;
 mod error;
 mod hands;

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use common::{
     DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, generate_in, job_with_a_miss,
-    list, number, reisko_args, result, with_suffix,
+    list, number, reisko_args, result, solver_version, with_suffix,
 };
 use reisko_cards::{Card, canonical_flop};
 use reisko_cfr::Discount;
@@ -186,7 +186,7 @@ fn a_generated_pack_reads_back_as_the_solver_solved_it() -> TestResult {
     let reader = PackReader::open(&pack)?;
     let info = reader.manifest().info();
     assert_eq!(info.settings(), &job.to_value());
-    assert_eq!(info.solver_version(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(info.solver_version(), solver_version());
     assert_eq!(info.generated(), DATE);
     assert_eq!(info.license(), "CC-BY-4.0");
     assert_eq!(info.generated_by(), "Example Lab");
@@ -199,7 +199,7 @@ fn a_generated_pack_reads_back_as_the_solver_solved_it() -> TestResult {
     assert_eq!(report["kind"], json!("report"));
     assert_eq!(report["job"], json!("tiny"));
     assert_eq!(report["generated"], json!(DATE));
-    assert_eq!(report["solver_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(report["solver_version"], json!(solver_version()));
     assert_eq!(report["target"], json!(0.005));
     assert_eq!(report["max_iterations"], json!(200));
     let reported = list(&report, "/flops")?;
@@ -361,7 +361,7 @@ fn a_resumed_job_gives_the_same_pack_byte_for_byte() -> TestResult {
         "kind": "work",
         "job_file": "tiny.json",
         "date": DATE,
-        "solver_version": env!("CARGO_PKG_VERSION"),
+        "solver_version": solver_version(),
     });
     assert_eq!(state, expected);
 
@@ -570,7 +570,7 @@ fn a_work_directory_of_another_job_is_refused() -> TestResult {
     let old_work = with_suffix(&old, ".work");
     result(&generate(TINY, &old, "--max-flops 1")?)?;
     let state = fs::read_to_string(old_work.join("state.json"))?;
-    let version = format!("\"solver_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    let version = format!("\"solver_version\": \"{}\"", solver_version());
     assert!(state.contains(&version));
     fs::write(
         old_work.join("state.json"),
@@ -580,6 +580,28 @@ fn a_work_directory_of_another_job_is_refused() -> TestResult {
         &resume(&old_work, "")?,
         1,
         "the directory was written by version 0.0.1",
+    );
+
+    // A work directory of the same version of the tool and of a solver with
+    // other results: its state names the version of the tool alone, as the
+    // tool wrote it before the revision of the results was part of it. The
+    // parts in it were solved to other numbers, so the job is not finished
+    // with them.
+    let tool = env!("CARGO_PKG_VERSION");
+    assert_ne!(solver_version(), tool);
+    assert!(solver_version().starts_with(&format!("{tool}+results.")));
+    fs::write(
+        old_work.join("state.json"),
+        state.replace(&version, &format!("\"solver_version\": \"{tool}\"")),
+    )?;
+    refused(
+        &resume(&old_work, "")?,
+        1,
+        &format!(
+            "the directory was written by version {tool} and this is version {}; a job is \
+             finished with the version that started it",
+            solver_version()
+        ),
     );
     Ok(())
 }
@@ -831,7 +853,7 @@ fn restate_part(part: &Path, version: &str, date: &str) -> TestResult {
 fn a_part_of_another_run_is_solved_again() -> TestResult {
     let directory = directory("foreign-part")?;
     let (whole_pack, whole_report) = uninterrupted(&directory)?;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = solver_version();
 
     let pack = directory.join("foreign.pack");
     let work = with_suffix(&pack, ".work");
@@ -1251,7 +1273,7 @@ fn a_message_quotes_a_bounded_part_of_a_state_file() -> TestResult {
     // version. Both are within the size of a state file.
     let long = "x".repeat(3_000);
     let state = fs::read_to_string(work.join("state.json"))?;
-    let version = format!("\"solver_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    let version = format!("\"solver_version\": \"{}\"", solver_version());
     for (changed, start) in [
         (
             state.replace("\"schema\": 1", &format!("\"schema\": \"{long}\"")),

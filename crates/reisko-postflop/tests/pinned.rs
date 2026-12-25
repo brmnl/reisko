@@ -3,7 +3,10 @@
 //! Each test solves a subgame and compares a digest of the bits of its
 //! results with a number that was recorded before. A change of the solver
 //! that makes it faster must leave every digest as it is. A change that
-//! alters a result on purpose renews the digests and says why.
+//! alters a result on purpose renews the digests, says why, and raises
+//! [`reisko_postflop::RESULTS_REVISION`], which packs and work directories
+//! record: a renewed digest means that stored data of the solver before is
+//! no longer what this solver computes.
 //!
 //! The digest covers the strategy of every decision on every board, the
 //! values and best response values of both players, the values of the
@@ -18,7 +21,7 @@ use reisko_cards::Card;
 use reisko_cfr::Discount;
 use reisko_eval::WeightedHand;
 use reisko_postflop::reference::ReferenceSubgame;
-use reisko_postflop::{SolveOptions, Solver, Storage, Subgame};
+use reisko_postflop::{RESULTS_REVISION, SolveOptions, Solver, Storage, Subgame};
 use reisko_ranges::HandRange;
 use reisko_tree::{BetSizes, BetTree, NodeKind, Position, Street, TreeConfig};
 
@@ -181,6 +184,14 @@ fn flop() -> Result<Subgame, Box<dyn std::error::Error>> {
         &notation("TT, AQs, 65s"),
         BetTree::build(&config)?,
     )?)
+}
+
+#[test]
+fn the_digests_belong_to_the_stated_revision_of_the_results() {
+    // The digests and the iterations of this file are those of this
+    // revision. A change that renews one of them raises the revision in
+    // the solver and here.
+    assert_eq!(RESULTS_REVISION, 1);
 }
 
 #[test]

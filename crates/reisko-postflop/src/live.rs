@@ -14,7 +14,9 @@ use crate::SolveOptions;
 /// the key and reuse them.
 ///
 /// The key has a text form, which [`fmt::Display`] writes. The form is
-/// stable: it is part of what applications store.
+/// stable: it is part of what applications store. Its last part states
+/// when the exploitability is checked: `predicted` for the predicted checks
+/// of the default options, or the number of iterations of a fixed interval.
 ///
 /// A solve that was stopped by the caller, for example by a time limit,
 /// depends on when it was stopped. Keep such a result only together with
@@ -36,7 +38,7 @@ use crate::SolveOptions;
 /// );
 /// assert_eq!(
 ///     key.to_string(),
-///     "v1;btn-vs-bb-100bb@3f9a;Ks7d4c2s;check/bet 75/call;IP;0.005;200;10",
+///     "v1;btn-vs-bb-100bb@3f9a;Ks7d4c2s;check/bet 75/call;IP;0.005;200;predicted",
 /// );
 /// # Ok::<(), reisko_cards::ParseCardError>(())
 /// ```
@@ -68,13 +70,19 @@ impl LiveKey {
     ) -> LiveKey {
         let board: String = board.iter().map(ToString::to_string).collect();
         let line: Vec<String> = line.iter().map(ToString::to_string).collect();
+        // The two schedules of the checks can end a solve at different
+        // iterations, so they have different keys.
+        let checks = if options.predicts_checks() {
+            "predicted".to_owned()
+        } else {
+            options.check_interval().to_string()
+        };
         LiveKey(format!(
-            "v1;{};{board};{};{player};{};{};{}",
+            "v1;{};{board};{};{player};{};{};{checks}",
             library.replace(';', ","),
             line.join("/"),
             options.target(),
             options.max_iterations(),
-            options.check_interval(),
         ))
     }
 

@@ -228,6 +228,14 @@ pub struct Solver {
     stack_lens: Vec<usize>,
     /// The working memory of the iterations.
     work: Workspace,
+    /// The last predicted check of the exploitability: its iteration and
+    /// what it found, in chips. The next check is predicted from it. See
+    /// [`Solver::solve`].
+    pub(crate) checked: Option<(u64, f64)>,
+    /// The iteration from which the schedule of the predicted checks
+    /// counts: that of the last lock or unlock of a decision, or 0. A
+    /// remembered check from before it predicts nothing.
+    pub(crate) check_origin: u64,
 }
 
 impl Solver {
@@ -324,6 +332,8 @@ impl Solver {
             choice,
             pending: None,
             locked: BTreeSet::new(),
+            checked: None,
+            check_origin: 0,
         }
     }
 
@@ -874,6 +884,7 @@ impl Solver {
             }
         });
         self.locked.insert((node, context));
+        self.restart_checks();
         Ok(())
     }
 
@@ -907,8 +918,21 @@ impl Solver {
     /// The decision keeps the strategy it was locked to as its average
     /// strategy so far, and later iterations adapt it again.
     pub fn unlock(&mut self, node: NodeId, dealt: &[Card]) -> bool {
-        self.decision_at(node, dealt)
-            .is_some_and(|(.., context)| self.locked.remove(&(node, context)))
+        let unlocked = self
+            .decision_at(node, dealt)
+            .is_some_and(|(.., context)| self.locked.remove(&(node, context)));
+        if unlocked {
+            self.restart_checks();
+        }
+        unlocked
+    }
+
+    /// Lets the schedule of the predicted checks count its iterations from
+    /// here. The game has changed, so the exploitability starts from
+    /// another level. A check from before this iteration predicts nothing
+    /// then: the next check is at the next multiple of 10.
+    fn restart_checks(&mut self) {
+        self.check_origin = self.iterations;
     }
 
     /// Returns `true` if the strategy of a decision node on a board is
@@ -1647,9 +1671,18 @@ impl Plan<'_> {
             .chunks_exact(hands)
             .zip(action_values.chunks_exact_mut(hands));
         for (&child, (probabilities, below)) in children.iter().zip(rows) {
-            scale(reach_own, probabilities, scaled);
+            // A fold and a showdown value the hands of the player against
+            // the reach of the other player alone. They never read the
+            // reach of the player, so it is not scaled for them.
+            let ends = matches!(self.steps[child], Step::Fold(_) | Step::Showdown(_));
+            let reach_below: &[f64] = if ends {
+                &[]
+            } else {
+                scale(reach_own, probabilities, scaled);
+                scaled
+            };
             let at = (child, context, player);
-            let reach = (&*scaled, reach_other);
+            let reach = (reach_below, reach_other);
             self.update(store, fork.as_deref_mut(), at, reach, below, stack);
             for ((value, below), probability) in
                 values.iter_mut().zip(below.iter()).zip(probabilities)
