@@ -13,7 +13,9 @@
 //!
 //! Everything is kept in the directory of the iteration: see [`dir`]. A
 //! run that was stopped goes on from what the directory holds, and a run
-//! that is finished answers from it without solving.
+//! that is finished answers from it without solving. A round file states
+//! the checksums of its two solutions and its own checksum, so a file that
+//! is not what its round wrote is refused.
 //!
 //! The result depends only on the iteration file. It does not depend on
 //! the number of threads, on the number of runs or on the date.
@@ -90,8 +92,9 @@ struct ErrorView {
     /// over the two players.
     mean: Option<f64>,
     /// The hand classes of the player out of position and of the player in
-    /// position that have a value and no stated error: they have hands on
-    /// fewer than two flops of the sample.
+    /// position that have a value and no stated error: the sample shows
+    /// no spread for them. They have hands on fewer than two flops of the
+    /// sample, or the same value on every flop.
     without_error: [Vec<String>; 2],
     /// Whether the sample has fewer flops than a standard error needs to
     /// be of the right size. The stated errors are then too small.
@@ -182,6 +185,9 @@ struct RoundFile {
     /// The checksums of the two solutions of the round as they were
     /// written: the solution of the round and the mean strategy.
     solutions: [u32; 2],
+    /// The checksum of the round file itself: of every byte of the file
+    /// before this field, which is the last one. See [`sealed`].
+    checksum: u32,
 }
 
 /// The flops of an iteration.
@@ -260,9 +266,15 @@ fn read_iteration(path: &Path) -> Result<Iteration, CliError> {
 /// Runs an iteration, or goes on with one.
 pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
     let iteration = read_iteration(&args.input)?;
-    // Before anything is created or solved: the memory of the largest job
-    // that a round can ask for.
-    check_memory(&iteration, &args.input)?;
+    // Before a directory is created: the memory of the largest job that a
+    // round can ask for. A directory with a started iteration is read
+    // first, because a run that is finished solves nothing and answers
+    // with any memory limit. The check then runs before the first round
+    // that is not in the directory.
+    let mut memory_checked = !dir::is_started(&args.work);
+    if memory_checked {
+        check_memory(&iteration, &args.input)?;
+    }
     let input_file = crate::input::file_name(&args.input);
     let dir = IterationDir::open(&args.work, &iteration, &input_file, args.date.as_deref())?;
     let mut budget = args.max_flops;
@@ -277,6 +289,11 @@ pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
             }
             round
         } else {
+            // Something is solved from here on.
+            if !memory_checked {
+                check_memory(&iteration, &args.input)?;
+                memory_checked = true;
+            }
             let prior = rounds.last();
             let stored = match prior {
                 Some(prior) => {
@@ -291,8 +308,8 @@ pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
                 }
                 None => vec![None; iteration.lines().len()],
             };
-            let round = solve_round(&dir, &iteration, number, prior, &stored)?;
-            save_round(&dir, &iteration, &round)?;
+            let mut round = solve_round(&dir, &iteration, number, prior, &stored)?;
+            save_round(&dir, &iteration, &mut round)?;
             round
         };
         let stop = round.round.stopped.is_some();
@@ -329,15 +346,26 @@ pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
     })
 }
 
-/// Returns the error of a round file that cannot be used.
-fn bad_round(dir: &IterationDir, name: &str, reason: &str) -> CliError {
+/// What every refusal of a round file ends with: what the command does
+/// not do, and how to go on. A round is solved from the round before it
+/// and its packs, so it can be solved again whatever its file holds.
+const ROUND_HINT: &str = "the command does not replace it, and it solves the round again after \
+                          the file is moved away";
+
+/// Returns the error of a round file that is refused: what is wrong with
+/// it, and the hint of [`ROUND_HINT`].
+fn refused_round(dir: &IterationDir, name: &str, wrong: &str) -> CliError {
     CliError::Work {
         path: shown(&dir.file(name)),
-        reason: format!(
-            "the file is not the round file of this iteration: {reason}; the command does not \
-             replace it"
-        ),
+        reason: format!("{wrong}; {ROUND_HINT}"),
     }
+}
+
+/// Returns the error of a round file that cannot be read as the round
+/// file of this iteration.
+fn bad_round(dir: &IterationDir, name: &str, reason: &str) -> CliError {
+    let wrong = format!("the file is not the round file of this iteration: {reason}");
+    refused_round(dir, name, &wrong)
 }
 
 /// Reads the file of a round, or returns `None` if the round is not solved
@@ -353,6 +381,12 @@ fn load_round(
     };
     let file: RoundFile = serde_json::from_slice(&bytes)
         .map_err(|error| bad_round(dir, &name, &quoted(&error.to_string())))?;
+    // The file is the one that its round wrote, byte for byte.
+    if !is_sealed(&bytes, file.checksum) {
+        let wrong = "the file is not what its round wrote: its bytes do not have the checksum \
+                     that it states";
+        return Err(refused_round(dir, &name, wrong));
+    }
     let lines = iteration.lines();
     let weights = |range: &Vec<f64>| {
         range.len() == ranges::CLASSES && range.iter().all(|weight| (0.0..=1.0).contains(weight))
@@ -393,15 +427,49 @@ fn load_round(
     Ok(Some(file))
 }
 
-/// Writes the file of a round.
+/// Returns the end of a round file with a checksum: its last field, the
+/// end of the object and the end of the line.
+fn seal(checksum: u32) -> String {
+    format!(",\"checksum\":{checksum}}}\n")
+}
+
+/// Returns the text of a round file and sets the checksum of the round to
+/// the one that the text states.
+///
+/// The file is the round as one line of JSON. Its last field is the
+/// CRC-32 of every byte of the file before that field, from the opening
+/// brace to the end of the field before it. [`is_sealed`] finds a changed
+/// number, an added space and a byte more or less at the end. It is no
+/// protection against an edit that also writes a new checksum.
+fn sealed(round: &mut RoundFile) -> Result<String, CliError> {
+    round.checksum = 0;
+    let text = serde_json::to_string(round).map_err(|error| CliError::Store(error.to_string()))?;
+    // The checksum is the last field of the round file.
+    let Some(body) = text.strip_suffix(seal(0).trim_end()) else {
+        return Err(CliError::Store(String::from(
+            "a round file does not end with its checksum",
+        )));
+    };
+    round.checksum = crc32(body.as_bytes());
+    Ok(format!("{body}{}", seal(round.checksum)))
+}
+
+/// Returns `true` if the bytes of a round file are what [`sealed`] writes
+/// for the checksum that the file states: they end with that checksum as
+/// the last field, and it is the checksum of the bytes before it.
+fn is_sealed(bytes: &[u8], checksum: u32) -> bool {
+    bytes
+        .strip_suffix(seal(checksum).as_bytes())
+        .is_some_and(|body| crc32(body) == checksum)
+}
+
+/// Writes the file of a round and sets the checksum of the round.
 fn save_round(
     dir: &IterationDir,
     iteration: &Iteration,
-    round: &RoundFile,
+    round: &mut RoundFile,
 ) -> Result<(), CliError> {
-    let mut text =
-        serde_json::to_string(round).map_err(|error| CliError::Store(error.to_string()))?;
-    text.push('\n');
+    let text = sealed(round)?;
     write_bounded(
         dir,
         iteration,
@@ -431,7 +499,8 @@ fn write_bounded(
 /// Checks, before anything is solved, that the largest job that a round
 /// can ask for is within its memory limit: the job of every line that can
 /// be solved, with every hand class in both ranges. The ranges of a line
-/// grow from round to round at most to that.
+/// grow from round to round at most to that. A run that solves nothing
+/// does not ask: see [`iterate`].
 fn check_memory(iteration: &Iteration, input: &Path) -> Result<(), CliError> {
     for line in iteration.lines() {
         if !(line.is_listed() && line.is_alone()) {
@@ -454,20 +523,28 @@ fn check_memory(iteration: &Iteration, input: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Returns the error of a job of a line that cannot be set up.
+fn job_error(round: u32, line: &FlopLine, reason: &str) -> CliError {
+    CliError::PreflopLine(format!(
+        "the job of the line {} in round {round} cannot be set up: {reason}",
+        line.text()
+    ))
+}
+
 /// Returns the job of a line for the ranges of a plan, on the flops of the
 /// iteration that the ranges can be dealt on.
+///
+/// The memory of the job is not checked here. A job that is solved comes
+/// from [`solvable_job`]. A job that only says which pack belongs to a
+/// line needs no memory, so a run that is finished answers with any memory
+/// limit.
 fn job_of(
     iteration: &Iteration,
     round: u32,
     line: &FlopLine,
     plan: &Plan,
 ) -> Result<Job, CliError> {
-    let failed = |reason: String| {
-        CliError::PreflopLine(format!(
-            "the job of the line {} in round {round} cannot be set up: {reason}",
-            line.text()
-        ))
-    };
+    let failed = |reason: String| job_error(round, line, &reason);
     let range = |text: &str| {
         text.parse::<HandRange>()
             .map_err(|error| failed(error.to_string()))
@@ -487,8 +564,20 @@ fn job_of(
             &flops,
         )
         .map_err(|error| failed(error.to_string()))?;
+    Ok(job)
+}
+
+/// Returns the job of [`job_of`] if it is within its memory limit: a job
+/// that a run solves, or plans to solve.
+fn solvable_job(
+    iteration: &Iteration,
+    round: u32,
+    line: &FlopLine,
+    plan: &Plan,
+) -> Result<Job, CliError> {
+    let job = job_of(iteration, round, line, plan)?;
     job.check_memory()
-        .map_err(|error| failed(error.to_string()))?;
+        .map_err(|error| job_error(round, line, &error.to_string()))?;
     Ok(job)
 }
 
@@ -522,6 +611,11 @@ fn read_packs(
 }
 
 /// Returns the arguments of `solve preflop` for the tree of an iteration.
+///
+/// The limit of the nodes is the number of nodes of the tree, and not
+/// `preflop.max_nodes` of the iteration file. That limit may change between
+/// two runs, and the solutions state the limit of their arguments: with the
+/// number of nodes, a solution does not depend on it.
 fn preflop_args(iteration: &Iteration) -> PreflopArgs {
     let config = iteration.tree().config();
     let sizes = config.sizes(0);
@@ -542,7 +636,7 @@ fn preflop_args(iteration: &Iteration) -> PreflopArgs {
         four_bet_sizes: list(sizes.map(reisko_preflop::RaiseSizes::four_bet)),
         per_caller: sizes.map_or(1.0, reisko_preflop::RaiseSizes::per_caller),
         no_all_in: !config.all_in(),
-        max_nodes: u32::try_from(config.max_nodes()).unwrap_or(u32::MAX),
+        max_nodes: u32::try_from(iteration.tree().len()).unwrap_or(u32::MAX),
         payouts: None,
         other_stacks: Vec::new(),
         position_edge,
@@ -606,7 +700,7 @@ fn plan(
         return Ok(Err("no_flops"));
     }
     // The job is set up once here, so that a plan is one that can run.
-    job_of(iteration, number, line, &plan)?;
+    solvable_job(iteration, number, line, &plan)?;
     Ok(Ok(plan))
 }
 
@@ -846,6 +940,8 @@ fn solve_round(
         mean_reach,
         plans,
         solutions,
+        // The checksum is set when the file is written.
+        checksum: 0,
     })
 }
 
@@ -1158,7 +1254,7 @@ impl ErrorView {
         if !named.is_empty() && self.largest.is_some() {
             let _ = write!(
                 text,
-                "; {} and {} classes of the two players have hands on fewer than two flops and \
+                "; {} and {} classes of the two players show no spread in the sample and have \
                  no stated error: {}",
                 first.len(),
                 second.len(),
@@ -1254,6 +1350,165 @@ mod tests {
         assert_eq!(limit, Some("round_limit"));
     }
 
+    /// Returns a small round file: one node, no line.
+    fn small_file() -> RoundFile {
+        RoundFile {
+            schema: SCHEMA,
+            kind: String::from("round"),
+            iteration_crc: 7,
+            round: Round {
+                number: 2,
+                preflop: PreflopView {
+                    iterations: 40,
+                    converged: true,
+                    exploitability: 0.25,
+                },
+                exploitability: 0.5,
+                gains: [0.75, 0.25],
+                change: None,
+                distance: None,
+                sampling: None,
+                stopped: Some(String::from("round_limit")),
+                lines: Vec::new(),
+            },
+            mean_reach: vec![[vec![1.0, 0.5], vec![0.25]]],
+            plans: Vec::new(),
+            solutions: [11, 12],
+            checksum: 0,
+        }
+    }
+
+    /// The checksum of the file of [`small_file`].
+    const PINNED: u32 = 1_492_742_081;
+
+    #[test]
+    fn the_solves_of_a_round_have_the_number_of_nodes_as_their_limit() {
+        // The limit of the iteration file is not what a solution states.
+        let text = |limit: &str| {
+            r#"{
+                "schema": 1,
+                "name": "nodes",
+                "preflop": { "stacks": [2000, 2000]LIMIT },
+                "postflop": { "tree": { "max_raises": 0 } },
+                "flops": ["Ks 7d 4c"],
+                "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+            }"#
+            .replace("LIMIT", limit)
+        };
+        let plain = Iteration::parse(&text("")).unwrap();
+        let nodes = plain.tree().len();
+        assert_eq!(plain.tree().config().max_nodes(), 10_000);
+        assert_eq!(
+            preflop_args(&plain).max_nodes,
+            u32::try_from(nodes).unwrap()
+        );
+        let other = Iteration::parse(&text(", \"max_nodes\": 500")).unwrap();
+        assert_eq!(other.tree().config().max_nodes(), 500);
+        assert_eq!(
+            preflop_args(&other).max_nodes,
+            u32::try_from(nodes).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_classes_without_an_error_are_named_in_one_line() {
+        let mut view = ErrorView {
+            largest: Some(0.5),
+            mean: Some(0.25),
+            without_error: [
+                vec![String::from("AKo")],
+                vec![String::from("22"), String::from("72o")],
+            ],
+            small_sample: false,
+        };
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(
+            text,
+            "; sampling error 0.5000 at most and 0.2500 on average, in big blinds; 1 and 2 \
+             classes of the two players show no spread in the sample and have no stated error: \
+             AKo 22 72o"
+        );
+        // A small sample adds its warning, and a line without such classes
+        // does not name any.
+        view.small_sample = true;
+        view.without_error = [Vec::new(), Vec::new()];
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(
+            text,
+            "; sampling error 0.5000 at most and 0.2500 on average, in big blinds; warning: the \
+             sample has fewer than 10 flops, and a stated error is too small"
+        );
+        // Without any error, the line says so and names no class.
+        view.largest = None;
+        view.mean = None;
+        view.without_error = [vec![String::from("AKo")], Vec::new()];
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(text, "; no sampling error can be stated from this sample");
+    }
+
+    #[test]
+    fn a_round_file_states_the_checksum_of_its_bytes() {
+        let mut file = small_file();
+        let text = sealed(&mut file).unwrap();
+        // The format is pinned: one line, the checksum as the last field,
+        // and the CRC-32 of the bytes before the field in it.
+        let body = "{\"schema\":1,\"kind\":\"round\",\"iteration_crc\":7,\"round\":{\"round\":2,\
+                    \"preflop\":{\"iterations\":40,\"converged\":true,\"exploitability\":0.25},\
+                    \"exploitability\":0.5,\"gains\":[0.75,0.25],\"change\":null,\
+                    \"distance\":null,\"sampling\":null,\"stopped\":\"round_limit\",\
+                    \"lines\":[]},\"mean_reach\":[[[1.0,0.5],[0.25]]],\"plans\":[],\
+                    \"solutions\":[11,12]";
+        assert_eq!(file.checksum, crc32(body.as_bytes()));
+        assert_eq!(file.checksum, PINNED);
+        assert_eq!(text, format!("{body},\"checksum\":{PINNED}}}\n"));
+        assert!(is_sealed(text.as_bytes(), file.checksum));
+        // The file is read back to the same round, and the same round is
+        // written to the same text.
+        let mut read: RoundFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, file);
+        assert_eq!(sealed(&mut read).unwrap(), text);
+
+        // A changed number, a changed reason and an added space each give
+        // a file that reads as a round and does not have its checksum.
+        for (from, to) in [
+            ("[[[1.0,0.5]", "[[[1.0,0.4]"),
+            ("\"round_limit\"", "\"target\""),
+            ("\"exploitability\":0.5", "\"exploitability\":0.001"),
+            ("\"solutions\":[11,12]", "\"solutions\":[11,13]"),
+            ("\"plans\":[]", "\"plans\": []"),
+            ("}\n", " }\n"),
+        ] {
+            let changed = text.replacen(from, to, 1);
+            assert_ne!(changed, text, "{from}");
+            let read: RoundFile = serde_json::from_str(&changed).unwrap();
+            assert!(!is_sealed(changed.as_bytes(), read.checksum), "{from}");
+        }
+        // No bit of the file can change alone: the file is then no round
+        // file, or it does not have the checksum that it states.
+        for place in 0..text.len() {
+            for bit in 0..8 {
+                let mut changed = text.clone().into_bytes();
+                changed[place] ^= 1 << bit;
+                let read = serde_json::from_slice::<RoundFile>(&changed);
+                let taken = read.is_ok_and(|read| is_sealed(&changed, read.checksum));
+                assert!(!taken, "byte {place}, bit {bit}");
+            }
+        }
+        // Nor can a byte go or come at the end.
+        let cut = &text.as_bytes()[..text.len() - 1];
+        assert!(!is_sealed(cut, file.checksum));
+        let longer = format!("{text}\n");
+        assert!(!is_sealed(longer.as_bytes(), file.checksum));
+        // A file with the checksum of other bytes.
+        let other = text.replacen(&PINNED.to_string(), "1", 1);
+        let read: RoundFile = serde_json::from_str(&other).unwrap();
+        assert_eq!(read.checksum, 1);
+        assert!(!is_sealed(other.as_bytes(), read.checksum));
+    }
+
     #[test]
     fn a_round_file_is_within_the_limit_with_which_it_is_read() {
         // A tree with three sizes at each level.
@@ -1335,6 +1590,7 @@ mod tests {
                 lines
             ],
             solutions: [u32::MAX; 2],
+            checksum: u32::MAX,
         };
         let written = u64::try_from(serde_json::to_string(&file).unwrap().len()).unwrap();
         let limit = round_limit(&iteration);

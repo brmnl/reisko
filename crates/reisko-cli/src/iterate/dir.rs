@@ -8,6 +8,8 @@
 //!   start and the version of the solver.
 //! - `round-NNN.json`: what the round with the number `NNN` found, with the
 //!   ranges at every flop and the ranges of the jobs that follow from them.
+//!   It states the checksums of the two solutions of the round and, as its
+//!   last field, its own checksum.
 //! - `round-NNN.preflop.json`: the preflop solution of the round, as
 //!   `reisko solve preflop --json` writes it.
 //! - `round-NNN.line-K.json`: the job that solves the flops of the line
@@ -78,6 +80,13 @@ const STATE_FILE: &str = "state.json";
 
 /// The largest state file in bytes that is read.
 const MAX_STATE_BYTES: u64 = 4_096;
+
+/// Returns `true` if a path has the state file of an iteration. Nothing
+/// is opened or changed. Without the lock this is a first look only:
+/// [`IterationDir::open`] decides what the directory holds.
+pub(crate) fn is_started(path: &Path) -> bool {
+    crate::work::present(&path.join(STATE_FILE))
+}
 
 /// What the directory records besides the iteration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
