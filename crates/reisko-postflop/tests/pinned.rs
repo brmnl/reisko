@@ -191,14 +191,14 @@ fn the_digests_belong_to_the_stated_revision_of_the_results() {
     // The digests and the iterations of this file are those of this
     // revision. A change that renews one of them raises the revision in
     // the solver and here.
-    assert_eq!(RESULTS_REVISION, 2);
+    assert_eq!(RESULTS_REVISION, 3);
 }
 
 #[test]
 fn the_river_of_the_reference_game_is_solved_to_the_same_bits() -> TestResult {
     let mut solver = Solver::new(ReferenceSubgame::River.subgame()?, Discount::dcfr());
     let report = solver.solve(&SolveOptions::new());
-    assert_eq!(report.iterations(), 240);
+    assert_eq!(report.iterations(), 250);
     let full = digest(&solver, 1);
 
     // Compact storage rounds what it stores, by a fixed rule.
@@ -209,7 +209,7 @@ fn the_river_of_the_reference_game_is_solved_to_the_same_bits() -> TestResult {
     solver.run(60);
     assert_eq!(
         [full, digest(&solver, 1)],
-        ["bc8216669d7f02cb", "8d91ca9bd22ede4e"]
+        ["4491bd9a1caf867f", "084eec7a7bd7d552"]
     );
     Ok(())
 }
@@ -228,7 +228,7 @@ fn a_turn_is_solved_to_the_same_bits_on_any_number_of_threads() -> TestResult {
     found.push(digest(&solver, 5));
     assert_eq!(
         found,
-        ["af5446fc69842ca5", "af5446fc69842ca5", "5188e1b04b84016f"]
+        ["affae9c2935f3d2b", "affae9c2935f3d2b", "4f8111f177468d15"]
     );
     Ok(())
 }
@@ -237,7 +237,7 @@ fn a_turn_is_solved_to_the_same_bits_on_any_number_of_threads() -> TestResult {
 fn the_turn_of_the_reference_game_starts_with_the_same_bits() -> TestResult {
     let mut solver = Solver::new(ReferenceSubgame::Turn.subgame()?, Discount::dcfr());
     solver.run(4);
-    assert_eq!(digest(&solver, 0), "73363116f70b59a6");
+    assert_eq!(digest(&solver, 0), "6c410701238c4768");
     Ok(())
 }
 
@@ -257,7 +257,7 @@ fn a_flop_with_equivalent_cards_is_solved_to_the_same_bits() -> TestResult {
     found.push(digest(&solver, 31));
     assert_eq!(
         found,
-        ["ec51eb227005edd7", "ec51eb227005edd7", "d0ec89603735131b"]
+        ["e2a2c4e67d976c36", "e2a2c4e67d976c36", "4234a1a96d2c4de9"]
     );
     Ok(())
 }
@@ -300,7 +300,7 @@ fn a_re_solve_and_a_locked_decision_are_solved_to_the_same_bits() -> TestResult 
     assert!(solver.is_locked(after_check, &[]));
     assert_eq!(
         [re_solved, digest(&solver, 1)],
-        ["ee2e8115cdd5e504", "a819ef0db38df73c"]
+        ["54501f5b6dd6d665", "80e1db3a11818013"]
     );
     Ok(())
 }

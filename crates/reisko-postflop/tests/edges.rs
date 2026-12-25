@@ -107,6 +107,66 @@ fn a_hand_that_every_other_hand_blocks_has_the_value_zero() -> TestResult {
 }
 
 #[test]
+fn a_hand_that_every_other_hand_blocks_learns_nothing() -> TestResult {
+    // Ace-king of hearts shares a card with every hand of the other
+    // player, whose weights do not add up to round numbers. Every value of
+    // the hand in an iteration is exactly 0, so its regrets stay 0 and it
+    // plays every action equally often to the end. If rounding were left
+    // of the sums of the other player's reach, the hand would follow it:
+    // regrets are compared with each other, however small they are.
+    let other = range(&[
+        ("Ah Qd", 0.1),
+        ("Ah Jd", 0.2),
+        ("Kh Qc", 0.3),
+        ("Ah 9d", 0.7),
+        ("Kh 9c", 0.9),
+        ("Ah 8d", 0.35),
+        ("Kh 8c", 0.55),
+        ("Ah 6d", 0.15),
+        ("Kh 6c", 0.45),
+        ("Ah 5d", 0.65),
+        ("Kh 5c", 0.85),
+    ]);
+    let config = TreeConfig::new(Street::River, 100, 1_000)
+        .with_sizes(&BetSizes::new(&[0.5, 1.0], &[1.0]))
+        .with_max_raises(1);
+    let subgame = Subgame::new(
+        &cards("Ts 7d 4c 3h 2s"),
+        &range(&[("Ah Kh", 1.0), ("7c 7h", 0.6), ("Qs Js", 0.8)]),
+        &other,
+        BetTree::build(&config)?,
+    )?;
+    let nodes = subgame.tree().len();
+    let mut solver = Solver::new(subgame, Discount::dcfr());
+    solver.run(200);
+    let mut learned = 0;
+    for node in 0..nodes {
+        let Some(strategy) = solver.strategy(node) else {
+            continue;
+        };
+        let NodeKind::Decision { player, .. } = solver.subgame().tree().nodes()[node].kind() else {
+            continue;
+        };
+        if *player != OOP {
+            continue;
+        }
+        let of_hand = strategy.hand(0).ok_or("the hand has a strategy")?;
+        let uniform = 1.0 / f64::from(u32::try_from(of_hand.len())?);
+        for probability in &of_hand {
+            assert!(
+                (probability - uniform).abs() < 1e-6,
+                "node {node}: {of_hand:?}"
+            );
+        }
+        // The other hands of the player do learn.
+        let sevens = strategy.hand(1).ok_or("the hand has a strategy")?;
+        learned += usize::from(sevens.iter().any(|share| *share > 0.9));
+    }
+    assert!(learned > 0);
+    Ok(())
+}
+
+#[test]
 fn a_hand_that_fits_one_hand_of_a_tiny_weight_keeps_its_value() -> TestResult {
     // Ace-king of hearts shares a card with the heavy hand of the other
     // player and none with the sevens, however small their weight is.

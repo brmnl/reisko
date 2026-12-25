@@ -11,8 +11,8 @@ use crate::Solver;
 ///
 /// # When the exploitability is checked
 ///
-/// A check computes an exact best response, which costs about as much as
-/// an iteration. There are two schedules.
+/// A check computes an exact best response with 64-bit numbers, which costs
+/// about as much as one and a half iterations. There are two schedules.
 ///
 /// - A fixed interval, set with [`SolveOptions::with_check_interval`]: a
 ///   check at every multiple of the interval.
@@ -138,9 +138,9 @@ impl SolveOptions {
     /// at every multiple of this number of iterations, in place of the
     /// predicted checks. A value of 0 is treated as 1.
     ///
-    /// A check costs about as much as an iteration. A short interval stops
-    /// closer to the target, and a long interval spends less time on
-    /// checks.
+    /// A check costs about as much as one and a half iterations. A short
+    /// interval stops closer to the target, and a long interval spends less
+    /// time on checks.
     #[must_use]
     pub const fn with_check_interval(mut self, check_interval: u64) -> SolveOptions {
         self.check_interval = check_interval;
@@ -817,7 +817,7 @@ mod tests {
         // last of those that are 10 iterations apart.
         let stated: [(f64, &[u64], u64, u64); 3] = [
             (0.005, &[0, 10, 20, 40, 80], 120, 180),
-            (0.003, &[0, 10, 20, 40, 80], 150, 240),
+            (0.003, &[0, 10, 20, 40, 80], 150, 250),
             (0.001, &[0, 10, 20, 40, 80, 160], 280, 490),
         ];
         for (target, far, near, end) in stated {

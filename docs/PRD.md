@@ -223,15 +223,15 @@ The targets for postflop subgames refer to a reference game and to reference har
 
 - The reference game is defined in the [benchmarks](BENCHMARKS.md#the-reference-game): one hand of a single-raised pot of the button against the big blind at 100 big blinds, with a tree of two bet sizes, two raise sizes, the all-in and one raise per street. Its turn-and-river subgame is what a live solve sees: the pot, the stacks and the ranges after a bet and a call on the flop.
 - The reference hardware is a low-power desktop processor with 4 cores and 16 GB of memory, the Intel N95 of the benchmarks. A faster machine does better.
-- A target that the code does not reach yet is a goal. The table states what was measured on the reference hardware on 2026-12-24, while the machine ran other work. Where one iteration of the postflop solver was made cheaper on that day, the number before that change follows as "before". The [benchmarks](BENCHMARKS.md) have the conditions and the details.
+- A target that the code does not reach yet is a goal. The table states what was measured on the reference hardware, while the machine ran other work: the postflop subgames on 2026-12-25, after an iteration got 32-bit working values and a solve predicted its checks ([decision record 0023](decisions/0023-iterations-compute-with-32-bits.md)), and the rest on 2026-12-24. The number of the same runs before these changes follows as "before". The [benchmarks](BENCHMARKS.md) have the conditions and the details.
 
 | Operation | Target on the reference hardware | Measured |
 |---|---|---|
 | Library lookup of one decision point | under 1 ms | 23 to 33 microseconds: met |
-| River subgame of the reference game, to 0.3% of the pot | under 1 s on one core | 0.10 s: met. Before: 0.14 s |
-| Turn-and-river subgame of the reference game, to 0.5% of the pot, the accuracy of a live solve | goal: under 5 s on one core | 10.8 s: a factor of 2.2 above the goal. Four threads take 6.8 s. Before: 17.5 s, a factor of 3.5 |
+| River subgame of the reference game, to 0.3% of the pot | under 1 s on one core | 0.05 s: met. Before: 0.10 s |
+| Turn-and-river subgame of the reference game, to 0.5% of the pot, the accuracy of a live solve | goal: under 5 s on one core | 6.8 s of processor time and 7.4 s by the clock of the busy machine: a factor of 1.4 to 1.5 above the goal. Four threads took 5.9 s at a lower load and 7.6 s at this one. Before: 11.7 s and 12.4 s, a factor of 2.3 to 2.5 |
 | The same subgame, memory | under 512 MB | 50 MB: met |
-| Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 3.3 minutes on four busy cores, with 7.9 minutes of processor time: a factor of 2 to 3.3 above the goal. Before: 7.9 minutes, with 11.5 minutes of processor time |
+| Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 2.6 minutes on four busy cores, with 4.6 minutes of processor time: a factor of 1.2 to 2.6 above the goal. Before: 4.2 minutes, with 7.7 minutes of processor time |
 | The same subgame, memory | under 2 GB | 1.5 GB: met |
 | Flop subgame of the reference game with its raise | no target on the reference hardware: it needs 15.4 GB | not run |
 | Push/fold, heads-up or three-handed, one configuration | under 1 s | 5 ms to 0.8 s: met |

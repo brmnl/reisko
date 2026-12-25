@@ -76,7 +76,7 @@ aggressor and the big blind checks first.
 | Case of `reisko bench` | Board | Tree | Nodes | Pot | Behind | Hands | Total weight | Memory of the stored values |
 |---|---|---|---|---|---|---|---|---|
 | `reference-river` | `Ks 7d 4c 3h 2s` | Reference | 57 | 550 | 9,750 | 422 and 511 | 422 and 511 | 0.2 MB |
-| `reference-turn` | `Ks 7d 4c 3h` | Reference | 270 | 914 | 9,568 | 412 and 518 | 288.39 and 343.19 | 41.8 MB, or 24.8 MB with compact storage |
+| `reference-turn` | `Ks 7d 4c 3h` | Reference | 270 | 914 | 9,568 | 412 and 518 | 288.39 and 343.99 | 41.8 MB, or 24.8 MB with compact storage |
 | `reference-flop` | `Ks 7d 4c` | Reference | 2,106 | 550 | 9,750 | 437 and 527 | 437 and 527 | 15.4 GB, or 9.2 GB with compact storage |
 | `reference-flop-no-raises` | `Ks 7d 4c` | Reference without raises | 234 | 550 | 9,750 | 437 and 527 | 437 and 527 | 1.50 GB, or 0.90 GB with compact storage |
 
@@ -95,7 +95,7 @@ turn card `3h` after the line. Each weight is rounded to a multiple of
 1/65,535, the precision with which a pack stores a frequency, and a hand
 with a weight of 0 is left out. The big blind keeps 412 of its 429 hands
 with a total weight of 288.39, which is 67 percent of its range. The button
-keeps all 518 hands with a total weight of 343.19, which is 66 percent.
+keeps all 518 hands with a total weight of 343.99, which is 66 percent.
 
 The ranges are stored in `crates/reisko-postflop/data`. The test
 `the_stored_turn_ranges_come_from_the_flop_solve` of `reisko-postflop`
@@ -109,13 +109,15 @@ cargo test --release -p reisko-postflop --lib -- --ignored
 The same solve reaches 0.5 percent of the pot after 100 iterations, which
 the test pins too.
 
-The ranges were renewed on 2026-12-25, when the folds of the solver began to
-take their sums from the visits around them. That changes the rounding of a
-solve, and with it the weights of the flop solve: the same hands, 109 of 412
-and 483 of 518 weights other than before, by 2,135 and 755 units of 1/65,535
-at most and by 55 and 127 units on average. The times of the turn on this
-page were measured with the ranges before. With the new ranges the turn
-needs the same 140 and 190 iterations.
+The ranges were renewed on 2026-12-25, when the results of the solver
+changed, see
+[32 bits, sums of folds and predicted checks](#32-bits-sums-of-folds-and-predicted-checks).
+A solve that is rounded differently takes another path, and the weights of
+the flop solve with it: the same hands, 106 of 412 and 486 of 518 weights
+other than before, by 1,200 and 576 units of 1/65,535 at most and by 53 and
+72 units on average. With the new ranges the turn needs the same 140 and 190
+iterations. The times of the sections before that one were measured with the
+ranges before.
 
 **The flop** of the reference game needs 15.4 GB with the reference tree,
 which the machine of this page does not have. It was not run. The flop that
@@ -138,7 +140,10 @@ and the memory of every subgame.
 
 The times of this section were measured before the iterations were made
 cheaper. [Cheaper iterations](#cheaper-iterations) has the times after that
-change. The iterations and the stored values are the same.
+change, with the same iterations and stored values.
+[32 bits, sums of folds and predicted checks](#32-bits-sums-of-folds-and-predicted-checks)
+has the times of today. With the solver of today the river needs 250
+iterations to 0.3 percent, not 240.
 
 Measured on 2026-12-24. The machine ran other work with a load average of 5
 to 15 on its 4 cores. The solves to a target are from `reisko bench` with
@@ -153,7 +158,7 @@ The times of one iteration and the river solves are from the criterion
 benchmark `targets`. For these times the exploitability was checked every 10
 iterations with an exact best response, and the time of a solve includes the
 checks. Today a solve predicts its checks and makes 9 to 16 of them where
-these solves made 15 to 32. It ends at the same iterations, see
+these solves made 15 to 32, see
 [checks of the exploitability](#checks-of-the-exploitability).
 
 | Subgame | Iterations to 0.5 percent | Iterations to 0.3 percent | One iteration | Solve on one thread | Solve on four threads | Memory at the peak |
@@ -202,8 +207,7 @@ check every 10 iterations:
 - without a bound, if the exploitability is at or below the target at one
   multiple of 10 iterations and above it again at the next.
 
-Measured on 2026-12-25 with the solver as it was before the folds took their
-sums from the visits around them, which changes the rounding of a solve.
+Measured on 2026-12-25 with the solver of today, with 32-bit working values.
 Every game was solved with a check every 10 iterations up to a limit, and
 its exploitability at every multiple of 10 was recorded. The targets are 1,
 0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005,
@@ -224,27 +228,22 @@ its limit.
 | The four flops of `docs/jobs/example.json` | 3,000 |
 | Seven of these games again after a lock: solved to a target, then the decision after a check of the first player locked to a fixed strategy for all hands, then solved on | 1,500 to 8,000 after the lock |
 
-The rule, applied to the recorded exploitability of these 312 solves: every
+The rule, applied to the recorded exploitability of these 311 solves: every
 one ends at the iteration at which a check every 10 iterations ends it, and
-none runs to its limit. The rule makes 8,393 checks where a check every 10
-iterations makes 24,384.
+none runs to its limit. The rule makes 8,495 checks where a check every 10
+iterations makes 23,697.
 
-Of these solves, 151 were also run in the solver with both schedules: the
-games after a lock, the last of the seven in part, the four flops of the
-job, the turn of the reference game and the turn with about 100 hands. All
-end at the same iteration. The tests of `reisko-postflop` run the river of
-the reference game and the river of about 20 hands in the same way.
+Of these solves, 156 were also run in the solver with both schedules: six of
+the games after a lock, the four flops of the job, the turn and the river
+of the reference game and the river of about 20 hands. All end at the same
+iteration.
 
-With checks 10 iterations apart only within twice the target, one of these
-solves ended later: the river of about 20 hands to 0.001 percent, at 1,160
-iterations for 1,060. Its exploitability went up and down between one and
-two and a half times the target for hundreds of iterations, and was at the
-target at one multiple of 10. That is the third case above, and the reason
-for the two and a half. With the sums of the folds the same solve ended at
-1,210 iterations for 1,080 with such checks. With checks 10 iterations
-apart within two and a half times the target it ends at the same iteration
-with both schedules, like the six other solves of this river that a test
-runs.
+With checks 10 iterations apart only within twice the target, one solve of
+the solver before, with 64-bit working values, ended later: a river of about
+20 hands to 0.001 percent, at 1,160 iterations for 1,060. Its exploitability
+went up and down between one and two and a half times the target for
+hundreds of iterations, and was at the target at one multiple of 10. That is
+the third case above, and the reason for the two and a half.
 
 The checks of solves of the reference game, as the iterations at which they
 happen. The lists of the turn and of `river` are the rule applied to the
@@ -253,20 +252,17 @@ recorded exploitability, and the others are observed in the solver.
 | Solve | A check every 10 iterations | Predicted checks |
 |---|---|---|
 | `reference-river` to 0.5 percent | 19, to 180 | 12: 0, 10, 20, 40, 80, 120, then every 10 to 180 |
-| `reference-river` to 0.3 percent | 25, to 240 | 15: 0, 10, 20, 40, 80, 150, then every 10 to 240 |
+| `reference-river` to 0.3 percent | 26, to 250 | 16: 0, 10, 20, 40, 80, 150, then every 10 to 250 |
 | `reference-river` to 0.1 percent | 50, to 490 | 28: 0, 10, 20, 40, 80, 160, 280, then every 10 to 490 |
-| `river` to 0.3 percent | 32, to 310 | 16: 0, 10, 20, 40, 80, 160, 220, then every 10 to 310 |
+| `river` to 0.3 percent | 31, to 300 | 15: 0, 10, 20, 40, 80, 160, 220, then every 10 to 300 |
 | `reference-turn` to 0.5 percent | 15, to 140 | 9: 0, 10, 20, 40, 80, 110, 120, 130, 140 |
 | `reference-turn` to 0.3 percent | 20, to 190 | 12: 0, 10, 20, 40, 80, 130, then every 10 to 190 |
-| `reference-river` to 0.3 percent, then a lock, to 0.3 percent again | 39, from 240 to 620 | 22: 240, 250, 260, 280, 320, 390, 470, then every 10 to 620 |
+| `reference-river` to 0.3 percent, then a lock, to 0.3 percent again | 41, from 250 to 650 | 23: 250, 260, 270, 290, 330, 410, 490, then every 10 to 650 |
 
-A check of the turn of the reference game takes 0.07 s, about as much as an
-iteration. `reisko bench` of the turn to 0.5 percent on one thread, best of
-five runs at a load average of 8 to 10, before the sums of the folds: 11.74
-s with 11.13 s of processor time, for 12.40 s with 11.71 s with a check
-every 10 iterations. The 6 checks that are left out are 0.4 s of that. The
-times of the other sections of this page were measured with a check every 10
-iterations.
+A check of the turn of the reference game takes 0.07 s, about as much as one
+and a half iterations.
+[32 bits, sums of folds and predicted checks](#32-bits-sums-of-folds-and-predicted-checks)
+has the times.
 
 ### Cheaper iterations
 
@@ -383,26 +379,198 @@ thread, threads are still started for the cards of every line that reaches
 the first dealt card
 ([issue 55](https://github.com/brmnl/reisko/issues/55)).
 
+### 32 bits, sums of folds and predicted checks
+
+Three changes of 2026-12-25 make a solve faster
+([issue 196](https://github.com/brmnl/reisko/issues/196),
+[decision record 0023](decisions/0023-iterations-compute-with-32-bits.md)).
+The first keeps every iteration as it was. The other two change the results
+of a solve.
+
+- **Predicted checks.** A solve checks its exploitability at some of the
+  multiples of 10 iterations, not at all of them: far from the target the
+  distance between two checks at most doubles, and within two and a half
+  times the target the checks are 10 iterations apart.
+  [Checks of the exploitability](#checks-of-the-exploitability) has the
+  rule and what was measured. With it, the reach of a player is no longer
+  scaled for a fold and a showdown, which never read it.
+- **Sums of folds.** On a board of five cards a fold takes the sums of the
+  other player's reach from the showdown beside it or from the decision
+  above it, and needs no pass over the hands of its own. An iteration of the
+  turn made 7,026 passes for folds before and makes 258.
+- **32 bits.** The reach, the values and the strategies of an iteration are
+  32-bit numbers, and the strategy of a decision is computed for eight hands
+  at a time. The best response and the exploitability stay in 64 bits.
+
+The checks of the solves of the reference game, as the iterations at which
+they happen:
+
+| Solve | Every 10 iterations | Predicted |
+|---|---|---|
+| `reference-river` to 0.5 percent | 19 checks, to 180 | 12: 0, 10, 20, 40, 80, 120, then every 10 to 180 |
+| `reference-river` to 0.3 percent | 26 checks, to 250 | 16: 0, 10, 20, 40, 80, 150, then every 10 to 250 |
+| `reference-turn` to 0.5 percent | 15 checks, to 140 | 9: 0, 10, 20, 40, 80, 110, 120, 130, 140 |
+| `reference-turn` to 0.3 percent | 20 checks, to 190 | 12: 0, 10, 20, 40, 80, 130, then every 10 to 190 |
+
+Measured on 2026-12-25 on the machine of this page, with `reisko bench`.
+Four builds ran in turns: `main` before the changes, and the build after
+each of them. A number is the best of five runs for the turn on one thread,
+of seven for the rivers and of three for the rest. The processor time is the
+user and system time that the shell reports for the whole `reisko bench`
+process, with the setup of the subgame. The machine ran other work with a
+load average of 8 to 14, so the processor time is the better number where
+both are given.
+
+| Case of `reisko bench` | Before | Predicted checks | And sums of folds | And 32 bits | Load average |
+|---|---|---|---|---|---|
+| `reference-river` to 0.3 percent, one thread | 0.095 s, 240 iterations | 0.090 s | 0.078 s | 0.053 s, 250 iterations | 10 |
+| `reference-river` to 0.5 percent, one thread | 0.073 s, 180 iterations | | | 0.038 s, 180 iterations | 10 |
+| `reference-turn` to 0.5 percent, one thread | 12.40 s, with 11.71 s of processor time | 11.74 s, with 11.13 s | 10.20 s, with 9.79 s | 7.36 s, with 6.83 s | 8 to 10 |
+| `reference-turn` to 0.3 percent, one thread | 17.87 s, with 15.99 s | | | 10.09 s, with 9.20 s | 10 to 11 |
+| `reference-turn` to 0.5 percent, four threads | 11.54 s, with 13.25 s | | | 7.56 s, with 7.93 s | 10 to 12 |
+| `reference-turn` with `--quick`, one thread | 95.7 ms per iteration, 72.1 ms per check | 90.2 and 71.4 ms | 81.2 and 71.6 ms | 58.4 and 74.9 ms | 11 to 12 |
+| `river` to 0.3 percent, one thread | 0.473 s, 310 iterations | | | 0.248 s, 300 iterations | 12 |
+| `reference-flop-no-raises` to 0.3 percent, four threads, one run | 253 s, with 464 s | | | 158 s, with 276 s | 11 to 14 |
+
+- The turn of the reference game takes 6.8 s of processor time instead of
+  11.7 s, 42 percent less, and 7.4 s instead of 12.4 s by the clock of this
+  busy machine. It runs the same 140 and 190 iterations.
+- The single runs of the turn to 0.5 percent on one thread, in processor
+  time: 11.71 to 11.91 s before, 11.13 to 11.36 s with predicted checks,
+  9.79 to 9.94 s with the sums of folds, and 6.83 to 6.89 s with 32 bits.
+- The predicted checks leave out 6 of the 15 checks of this solve, and a
+  check takes 0.07 s. That is 0.4 s of the 0.6 s that the first step
+  saves. The first build of the schedule left out 11 checks and did not
+  bound how late a solve ends.
+- The builds with the sums of folds and with 32 bits solve the turn with
+  the ranges that were renewed for them, see
+  [the reference game](#the-reference-game). On one and the same game, the
+  turn with the ranges of `main`, a program outside the repository ran 30
+  iterations with each build, smallest of five runs at a load average of 8
+  to 10: 73.0 ms per iteration before, 72.2 ms with predicted checks, 64.3
+  ms with the sums of folds and 44.1 ms with 32 bits. A check took 67 to 69
+  ms with every build.
+- So an iteration of the turn costs 40 percent less, and a check as much as
+  before: about one and a half iterations now.
+- Four threads gave no gain in these runs, at a load average of 10 to 12.
+  On the same day at a load average of 5 to 7, with the first build of the
+  schedule, the turn took 5.9 s on four threads and 7.1 s on one.
+- A run with `--quick` times the first two iterations, in which every hand
+  still plays every action.
+- The flop without raises ran once with each of two builds, the new one
+  first. Its 276 s of processor time are at best 69 s on four idle cores.
+  Earlier on the same day, at a load average of 7 to 8 and with the first
+  build of the schedule, it took 127 s with 282 s of processor time, and
+  206 s with 479 s before the changes.
+- The peak memory of the process did not change: 48.0 to 48.1 MiB for the
+  turn on one thread before and 48.1 to 48.2 MiB after, 48.7 to 48.9 MiB on
+  four threads with both, and 1.43 GiB for the flop both times.
+
+How far the results of a solve move, on the same game with both solvers:
+the turn of the reference game with the ranges of `main` after 140
+iterations, and the river after 240. The weight of a frequency is the reach
+of the hand times the share of the other player's range that arrives at the
+node. As a scale, the first row of each game compares the solver before with
+itself ten iterations later.
+
+| | Exploitability | Iterations to 0.5, 0.3 and 0.1 percent | Largest change of a frequency with a weight of 0.01 or more | The same for any weight | Mean change of a frequency by weight | Largest change of the value of a hand in chips, by player |
+|---|---|---|---|---|---|---|
+| Turn, before, 150 against 140 iterations | 0.439 percent | | 0.32 | 0.66 | 0.006 | 1.95 and 9.89 |
+| Turn, before | 0.494 percent | 140, 190, 380 | | | | |
+| Turn, with the sums of folds | 0.494 percent | 140, 190, 380 | 0.57 | 0.995 | 0.005 | 0.85 and 2.47 |
+| Turn, with 32 bits too | 0.480 percent | 140, 190, 380 | 0.77 | 0.995 | 0.012 | 2.16 and 5.05 |
+| River, before, 250 against 240 iterations | 0.273 percent | | 0.05 | 0.12 | 0.003 | 3.38 and 1.84 |
+| River, before | 0.293 percent | 180, 240, 490 | | | | |
+| River, with the sums of folds | 0.293 percent | 180, 240, 490 | below 0.0001 | below 0.0001 | below 0.000001 | 0.0001 and 0.0001 |
+| River, with 32 bits too | 0.300 percent | 180, 250, 490 | 0.19 | 0.51 | 0.004 | 4.45 and 3.70 |
+
+- The largest change of a value is over all hands. Among the hands with a
+  weight of 0.01 or more it is 0.85 and 2.00 chips with the sums of folds
+  and 2.16 and 4.30 chips with 32 bits too.
+- On average by weight, a frequency of the turn moves twice as far as ten
+  more iterations move it. That is an average. **Single numbers move much
+  further, most of all where little reach arrives.** A frequency of a hand
+  at a decision that almost no reach arrives at moves by 0.995, which is
+  from one action to another.
+- Measured on stored data, the packs of `docs/jobs/example.json` from the
+  solver before and from this one: of the two flops that took 90 iterations,
+  one takes 90 and one 70 now. On the flop with 90 iterations in both
+  packs, `Ah Jd 5c`, the largest change of a frequency is 0.207, and the
+  largest change of the value of an action is 24.5 chips of a pot of 100.
+  Both are at the decision after a check and an all-in. The player in
+  position goes all-in there with a frequency of 0.0001 to 0.0011 for every
+  hand, in both packs. At the other decisions of this flop a frequency
+  moves by 0.030 at most and a value by 3.4 chips, which is the value of
+  that all-in.
+- On the turn itself no frequency with a weight of 0.01 or more moves by
+  more than 0.06. After 1,000 iterations the river is at 0.034 percent of
+  the pot with both solvers.
+
+#### Where 32 bits stop
+
+32 bits carry 7 digits, and the regret of an action is a difference of two
+values that are sums over hundreds of hands. So the exploitability of a
+solve with 32-bit working values has a floor. Measured on 2026-12-25 on the
+19 games of [the checks](#checks-of-the-exploitability), without the locks,
+with a check every 10 iterations, against the solver before these changes,
+whose working values have 64 bits. The exploitability is in percent of the
+pot.
+
+| Game | Iterations | With 32 bits: lowest, and at the end | With 64 bits: lowest, and at the end |
+|---|---|---|---|
+| A turn on four spades with 14 and 10 hands | 20,000 | 0.000188 after 8,240 iterations, 0.000336 | 0.000040 after 19,250 iterations, 0.000055 |
+| A river with 96 and 85 hands | 20,000 | 0.000038, 0.000042 | 0.000028, 0.000031 |
+| The same with uneven weights | 20,000 | 0.000028 after 15,090 iterations, 0.000035 | 0.000016, 0.000017 |
+| A turn with 14 and 10 hands and one bet | 5,000 | 0.000119, 0.000133 | 0.000118 at the end |
+| A turn with about 100 hands a player and the reference tree | 3,000 | 0.002024 at the end | 0.001955 at the end |
+| The river of the reference game | 3,000 | 0.005174 at the end | 0.005066 at the end |
+
+- Of the 198 targets from 1 percent to 0.002 percent that 64 bits reach
+  within the limits of these games, 32 bits reach 197. The one that is
+  left is 0.002 percent on the turn with about 100 hands, which 64 bits
+  reach after 2,980 of 3,000 iterations.
+- Where both reach a target after 100 iterations or more, 32 bits need
+  between 0.70 and 1.50 times the iterations of 64 bits, and as many in the
+  median of 156 solves.
+- Of the 29 targets from 0.001 percent to 0.0001 percent that 64 bits
+  reach, 32 bits reach 28. They never reach 0.0001 percent on the turn on
+  four spades, where 64 bits take 9,680 iterations. They reach two targets
+  of this size within the limit that 64 bits do not.
+- So the floor was seen near 0.0002 percent of the pot on the smallest
+  game, and it is below 0.00005 percent on the rivers that were run this
+  long. Stored data has a target of 0.3 percent and a live solve one of 0.5.
+- **A solve to a target below the floor of its game runs to its iteration
+  limit and reports `converged: false`. Nothing else tells the caller.** The
+  exploitability that it reports is exact, because the best response is
+  computed with 64 bits.
+
+Not measured: the time of a solve with compact storage, the criterion
+benchmark `targets`, an idle machine and another processor.
+
 ### Against the targets
 
 The targets are those of
 [section 15 of the PRD](PRD.md#15-non-functional-requirements). They refer
 to the reference game and to the hardware of this page. A target that is
-not met is a goal. The measured numbers are those after the iterations were
-made cheaper, with the numbers before that change beside them.
+not met is a goal. The measured numbers are those of 2026-12-25, after the
+iterations got 32 bits, the folds their sums from the tree and the solves
+predicted checks. The numbers of the same runs before these changes are
+beside them as "before", and those before the iterations were made cheaper
+as "at first".
 
 | Target of the PRD | Measured | Result |
 |---|---|---|
-| River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.10 s. Before: 0.14 s | Met |
-| Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 10.8 s, with 10.7 s of CPU time. Before: 17.5 s, with 16.8 s of CPU time | Missed by a factor of 2.2. Before: 3.5 |
+| River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.05 s. Before: 0.10 s. At first: 0.14 s | Met |
+| Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 7.4 s on the busy machine, with 6.8 s of CPU time. Before: 12.4 s, with 11.7 s of CPU time. At first: 17.5 s, with 16.8 s of CPU time | Missed by a factor of 1.4 to 1.5. Before: 2.3 to 2.5. At first: 3.5 |
 | The same subgame: under 512 MB | 50 MB | Met |
-| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 3.3 minutes on four busy cores. 7.9 minutes of CPU time, so at best 2.0 minutes on four idle cores. Before: 7.9 minutes at a higher load, and 4.6 minutes in a run next to the new one, with 11.5 and 11.7 minutes of CPU time | Missed by a factor of 2 to 3.3. Before: 3 to 8 |
+| Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 2.6 minutes on four busy cores. 4.6 minutes of CPU time, so at best 1.2 minutes on four idle cores. Before: 4.2 minutes in a run next to the new one, with 7.7 minutes of CPU time. At first: 7.9 minutes, with 11.5 minutes of CPU time | Missed by a factor of 1.2 to 2.6. Before: 1.9 to 4.2. At first: 3 to 8 |
 | The same subgame: under 2 GB | 1.54 GB | Met |
 | Flop subgame of the reference game with its raise: no target on this hardware | Needs 15.4 GB of stored values. Not run | Does not fit |
 
 To 0.3 percent of the pot, the accuracy of stored data, the turn subgame
-takes 16.0 s on one thread. Before the iterations were made cheaper it took
-26.8 s.
+takes 10.1 s on one thread, with 9.2 s of CPU time. Before the changes of
+2026-12-25 it took 17.9 s, with 16.0 s of CPU time, and before the
+iterations were made cheaper 26.8 s.
 
 ### What changed and why
 
@@ -419,7 +587,7 @@ Three things changed:
 - **The turn starts after betting on the flop.** The pot is 914 chips
   instead of 550, with 9,568 chips behind instead of 9,750. The ranges are
   those that reach the turn after a bet and a call, with total weights of
-  288 and 343 hands instead of 429 and 518.
+  288 and 344 hands instead of 429 and 518.
 - **The big blind checks to the raiser.** The button is the previous
   aggressor on the flop and on the turn. Before, no player was, and the big
   blind could bet first.
@@ -435,7 +603,7 @@ solves of the flop are on four threads.
 | River: iterations to 0.5 and to 0.3 percent | 210 and 310 | 180 and 240 |
 | River: solve to 0.3 percent, three runs of `reisko bench` | 0.87 to 1.19 s | 0.16 to 0.20 s |
 | Turn: pot and chips behind | 550 and 9,750 | 914 and 9,568 |
-| Turn: hands, and their total weight | 429 and 518, weight 429 and 518 | 412 and 518, weight 288.39 and 343.19 |
+| Turn: hands, and their total weight | 429 and 518, weight 429 and 518 | 412 and 518, weight 288.39 and 343.99 |
 | Turn: nodes | 1,716 | 270 |
 | Turn: memory of the stored values | 268 MB | 41.8 MB |
 | Turn: iterations to 0.5 and to 0.3 percent | 280 and 370 | 140 and 190 |
@@ -446,6 +614,10 @@ solves of the flop are on four threads.
 | Flop without raises: iterations to 0.3 percent | 190 | 130 |
 | Flop without raises: solve to 0.3 percent | About 14 minutes on 2026-12-23, see below | 7.9 minutes, with 11.5 minutes of CPU time |
 | Flop with raises: memory of the stored values | 52.9 GB with three raises, 26.2 GB with one | 15.4 GB |
+
+The iterations and the times of this table are those of the solver of
+2026-12-24. With the solver of today the two rivers need 210 and 300, and
+180 and 250 iterations.
 
 The river runs had a load average of 10. On 2026-12-23, with a load average
 of 3 to 5, the river with the default tree took 0.64 s. The old turn solves
@@ -460,17 +632,26 @@ nodes. A test pins these numbers.
 
 ### What the gaps mean
 
-- **A live solve of the turn takes about 11 seconds, not 1 to 5.** It runs
-  140 iterations of 0.07 s and 15 checks of the exploitability, each of
-  which costs about as much as an iteration. Before the iterations were
-  made cheaper it took about 17 seconds, with iterations of 0.12 s
-  ([issue 52](https://github.com/brmnl/reisko/issues/52)). The reference
-  game closed most of the gap, and the cheaper iterations a part of the
-  rest. What is left, a factor of 2.2, is the goal for further tuning.
-  Showdowns, folds and the strategies of the decisions are 70 percent of an
-  iteration now, see [cheaper iterations](#cheaper-iterations).
-- **Four threads speed up a turn solve by less than a factor of two.**
-  After the iterations were made cheaper, a solve to 0.5 percent took 6.8 s
+- **A live solve of the turn takes about 7 seconds, not 1 to 5.** It runs
+  140 iterations of 0.044 s and 9 checks of the exploitability of 0.07 s. On
+  2026-12-24, after the iterations were made cheaper, it took about 11
+  seconds, with iterations of 0.07 s and 15 checks
+  ([issue 52](https://github.com/brmnl/reisko/issues/52)), and before that
+  about 17 seconds. The reference game closed most of the gap, the cheaper
+  iterations a part of the rest, and the 32 bits, the sums of the folds and
+  the predicted checks another part
+  ([issue 196](https://github.com/brmnl/reisko/issues/196)). What is left, a
+  factor of 1.4 to 1.5, is the goal for further tuning. Two changes that were
+  measured for issue 196 were not taken, because they change what a solve
+  means: without the hands of a weight below 0.01 a solve took 10 percent
+  less, and with a stronger discount of the early iterations it needed 130
+  iterations instead of 140.
+- **Four threads speed up a turn solve by less than a factor of two.** On
+  2026-12-25, at a load average of 5 to 7, a solve to 0.5 percent took 5.9 s
+  on four threads and 7.1 s on one, and used 8.1 s of CPU time instead of
+  7.1 s. Later that day, at a load average of 10 to 12, it took 7.6 s on
+  four threads and 7.4 s on one, with 7.9 s of CPU time instead of 6.8 s.
+  After the iterations were made cheaper, on 2026-12-24, it took 6.8 s
   on four threads and 10.8 s on one, and used 12.7 s of CPU time instead of
   10.7 s. The first measurement, before that change and at a load average
   of 5 to 8, had found no gain: 15.4 s instead of 17.5 s to 0.5 percent, and
@@ -495,11 +676,13 @@ nodes. A test pins these numbers.
   a limit.
 - **The flop without raises meets its memory target and misses its time
   target.** It needs 1.50 GB, or 0.90 GB with compact storage. To 0.3
-  percent of the pot it took 3.3 minutes on four busy cores, at a load
-  average of 5 to 8. Its 7.9 minutes of CPU time allow 2.0 minutes on four
-  idle cores at best, which is still a factor of 2 above the target. Before
-  the iterations were made cheaper it took 4.6 minutes in a run next to
-  this one, and 7.9 minutes at a load average of 11 to 14, with 11.7 and
+  percent of the pot it took 2.6 minutes on four busy cores on 2026-12-25,
+  at a load average of 11 to 14, and 2.1 minutes earlier that day at a load
+  average of 7. Its 4.6 minutes of CPU time allow 1.2 minutes on four idle
+  cores at best, which is still above the target. On 2026-12-24,
+  after the iterations were made cheaper, it took 3.3 minutes with 7.9
+  minutes of CPU time. Before that it took 4.6 minutes in a run next to
+  that one, and 7.9 minutes at a load average of 11 to 14, with 11.7 and
   11.5 minutes of CPU time.
 - **The ranges of the turn come from a flop without raises.** There a bet
   cannot be raised, and the button bets almost every hand, with one of its
@@ -540,7 +723,8 @@ of every solve is an exploitability of 0.3 percent of the pot, checked every
 
 The river solve was timed as a whole. The turn and flop times are the time
 of one iteration and one check from criterion, multiplied by the counts.
-Today the river needs 310 iterations, which a test pins.
+With the solver of 2026-12-25 the river needs 300 iterations, which a test
+pins.
 
 #### Against the targets as they were
 
@@ -596,7 +780,8 @@ after them is measured on the reference game, see
 
 `Storage::Compact` keeps regrets as 16-bit floats and the average strategy
 as 16-bit shares. Measured by the pull request that added it, on the river
-subgame with the default tree:
+subgame with the default tree. The numbers of this section are from before
+the iterations got 32 bits. Compact storage was not measured again:
 
 | | Full storage | Compact storage |
 |---|---|---|

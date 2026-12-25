@@ -6,6 +6,7 @@ use reisko_eval::{HandValue, WeightedHand, evaluate_unchecked};
 use reisko_tree::Position;
 
 use crate::PostflopError;
+use crate::real::{Real, Work};
 
 /// The hands of one player in a subgame, with everything the solver needs
 /// per hand. All lists are parallel.
@@ -18,6 +19,9 @@ pub(crate) struct Hands {
     /// range times `scale`, above 0. The largest one is above one half and
     /// at most 1.
     pub(crate) weights: Vec<f64>,
+    /// The same weights with the 32 bits of the working values of an
+    /// iteration.
+    pub(crate) working: Vec<Work>,
     /// The weight of each hand in the range as it was given, above 0.
     pub(crate) given: Vec<f64>,
     /// The two powers of two that the given weights are multiplied with,
@@ -121,6 +125,7 @@ impl Hands {
         }
         Ok(Hands {
             parts,
+            working: weights.iter().map(|&weight| Work::of(weight)).collect(),
             weights,
             given,
             scale,
@@ -252,8 +257,8 @@ fn short(index: usize) -> u16 {
 /// Four partial sums keep the additions independent of each other, which is
 /// faster than one running sum. The order of the additions is fixed, so the
 /// result is the same on every run.
-fn sum(values: &[f64]) -> f64 {
-    let mut sums = [0.0; 4];
+fn sum<R: Real>(values: &[R]) -> R {
+    let mut sums = [R::ZERO; 4];
     let (chunks, rest) = values.as_chunks::<4>();
     for chunk in chunks {
         sums[0] += chunk[0];
@@ -261,19 +266,19 @@ fn sum(values: &[f64]) -> f64 {
         sums[2] += chunk[2];
         sums[3] += chunk[3];
     }
-    let rest: f64 = rest.iter().sum();
+    let rest: R = rest.iter().copied().sum();
     (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
 }
 
 /// Sums of the other player's reach that account for card removal.
-pub(crate) struct Removal<'a> {
+pub(crate) struct Removal<'a, R> {
     /// The sum over all hands.
-    total: f64,
+    total: R,
     /// The part of the total below which a difference is not trusted.
-    floor: f64,
+    floor: R,
     /// The sum over the hands that contain each card. The list is longer
     /// than the deck, so that a card reads its sum without a check.
-    by_card: [f64; CARD_SLOTS],
+    by_card: [R; CARD_SLOTS],
     /// The bits of the two cards of each hand of the other player.
     masks: &'a [u64],
     /// The hands of the other player with a reach above 0. The list is
@@ -285,31 +290,26 @@ pub(crate) struct Removal<'a> {
 /// two above the number of cards.
 const CARD_SLOTS: usize = 64;
 
-/// The share of the total reach below which a difference of the sums is
-/// not trusted: most of the terms have canceled, and what is left can be
-/// rounding. The hands are then counted one by one.
-const NEARLY_CANCELED: f64 = 1e-9;
-
-impl Removal<'_> {
+impl<R: Real> Removal<'_, R> {
     /// Sums the reach of the other player's hands, in total and per card.
     ///
     /// The sum of a card is made of five partial sums, which are added up
     /// in a fixed order. One pass over the hands adds the reach of each
     /// hand to one partial sum of each of its two cards.
-    pub(crate) fn new<'a>(other: &'a Hands, reach: &[f64]) -> Removal<'a> {
-        let mut parts = [0.0; PARTS * Card::COUNT];
+    pub(crate) fn new<'a>(other: &'a Hands, reach: &[R]) -> Removal<'a, R> {
+        let mut parts = [R::ZERO; PARTS * Card::COUNT];
         for (&reach, places) in reach.iter().zip(&other.parts) {
             parts[usize::from(places[0])] += reach;
             parts[usize::from(places[1])] += reach;
         }
-        let mut by_card = [0.0; CARD_SLOTS];
+        let mut by_card = [R::ZERO; CARD_SLOTS];
         for (sum, parts) in by_card.iter_mut().zip(parts.as_chunks::<PARTS>().0) {
             *sum = (parts[0] + parts[1]) + (parts[2] + parts[3]) + parts[4];
         }
         let total = sum(reach);
         Removal {
             total,
-            floor: total * NEARLY_CANCELED,
+            floor: total * R::NEARLY_CANCELED,
             by_card,
             masks: &other.masks,
             reaching: OnceCell::new(),
@@ -325,14 +325,16 @@ impl Removal<'_> {
     ///
     /// When almost every hand of the other player shares a card with the
     /// own hand, the terms cancel, and rounding can leave a rest that is
-    /// not exactly 0, or hide a small one. Where the rest is below a
-    /// billionth of the total reach, the hands that share no card are
-    /// added up one by one instead: the result is then exactly 0 if there
-    /// is none, and exact to the last bit of the sum if there are some.
+    /// not exactly 0, or hide a small one. Where the rest is below a small
+    /// share of the total reach, the hands that share no card are added up
+    /// one by one instead: the result is then exactly 0 if there is none,
+    /// and exact to the last bit of the sum if there are some. The share is
+    /// a billionth with 64 bits and a thousandth with 32 bits. See
+    /// [`Real::NEARLY_CANCELED`].
     /// Only the hands with a reach are looked at, so a node that the
     /// other player does not come to, or comes to with few hands, costs
     /// little.
-    pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[f64]) -> f64 {
+    pub(crate) fn compatible(&self, own: &Hands, index: usize, reach: &[R]) -> R {
         self.rest(own.ids[index], own.twin[index], own.masks[index], reach)
     }
 
@@ -341,9 +343,9 @@ impl Removal<'_> {
     /// the other player's list and `held` the bits of the two cards. See
     /// [`Removal::compatible`].
     #[inline]
-    fn rest(&self, cards: [u8; 2], twin: u16, held: u64, reach: &[f64]) -> f64 {
+    fn rest(&self, cards: [u8; 2], twin: u16, held: u64, reach: &[R]) -> R {
         let [a, b] = cards.map(|card| usize::from(card) % CARD_SLOTS);
-        let twin = *reach.get(usize::from(twin)).unwrap_or(&0.0);
+        let twin = *reach.get(usize::from(twin)).unwrap_or(&R::ZERO);
         let rest = self.total - self.by_card[a] - self.by_card[b] + twin;
         if rest > self.floor {
             return rest;
@@ -354,13 +356,13 @@ impl Removal<'_> {
     /// Adds up the reach of the hands that share no card with a hand, one
     /// by one. This is the rare path of [`Removal::compatible`].
     #[cold]
-    fn counted(&self, held: u64, reach: &[f64]) -> f64 {
-        if self.total <= 0.0 {
-            return 0.0;
+    fn counted(&self, held: u64, reach: &[R]) -> R {
+        if self.total <= R::ZERO {
+            return R::ZERO;
         }
         let reaching = self
             .reaching
-            .get_or_init(|| Listed::of(reach.len(), |hand| reach[hand] > 0.0));
+            .get_or_init(|| Listed::of(reach.len(), |hand| reach[hand] > R::ZERO));
         reaching
             .items()
             .iter()
@@ -374,19 +376,20 @@ impl Removal<'_> {
 /// Computes, for every hand of a player, the reach of the other player's
 /// hands that the hand faces: those that can be held at the same time.
 /// This is the value of a fold with a payoff of one chip.
-pub(crate) fn facing_reach(own: &Hands, other: &Hands, reach: &[f64], facing: &mut [f64]) {
+pub(crate) fn facing_reach<R: Real>(own: &Hands, other: &Hands, reach: &[R], facing: &mut [R]) {
     fold_values(1.0, own, other, reach, facing);
 }
 
 /// Computes the value of a fold for every hand of a player: the payoff times
 /// the reach of the other player's hands that can be held at the same time.
-pub(crate) fn fold_values(
+pub(crate) fn fold_values<R: Real>(
     payoff: f64,
     own: &Hands,
     other: &Hands,
-    reach: &[f64],
-    values: &mut [f64],
+    reach: &[R],
+    values: &mut [R],
 ) {
+    let payoff = R::of(payoff);
     let removal = Removal::new(other, reach);
     let hands = own.ids.iter().zip(&own.twin).zip(&own.masks);
     for (value, ((&cards, &twin), &held)) in values.iter_mut().zip(hands) {
@@ -526,19 +529,19 @@ const _: () = assert!(3 * (MAX_HANDS + 1) <= TRAIL);
 ///
 /// `trail` is working memory of at least [`TRAIL`] numbers. What it holds
 /// before the call does not matter.
-pub(crate) fn showdown_values(
+pub(crate) fn showdown_values<R: Real>(
     payoffs: [f64; 3],
     sweep: &Sweep,
-    reach: &[f64],
-    values: &mut [f64],
-    trail: &mut [f64],
+    reach: &[R],
+    values: &mut [R],
+    trail: &mut [R],
 ) {
-    let [win, tie, lose] = payoffs;
+    let [win, tie, lose] = payoffs.map(R::of);
     // A slice of this length can be read at any place below the length
     // without a check.
     let trail = &mut trail[..TRAIL];
-    trail[..3].fill(0.0);
-    let mut total = 0.0;
+    trail[..3].fill(R::ZERO);
+    let mut total = R::ZERO;
     for (step, swept) in sweep.order.iter().enumerate() {
         let value = reach[usize::from(swept.hand)];
         total += value;
@@ -557,10 +560,10 @@ pub(crate) fn showdown_values(
     // hand is valued one by one.
     let mut reaching: Option<Listed> = None;
     // Without reach of the other player no hand is valued one by one.
-    let floor = if total > 0.0 {
-        total * NEARLY_CANCELED
+    let floor = if total > R::ZERO {
+        total * R::NEARLY_CANCELED
     } else {
-        f64::NEG_INFINITY
+        R::NEG_INFINITY
     };
     for (hand, (value, reader)) in values.iter_mut().zip(&sweep.readers).enumerate() {
         let at = |place: u16| trail[usize::from(place) % TRAIL];
@@ -569,7 +572,7 @@ pub(crate) fn showdown_values(
         let read = |hands: u16, cards: [u16; 2]| at(hands) - at(cards[0]) - at(cards[1]);
         // The same hand in the other player's list ties. It contains both
         // cards, so it is subtracted twice and added back.
-        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&0.0);
+        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&R::ZERO);
         let weaker = read(reader.weaker, reader.below);
         let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
         let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
@@ -593,20 +596,20 @@ pub(crate) fn showdown_values(
 /// The body repeats that of [`showdown_values`] on purpose. One function
 /// for both, with a switch that is known when it is compiled, made an
 /// iteration of the turn of the reference game about 3 milliseconds slower.
-pub(crate) fn showdown_and_facing(
+pub(crate) fn showdown_and_facing<R: Real>(
     payoffs: [f64; 3],
     sweep: &Sweep,
-    reach: &[f64],
-    out: (&mut [f64], &mut [f64]),
-    trail: &mut [f64],
+    reach: &[R],
+    out: (&mut [R], &mut [R]),
+    trail: &mut [R],
 ) {
     let (values, facing) = out;
-    let [win, tie, lose] = payoffs;
+    let [win, tie, lose] = payoffs.map(R::of);
     // A slice of this length can be read at any place below the length
     // without a check.
     let trail = &mut trail[..TRAIL];
-    trail[..3].fill(0.0);
-    let mut total = 0.0;
+    trail[..3].fill(R::ZERO);
+    let mut total = R::ZERO;
     for (step, swept) in sweep.order.iter().enumerate() {
         let value = reach[usize::from(swept.hand)];
         total += value;
@@ -625,10 +628,10 @@ pub(crate) fn showdown_and_facing(
     // hand is valued one by one.
     let mut reaching: Option<Listed> = None;
     // Without reach of the other player no hand is valued one by one.
-    let floor = if total > 0.0 {
-        total * NEARLY_CANCELED
+    let floor = if total > R::ZERO {
+        total * R::NEARLY_CANCELED
     } else {
-        f64::NEG_INFINITY
+        R::NEG_INFINITY
     };
     let rows = values.iter_mut().zip(facing.iter_mut()).zip(&sweep.readers);
     for (hand, ((value, faced), reader)) in rows.enumerate() {
@@ -638,7 +641,7 @@ pub(crate) fn showdown_and_facing(
         let read = |hands: u16, cards: [u16; 2]| at(hands) - at(cards[0]) - at(cards[1]);
         // The same hand in the other player's list ties. It contains both
         // cards, so it is subtracted twice and added back.
-        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&0.0);
+        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&R::ZERO);
         let weaker = read(reader.weaker, reader.below);
         let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
         let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
@@ -657,23 +660,24 @@ pub(crate) fn showdown_and_facing(
 /// that it can meet one by one. This is the rare path of
 /// [`showdown_values`].
 #[cold]
-fn counted_showdown(
+fn counted_showdown<R: Real>(
     payoffs: [f64; 3],
     sweep: &Sweep,
-    reach: &[f64],
+    reach: &[R],
     hand: usize,
     reaching: &mut Option<Listed>,
-) -> f64 {
+) -> R {
+    let payoffs = payoffs.map(R::of);
     let steps = reaching.get_or_insert_with(|| {
         Listed::of(sweep.order.len(), |step| {
-            reach[usize::from(sweep.order[step].hand)] > 0.0
+            reach[usize::from(sweep.order[step].hand)] > R::ZERO
         })
     });
     let reader = &sweep.readers[hand];
     let cards = sweep.cards[hand];
     // The steps below `weaker / 3` are weaker hands, those below
     // `not_stronger / 3` are equal, and the rest are stronger.
-    let mut sums = [0.0; 3];
+    let mut sums = [R::ZERO; 3];
     for &step in steps.items() {
         let swept = sweep.order[usize::from(step)];
         if swept.cards.iter().any(|card| cards.contains(card)) {
@@ -1078,6 +1082,153 @@ mod tests {
             assert_eq!(values[ace_king].abs().to_bits(), small.to_bits());
             assert!(values[ace_king] <= 0.0);
         }
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the reach of the test is made with 64 bits and rounded to the 32 bits of an \
+                  iteration"
+    )]
+    fn a_reach_of_32_bits_is_nearly_exact() {
+        // Every hand against every hand on three boards. The hands of the
+        // other player that share a card with one hand of the player have a
+        // large reach, and the others a reach that is smaller by a factor
+        // from 1 to a billionth. So the hand faces a small part of the
+        // reach, and the sums of 32 bits nearly cancel.
+        let deck: Vec<Card> = Card::all().collect();
+        let mut all = Vec::new();
+        for (i, &a) in deck.iter().enumerate() {
+            for &b in &deck[i + 1..] {
+                all.push(([a, b], 1.0));
+            }
+        }
+        // Numbers from 0 to 1 that look random and are the same on every
+        // run.
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from(u32::try_from(state >> 40).unwrap()) / f64::from(1_u32 << 24)
+        };
+        let mut largest: f64 = 0.0;
+        let mut small = 0;
+        for board in ["9s 8d 7c 6h 2s", "Ks Kd 7c 7h 2s", "As Ts 8s 3s 2d"] {
+            let table = table(board, &all, &all);
+            let sweep = Sweep::new(
+                (&table.own, &table.own_ranking),
+                (&table.other, &table.other_ranking),
+            );
+            let hands = table.other.len();
+            for shape in 0..40_usize {
+                let blocked = table.own.masks[(shape * 131) % table.own.len()];
+                let mut factor = 1.0;
+                for _ in 0..shape % 10 {
+                    factor /= 10.0;
+                }
+                let reach: Vec<f32> = (0..hands)
+                    .map(|hand| {
+                        let size = 0.05 + next();
+                        let size = if shape >= 20 {
+                            size * size * size
+                        } else {
+                            size
+                        };
+                        let shares = table.other.masks[hand] & blocked != 0;
+                        (if shares { size } else { size * factor }) as f32
+                    })
+                    .collect();
+                let total: f64 = reach.iter().map(|&reach| f64::from(reach)).sum();
+                let mut passed = vec![f32::NAN; table.own.len()];
+                facing_reach(&table.own, &table.other, &reach, &mut passed);
+                let mut values = vec![f32::NAN; table.own.len()];
+                let mut swept = vec![f32::NAN; table.own.len()];
+                let mut trail = vec![f32::NAN; TRAIL];
+                let out = (&mut values[..], &mut swept[..]);
+                showdown_and_facing([1.0, 0.0, -1.0], &sweep, &reach, out, &mut trail);
+                for own in 0..table.own.len() {
+                    let exact: f64 = (0..hands)
+                        .filter(|&other| table.other.masks[other] & table.own.masks[own] == 0)
+                        .map(|other| f64::from(reach[other]))
+                        .sum();
+                    small += usize::from(exact < 1e-3 * total);
+                    for found in [passed[own], swept[own]] {
+                        let error = (f64::from(found) - exact).abs() / exact;
+                        largest = largest.max(error);
+                        assert!(error < 2e-3, "{board}, shape {shape}: {found} for {exact}");
+                    }
+                }
+            }
+        }
+        // The cases have what the threshold is for: reach far below a
+        // thousandth of the total. And 32 bits are not exact: an error of
+        // a part in a hundred thousand is there.
+        assert!(small >= 50, "{small}");
+        assert!(largest > 1e-5, "{largest}");
+    }
+
+    #[test]
+    fn a_hand_that_meets_no_reach_of_32_bits_faces_exactly_nothing() {
+        // Ace-king of spades shares a card with every hand of the other
+        // player that has a reach. The sums of 32 bits over these hands do
+        // not cancel: what is left of them is rounding, of either sign. The
+        // hands are counted instead, and there is none.
+        let deck: Vec<Card> = Card::all().collect();
+        let mut all = Vec::new();
+        for (i, &a) in deck.iter().enumerate() {
+            for &b in &deck[i + 1..] {
+                all.push(([a, b], 1.0));
+            }
+        }
+        let table = table("9s 8d 7c 6h 2s", &all, &all);
+        let sweep = Sweep::new(
+            (&table.own, &table.own_ranking),
+            (&table.other, &table.other_ranking),
+        );
+        let spades = |hand: &[Card; 2]| hand.iter().all(|card| card.to_string().ends_with('s'));
+        let ace_king = table
+            .own
+            .cards
+            .iter()
+            .position(|hand| {
+                spades(hand) && hand[0].to_string() == "As" && hand[1].to_string() == "Ks"
+            })
+            .unwrap();
+        let held = table.own.masks[ace_king];
+        let mut rounding = 0;
+        for seed in 1..=20_u16 {
+            let reach: Vec<f32> = (0..table.other.len())
+                .map(|hand| {
+                    if table.other.masks[hand] & held == 0 {
+                        0.0
+                    } else {
+                        let step = u16::try_from(hand % 97).unwrap() + seed;
+                        0.1 + f32::from(step) / 7.0
+                    }
+                })
+                .collect();
+            // The difference of the sums, as it is without a threshold.
+            let removal = Removal::new(&table.other, &reach);
+            let [a, b] = table.own.ids[ace_king].map(usize::from);
+            let twin = reach[usize::from(table.own.twin[ace_king])];
+            let plain = removal.total - removal.by_card[a] - removal.by_card[b] + twin;
+            rounding += usize::from(plain.to_bits() != 0.0_f32.to_bits());
+            assert!(plain.abs() < 1e-3 * removal.total);
+            // What the pass of a fold and the sweep of a showdown give:
+            // zero, of either sign.
+            let counted = removal.compatible(&table.own, ace_king, &reach);
+            assert_eq!(counted.abs().to_bits(), 0.0_f32.to_bits());
+            let mut values = vec![f32::NAN; table.own.len()];
+            let mut facing = vec![f32::NAN; table.own.len()];
+            let mut trail = vec![f32::NAN; TRAIL];
+            let out = (&mut values[..], &mut facing[..]);
+            showdown_and_facing([3.0, 1.0, -2.0], &sweep, &reach, out, &mut trail);
+            assert_eq!(facing[ace_king].abs().to_bits(), 0.0_f32.to_bits());
+            assert_eq!(values[ace_king].abs().to_bits(), 0.0_f32.to_bits());
+        }
+        // In most of the cases the plain difference is not zero.
+        assert!(rounding >= 10, "{rounding}");
     }
 
     #[test]

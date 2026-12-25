@@ -105,12 +105,13 @@
 /// The tests of `tests/pinned.rs` hold a digest of the results of small
 /// solves. A change that renews a digest there, or the iterations of a
 /// solve, raises this number.
-pub const RESULTS_REVISION: u32 = 2;
+pub const RESULTS_REVISION: u32 = 3;
 
 mod control;
 mod error;
 mod hands;
 mod live;
+mod real;
 pub mod reference;
 mod simplify;
 mod solver;

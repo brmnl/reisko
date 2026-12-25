@@ -266,10 +266,10 @@ fn the_ranges_of_the_turn_are_parts_of_the_ranges_of_the_flop() {
     let [flop_out, flop_in] = ReferenceSubgame::Flop.ranges().unwrap();
     let [turn_out, turn_in] = ReferenceSubgame::Turn.ranges().unwrap();
     // The hands and the total weight of each range, in units of 1/65,535:
-    // 288.39 and 343.19 hands.
+    // 288.39 and 343.99 hands.
     let pinned = [
-        (flop_out, turn_out, 412, 18_899_670.0),
-        (flop_in, turn_in, 518, 22_491_055.0),
+        (flop_out, turn_out, 412, 18_899_923.0),
+        (flop_in, turn_in, 518, 22_543_516.0),
     ];
     for (flop, turn, hands, units) in pinned {
         assert_eq!(turn.len(), hands);
@@ -297,8 +297,8 @@ fn the_rivers_are_solved_in_the_stated_iterations() {
     // to 0.3 percent. A change of the solver that changes them changes the
     // page.
     let stated = [
-        (ReferenceSubgame::River, 180, 240),
-        (ReferenceSubgame::DefaultTreeRiver, 210, 310),
+        (ReferenceSubgame::River, 180, 250),
+        (ReferenceSubgame::DefaultTreeRiver, 210, 300),
     ];
     for (river, live, stored) in stated {
         let mut solver = Solver::new(river.subgame().unwrap(), Discount::dcfr());

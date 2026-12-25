@@ -132,8 +132,8 @@ fn the_reference_game_is_measured() -> TestResult {
         turn["hands"],
         json!({ "out_of_position": 412, "in_position": 518 })
     );
-    assert!((number(turn, "/weights/out_of_position")? - 288.3905).abs() < 1e-4);
-    assert!((number(turn, "/weights/in_position")? - 343.1915).abs() < 1e-4);
+    assert!((number(turn, "/weights/out_of_position")? - 288.3943).abs() < 1e-4);
+    assert!((number(turn, "/weights/in_position")? - 343.9920).abs() < 1e-4);
     assert_eq!(turn["memory_bytes"], json!(41_815_392));
     assert_eq!(turn["skipped"], Value::Null);
     assert_eq!(turn["solve"], Value::Null);
