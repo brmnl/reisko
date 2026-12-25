@@ -1473,6 +1473,33 @@ fn a_safe_re_solve_of_one_player_with_values_of_8_bits_stays_within_its_wider_bo
     Ok(())
 }
 
+#[test]
+fn the_one_solve_takes_the_steps_of_the_same_solve_in_a_re_solve_of_both() -> TestResult {
+    // A safe re-solve of both players runs its two solves in turns and
+    // checks each after every 10 iterations. The re-solve of one player
+    // checks its one solve at the same iterations, so it ends where that
+    // solve ends in a re-solve of both, with the same numbers. On these
+    // two turns that is after 70 and after 150 iterations. A single solve
+    // that predicts its checks looks at neither and ends 10 later.
+    let library = open_pack("steps", DEFAULT)?;
+    let flop = library.job().flops()[0];
+    let options = limits(0.000_3);
+    for (case, turn, iterations) in [(NEVER_BETS_BEHIND, "Jc", 70), (NEVER_CHECKS, "2h", 150)] {
+        let (_, _, line, covered) = case;
+        let one = open_one_player_pack("steps", DEFAULT, case, Values::Stored)?;
+        let spot = (flop, turn.parse()?);
+        let alone = solved_turn(&one, spot, line, &options)?.ok_or("the line is taken")?;
+        assert_eq!(alone.covered_player(), Some(covered));
+        let report = alone.report();
+        assert!(report.converged());
+        assert_eq!(report.iterations(), iterations, "{line:?} {turn}");
+        let both = solved_turn(&library, spot, line, &options)?.ok_or("the line is taken")?;
+        let reports = both.re_solves().ok_or("two solves")?;
+        assert_eq!(report, &reports[covered.index()], "{line:?} {turn}");
+    }
+    Ok(())
+}
+
 /// Replaces the strategy of the covered player on every turn of the line
 /// that the other player never takes by that of the safe re-solve of one
 /// player. Returns what the other player wins more with a best response
