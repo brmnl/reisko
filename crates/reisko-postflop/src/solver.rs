@@ -188,6 +188,12 @@ struct Located {
 /// largest weight of its range learns nothing. Its reported values are
 /// exact.
 ///
+/// The 32 bits put a floor under the exploitability that a solve can
+/// reach. It was measured near 0.0002 percent of the starting pot on a game
+/// of a few hands, far below the targets of stored data and of live
+/// solves. A solve to a target below the floor of its game runs to its
+/// iteration limit, and its report states that it did not converge.
+///
 /// # Examples
 ///
 /// ```
