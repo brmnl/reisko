@@ -680,6 +680,11 @@ each number of threads and build, at a load average of 5 to 10:
   one thread for 46.8 to 46.9 MiB, and 53.1 to 53.3 MiB on four threads for
   47.5 to 47.7 MiB. The values below all first cards are now kept for all
   lines at once.
+- Later that day the load average fell to 3 to 4. Four runs for each
+  number of threads with the build after the change then took 6.96 to
+  7.11 s on one thread, 4.17 to 4.31 s on two and 3.59 to 3.79 s on four,
+  by the clock for the whole process. Four threads were 1.9 times as fast
+  as one at that load. The build before the change was not run then.
 
 `reference-flop-no-raises`:
 
@@ -737,7 +742,10 @@ to 10.
 
 A second run of the two rows on one thread with the build before the change
 gave 154 ms and 377 ms. So the times on one thread differ as much between
-two runs of one build as between the two builds.
+two runs of one build as between the two builds. A third run of the build
+after the change, at a load average of 4 to 6, gave 121, 69 and 58 ms with
+isomorphism and 352, 193 and 165 ms without it: a speedup of 2.1 from one
+thread to four in both.
 
 The criterion benchmark `targets` for the turn of the reference game, at a
 load average of 8 to 10, first with the build before the change:
@@ -749,7 +757,7 @@ load average of 8 to 10, first with the build before the change:
 
 #### What the numbers show and what they do not
 
-- **They show a busy machine.** The load average was 4 to 10 on 4 cores, so
+- **They show a busy machine.** The load average was 3 to 10 on 4 cores, so
   four threads never had four cores. The speedups of this section are those
   of this machine at these moments.
 - **They do not show four idle cores.** An idle machine was not measured.
