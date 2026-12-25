@@ -152,9 +152,11 @@ iteration limit. The exploitability is computed with an exact best response
 at some of the multiples of 10 iterations: at the start, then at distances
 that at most double, half the way to where the last check predicts the
 target, and every 10 iterations once a check finds the exploitability
-within twice the target. A solve ends where it would end with a check every
-10 iterations, with rare exceptions. The documentation of `SolveOptions` in
-`reisko-postflop` has the rule and what was measured.
+within two and a half times the target. Every solve that was measured ends
+where it ends with a check every 10 iterations. The documentation of
+`SolveOptions` in `reisko-postflop` has the rule and how late a solve can
+end, and the [benchmarks](BENCHMARKS.md#checks-of-the-exploitability) have
+what was measured.
 
 ### Memory
 
