@@ -29,6 +29,14 @@ pub(crate) fn text(text: &str) -> Result<(), CliError> {
     finish(written)
 }
 
+/// Writes a warning to standard error as one line. The command goes on,
+/// and its exit status does not change.
+pub(crate) fn warning(text: &str) {
+    // If standard error is closed, the result still says what the warning
+    // says.
+    let _ = writeln!(io::stderr().lock(), "warning: {text}");
+}
+
 /// Writes a failure to standard error and returns the exit status 1.
 pub(crate) fn failure(error: &CliError) -> ExitCode {
     // If standard error is closed there is nowhere left to report to.

@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use reisko_cards::{Card, canonical_flop};
-use reisko_job::Job;
+use reisko_job::{Job, JobError};
 use serde_json::{Value, json};
 
 /// Ranges that treat all suits alike and have hands on every flop.
@@ -151,8 +151,74 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
     })
 }
 
+/// A text of up to 24 characters of which about half are control
+/// characters, among them the escape character and the characters of the
+/// second control block.
+fn steering() -> impl Strategy<Value = String> {
+    let control = prop_oneof![
+        (0_u32..0x20).prop_filter_map("a character", char::from_u32),
+        (0x7f_u32..0xa0).prop_filter_map("a character", char::from_u32),
+        Just('\u{1b}'),
+    ];
+    prop::collection::vec(prop_oneof![control, any::<char>()], 0..24)
+        .prop_map(|letters| letters.into_iter().collect())
+}
+
+/// The places of a job file that a text is put into: the pointer of a
+/// value that is replaced, or of an object that gets the text as the name
+/// of a field.
+const PLACES: [(&str, bool); 20] = [
+    ("", true),
+    ("/ranges", true),
+    ("/rake", true),
+    ("/tree", true),
+    ("/tree/sizes", true),
+    ("/tree/sizes/turn", true),
+    ("/tree/sizes/river/out_of_position", true),
+    ("/solve", true),
+    ("/pack", true),
+    ("/data", true),
+    ("/name", false),
+    ("/description", false),
+    ("/ranges/in_position", false),
+    ("/flops", false),
+    ("/flops/0", false),
+    ("/pot", false),
+    ("/tree/previous_aggressor", false),
+    ("/solve/storage", false),
+    ("/data/license", false),
+    ("/data/generated_by", false),
+];
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn no_message_of_the_reader_has_a_control_character(
+        (mut written, _) in job(),
+        (pointer, as_name) in prop::sample::select(PLACES.to_vec()),
+        text in steering(),
+    ) {
+        let place = written.pointer_mut(pointer);
+        prop_assert!(place.is_some(), "{}", pointer);
+        let place = place.unwrap();
+        if as_name {
+            let fields = place.as_object_mut();
+            prop_assert!(fields.is_some(), "{}", pointer);
+            fields.unwrap().insert(text, json!(1));
+        } else {
+            *place = json!(text);
+        }
+        // Whatever the text is, a message quotes it without a character
+        // that steers a terminal, and a message of the parser is bounded.
+        if let Err(error) = Job::parse(&written.to_string()) {
+            let message = error.to_string();
+            prop_assert!(!message.chars().any(char::is_control), "{:?}", message);
+            if let JobError::Syntax(reason) = &error {
+                prop_assert!(reason.chars().count() <= 200, "{:?}", reason);
+            }
+        }
+    }
 
     #[test]
     fn a_job_with_every_field_is_kept_as_it_is_written((written, flops) in job()) {

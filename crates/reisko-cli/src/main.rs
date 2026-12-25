@@ -158,7 +158,15 @@ fn run(command: &Command) -> Result<(), CliError> {
         }
         Command::Solve { spot } => match spot {
             Spot::Pushfold(args) => output::json(&pushfold::solve(args)?, args.output.pretty),
-            Spot::Postflop(args) => output::json(&postflop::solve(args)?, args.output.pretty),
+            Spot::Postflop(args) => {
+                let result = postflop::solve(args)?;
+                // A solve that its iteration limit ended says so in its
+                // result, and here in words. The status stays 0.
+                if let Some(text) = result.limit_text() {
+                    output::warning(&text);
+                }
+                output::json(&result, args.output.pretty)
+            }
             Spot::Preflop(args) => {
                 let result = preflop::solve(args)?;
                 show(&args.view, &result, || result.text())

@@ -158,6 +158,20 @@ where it ends with a check every 10 iterations. The documentation of
 end, and the [benchmarks](BENCHMARKS.md#checks-of-the-exploitability) have
 what was measured.
 
+A solve that its iteration limit ends before the exploitability is at most
+the target is no failure. The result is written, its `report.converged` is
+`false`, and the exit status is 0. One line on standard error says so, with
+the limit, the exploitability that was reached and the target:
+
+```text
+warning: the solve ended at its limit of 1000 iterations with an exploitability of 0.000264 percent of the pot, above the target of 0.000100 percent; the result is written and says so with converged: false
+```
+
+More iterations do not reach every target. The numbers of an iteration have
+32 bits, and the exploitability of a solve has a floor that depends on the
+game: see [the benchmarks](BENCHMARKS.md#where-32-bits-stop). A solve that
+reaches its target writes nothing to standard error.
+
 ### Memory
 
 A size is a number of bytes with an optional unit. `kB`, `MB` and `GB` count
@@ -421,12 +435,21 @@ error: jobs/button.json: ranges.in_position: cannot parse range token "AQx"
 error: jobs/button.json: flops[4]: the flop is the same as flops[1] after the suits are renamed: 2cKdAh
 error: jobs/button.json: solve.memory_limit: the flop 4c7dKh needs 9197776 bytes, above the limit of 9000000 bytes
 error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `storage`, `memory_limit` at line 8 column 42
+error: jobs/button.json: ranges: expected an object with named fields
 ```
+
+A message quotes a bounded part of the input. A control character in such
+a part is written as its escape sequence, such as `\u{1b}` or `\n`, so
+that a job file cannot steer the terminal that shows the message.
 
 These are rejected:
 
 - a text that is not JSON, a missing or unknown field, a value of the wrong
   type, and a file of more than 1,048,576 bytes;
+- a list or another value in place of an object: the file itself,
+  `ranges`, `rake`, `tree`, `tree.sizes` with its streets and their
+  players, `solve`, `pack` and `data` are objects with named fields, and
+  the values of a section in a list without their names are not read;
 - a `schema` that this version does not read;
 - a range that is not range notation, that does not treat all suits alike,
   or that has no hands left on a flop of the job, and two ranges of which no
@@ -2526,7 +2549,7 @@ The example is shortened where it shows `"..."`.
 | `kind` | `"postflop"`. |
 | `settings` | The settings that the result depends on. `street` follows from the number of board cards. `ranges` holds the notation as it was given. `rake_cap` is `null` without a cap. The memory limit and the number of threads are not listed, because the result does not depend on them. |
 | `report.iterations` | The number of iterations that were run. |
-| `report.converged` | `true` if the target was reached. |
+| `report.converged` | `true` if the target was reached. `false` if the iteration limit ended the solve first: the command then also writes a line on standard error. |
 | `report.exploitability` | The mean of the two gains, in chips. |
 | `report.exploitability_share` | `exploitability` divided by the starting pot. |
 | `report.values` | The expected result of each player in chips under the solved strategy. It counts from the start of the subgame and includes the starting pot. Without rake the two values sum to the starting pot. |

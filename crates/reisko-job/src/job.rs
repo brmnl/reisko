@@ -10,6 +10,7 @@ use reisko_tree::{
 };
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 /// The version of the job file format that this crate reads and writes. It
 /// is the field `schema` of every job file.
@@ -53,32 +54,107 @@ pub enum JobError {
     /// The text is not JSON, or it does not have the shape of a job file:
     /// a field is missing, unknown or of the wrong type. The message of the
     /// JSON parser names the field, the line and the column. It is cut
-    /// after 200 characters.
+    /// after 200 characters, and a control character of the input that it
+    /// quotes is written as its escape sequence.
     #[error("the job file cannot be read: {0}")]
     Syntax(String),
     /// A field has a value that is not valid, or that contradicts another
-    /// field.
+    /// field. The file itself and every field that holds an object must be
+    /// an object with named fields: a list in its place is such an error.
     #[error("{field}: {reason}")]
     Field {
         /// The path of the field, such as `ranges.in_position` or
-        /// `flops[3]`.
+        /// `flops[3]`, or `the file` for the file as a whole.
         field: String,
-        /// Why the value is rejected.
+        /// Why the value is rejected. A control character of the input
+        /// that it quotes is written as its escape sequence.
         reason: String,
     },
 }
 
-/// Returns the error of a field.
-fn invalid(field: impl Into<String>, reason: impl Into<String>) -> JobError {
+/// Returns the error of a field. The reason is written without control
+/// characters: see [`escaped`].
+fn invalid(field: impl Into<String>, reason: impl AsRef<str>) -> JobError {
     JobError::Field {
         field: field.into(),
-        reason: reason.into(),
+        reason: escaped(reason.as_ref()),
     }
 }
 
-/// Returns at most [`MAX_REASON_CHARS`] characters of a text.
+/// Returns a text with every control character written as its escape
+/// sequence, such as `\u{1b}` or `\n`, so that a part of the input that a
+/// message quotes cannot steer a terminal.
+fn escaped(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for letter in text.chars() {
+        if letter.is_control() {
+            kept.extend(letter.escape_default());
+        } else {
+            kept.push(letter);
+        }
+    }
+    kept
+}
+
+/// Returns at most [`MAX_REASON_CHARS`] characters of a text, with every
+/// control character written as its escape sequence.
 fn bounded(text: &str) -> String {
-    text.chars().take(MAX_REASON_CHARS).collect()
+    let cut: String = text.chars().take(MAX_REASON_CHARS).collect();
+    escaped(&cut).chars().take(MAX_REASON_CHARS).collect()
+}
+
+/// The reason for a value that is not an object where a job file has one.
+const NOT_AN_OBJECT: &str = "expected an object with named fields";
+
+/// The fields of a job file that hold an object, each after the field that
+/// holds it. The sizes of a street and of a player are added by
+/// [`check_objects`].
+const OBJECTS: [&[&str]; 7] = [
+    &["ranges"],
+    &["rake"],
+    &["tree"],
+    &["tree", "sizes"],
+    &["solve"],
+    &["pack"],
+    &["data"],
+];
+
+/// The streets and the players that the sizes of a tree are named by.
+const STREETS: [&str; 3] = ["flop", "turn", "river"];
+const PLAYERS: [&str; 2] = ["out_of_position", "in_position"];
+
+/// Checks that the file is an object, and that every field of it that
+/// holds an object is one.
+///
+/// A struct can be read from a list of its values in their order, which no
+/// job file means: such a list is refused with the path of its field. A
+/// field that is left out is not checked here.
+fn check_objects(json: &str) -> Result<(), JobError> {
+    let whole: Value = serde_json::from_str(json)
+        .map_err(|error| JobError::Syntax(bounded(&error.to_string())))?;
+    if !whole.is_object() {
+        return Err(invalid("the file", NOT_AN_OBJECT));
+    }
+    let check = |path: &[&str]| {
+        let mut value = Some(&whole);
+        for name in path {
+            value = value.and_then(|value| value.get(name));
+        }
+        if value.is_some_and(|value| !value.is_object()) {
+            return Err(invalid(path.join("."), NOT_AN_OBJECT));
+        }
+        Ok(())
+    };
+    for path in OBJECTS {
+        check(path)?;
+    }
+    for street in STREETS {
+        check(&["tree", "sizes", street])?;
+        for player in PLAYERS {
+            check(&["tree", "sizes", street, player])?;
+        }
+    }
+    Ok(())
 }
 
 /// One entry for each player.
@@ -354,7 +430,8 @@ struct Spec {
 /// A job file is a JSON object. The file `docs/CLI.md` of the repository
 /// describes every field with its default. The fields `schema`, `name`,
 /// `ranges`, `pot`, `stack` and `data` are required. An unknown field is an
-/// error.
+/// error, and so is a list in place of an object, such as the two ranges
+/// without their names.
 ///
 /// [`Job::parse`] checks everything that can be checked without solving:
 /// the ranges, the flops, the betting tree and the limits. A flop can be
@@ -412,16 +489,18 @@ impl Job {
     ///
     /// Returns [`JobError::TooLong`] for a text above [`MAX_JOB_BYTES`],
     /// [`JobError::Syntax`] if the text is not JSON in the shape of a job
-    /// file, and [`JobError::Field`] if a field is not valid: an
-    /// unsupported `schema`, a name that is not a plain file name, a range
-    /// that is not range notation, that does not treat all suits alike or
-    /// that has no hands on a flop, an invalid or repeated flop, an invalid
-    /// betting tree or a tree above the node limit, an invalid limit or
-    /// precision, or an empty license or origin.
+    /// file, and [`JobError::Field`] if a field is not valid: a list or
+    /// another value in place of an object, an unsupported `schema`, a
+    /// name that is not a plain file name, a range that is not range
+    /// notation, that does not treat all suits alike or that has no hands
+    /// on a flop, an invalid or repeated flop, an invalid betting tree or
+    /// a tree above the node limit, an invalid limit or precision, or an
+    /// empty license or origin.
     pub fn parse(json: &str) -> Result<Job, JobError> {
         if json.len() > MAX_JOB_BYTES {
             return Err(JobError::TooLong);
         }
+        check_objects(json)?;
         let spec: Spec = serde_json::from_str(json)
             .map_err(|error| JobError::Syntax(bounded(&error.to_string())))?;
         Job::new(spec)
@@ -1001,5 +1080,52 @@ fn check_ranges(ranges: &[HandRange; 2], flop: [Card; 3]) -> Result<(), (String,
     } else {
         let reason = "no hand of one range can be dealt with a hand of the other";
         Err((String::from("ranges"), String::from(reason)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_control_character_is_written_as_its_escape() {
+        assert_eq!(escaped("plain text, 100%"), "plain text, 100%");
+        assert_eq!(escaped("a\u{1b}[31mb"), "a\\u{1b}[31mb");
+        assert_eq!(escaped("\n\t\r\u{0}\u{7f}"), "\\n\\t\\r\\u{0}\\u{7f}");
+        // The second block of control characters, and letters that are
+        // none.
+        assert_eq!(escaped("\u{9b}\u{e9}\u{4e2d}"), "\\u{9b}\u{e9}\u{4e2d}");
+        // The reason of every field goes through it.
+        let error = invalid("flops[0]", "the flop \u{1b}[2J is not one");
+        assert_eq!(
+            error.to_string(),
+            "flops[0]: the flop \\u{1b}[2J is not one"
+        );
+        // A bounded text is cut before and after its escapes.
+        assert_eq!(bounded(&"x".repeat(500)).len(), MAX_REASON_CHARS);
+        let bells = bounded(&"\u{7}".repeat(500));
+        assert_eq!(bells.len(), MAX_REASON_CHARS);
+        assert!(bells.starts_with("\\u{7}\\u{7}") && !bells.contains('\u{7}'));
+    }
+
+    #[test]
+    fn the_objects_of_a_job_file_are_checked_from_the_outside_in() {
+        let reason = |text: &str| match check_objects(text) {
+            Err(JobError::Field { field, reason }) => format!("{field}: {reason}"),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(reason("[]"), format!("the file: {NOT_AN_OBJECT}"));
+        assert_eq!(reason("7"), format!("the file: {NOT_AN_OBJECT}"));
+        assert_eq!(reason("{\"tree\": []}"), format!("tree: {NOT_AN_OBJECT}"));
+        assert_eq!(
+            reason("{\"tree\": {\"sizes\": {\"turn\": {\"in_position\": [[], []]}}}}"),
+            format!("tree.sizes.turn.in_position: {NOT_AN_OBJECT}")
+        );
+        // A field that is left out, a field of another kind and a list of
+        // flops are not the matter of this check.
+        assert_eq!(check_objects("{}"), Ok(()));
+        assert_eq!(check_objects("{\"flops\": [], \"pot\": []}"), Ok(()));
+        assert_eq!(check_objects("{\"tree\": {\"sizes\": {}}}"), Ok(()));
+        assert!(matches!(check_objects("{"), Err(JobError::Syntax(_))));
     }
 }
