@@ -998,16 +998,12 @@ fn turns_at_the_default_target_stay_within_the_slack_of_the_guarantee() -> TestR
 /// against the re-solved player out of position and then in position.
 type Recorded = (Settings, f64, [f64; 2], [f64; 2]);
 
-/// The table of decision record 0020. The solves from the ranges are
-/// measured again: with predicted checks some of them end one check later
-/// than with the check every 10 iterations of the record. The record
-/// states -0.138 and -0.551, -0.478 and -0.559, +0.228 and +0.131, and
-/// -0.107 and +0.124 for them.
+/// The table of decision record 0020.
 const RECORDED: [Recorded; 4] = [
-    (ROUGH, 0.003, [0.302, 0.186], [-0.157, -0.556]),
-    (ROUGH, 0.000_02, [-0.145, -0.088], [-0.479, -0.559]),
-    (DEFAULT, 0.003, [0.573, 0.329], [0.225, 0.127]),
-    (DEFAULT, 0.000_02, [-0.003, -0.009], [-0.108, 0.123]),
+    (ROUGH, 0.003, [0.302, 0.186], [-0.138, -0.551]),
+    (ROUGH, 0.000_02, [-0.145, -0.088], [-0.478, -0.559]),
+    (DEFAULT, 0.003, [0.573, 0.329], [0.228, 0.131]),
+    (DEFAULT, 0.000_02, [-0.003, -0.009], [-0.107, 0.124]),
 ];
 
 #[test]

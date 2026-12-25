@@ -14,25 +14,46 @@ use crate::Solver;
 /// A check computes an exact best response, which costs about as much as
 /// an iteration. There are two schedules.
 ///
-/// - Predicted checks, the default. A new solve is checked at its start
-///   and after 10 iterations. Every check predicts the next one: after a
-///   check at iteration `t` that finds an exploitability `e` above the
-///   target, the next check is at `t * sqrt(e / target)`, rounded up to a
-///   multiple of 10 and at least 10 iterations later. This is where the
-///   target is reached if the exploitability falls with the square of the
-///   number of iterations. It usually falls more slowly, so the checks come
-///   closer together toward the end, and the last ones are 10 iterations
-///   apart. A solve needs a handful of checks. If the exploitability falls
-///   faster than predicted, the solve runs past the first multiple of 10
-///   at which the target is reached, and stops at the next check. Small
-///   games, whose exploitability falls in steps toward a tight target, can
-///   end some tens of iterations later this way. A fixed interval of 10
-///   iterations does not.
 /// - A fixed interval, set with [`SolveOptions::with_check_interval`]: a
 ///   check at every multiple of the interval.
+/// - Predicted checks, the default. They are at multiples of 10 iterations,
+///   and they leave out the checks of an interval of 10 that are far from
+///   the target. A solve is checked at its start. After a check at
+///   iteration `t` that finds an exploitability `e`, the next check is
+///   - 10 iterations later, if `e` is at most twice the target;
+///   - else half the way to the iteration at which the target is reached
+///     if the exploitability falls with the square of the number of
+///     iterations, which is `t * sqrt(e / target)`: so
+///     `t * (sqrt(e / target) - 1) / 2` iterations later, rounded up to a
+///     multiple of 10;
+///   - and never more than `t` iterations later, rounded down to a
+///     multiple of 10: the number of iterations at most doubles from one
+///     check to the next.
+///
+///   `t` counts from the start of the solve, or from the last lock or
+///   unlock of a decision, which changes the game.
 ///
 /// Both schedules also check at the iteration limit. See
 /// [`Solver::solve`].
+///
+/// ## How late a solve with predicted checks can end
+///
+/// A solve with predicted checks never ends before a solve with a check
+/// every 10 iterations, because it looks at some of the same iterations. It
+/// ends at the same iteration unless the exploitability went from more
+/// than twice the target to the target between two checks, in less than
+/// half the iterations that the first of the two predicted. If the
+/// exploitability then stays at or below the target, the solve ends at the
+/// second of the two checks, less than as many iterations late as the solve
+/// had run at the first.
+///
+/// Measured with the solver of this version on 16 games, from 3 flops of a
+/// small job to the turn of the reference game, to targets from 1 percent
+/// to 0.0001 percent of the pot, 7 of them also after a lock: of 312
+/// solves, 311 ended at the iteration of a check every 10 iterations. One
+/// ended 100 iterations later, at 1,160 for 1,060. None ran to its limit
+/// where the fixed interval reached the target. The benchmarks page has the
+/// games.
 ///
 /// # Examples
 ///
@@ -65,6 +86,10 @@ pub struct SolveOptions {
 /// The step of the predicted checks: every predicted check is at a multiple
 /// of this number of iterations.
 const STEP: u32 = 10;
+
+/// How near the target a check has to find the exploitability for the next
+/// check to follow one step later: at most this many times the target.
+const NEAR: f64 = 2.0;
 
 impl SolveOptions {
     /// Creates the default settings.
@@ -112,8 +137,7 @@ impl SolveOptions {
     }
 
     /// Sets the predicted checks, which are the default: every check of the
-    /// exploitability predicts where the next one is due. See
-    /// [`SolveOptions`].
+    /// exploitability says where the next one is due. See [`SolveOptions`].
     #[must_use]
     pub const fn with_predicted_checks(mut self) -> SolveOptions {
         self.check_interval = 10;
@@ -233,9 +257,11 @@ impl Solver {
     /// The solver remembers the last predicted check, so a later call goes
     /// on with the same schedule. A check at a limit or at a stop of the
     /// caller is not remembered, and neither is a check of a fixed
-    /// interval. A solver that ran iterations outside of a solve, or whose
-    /// decisions were locked or unlocked since the last check, is checked
-    /// at the next multiple of 10.
+    /// interval. A solver that ran iterations outside of a solve is checked
+    /// at the next multiple of 10. A lock or an unlock of a decision
+    /// changes the game: the last check predicts nothing, the next one is
+    /// at the next multiple of 10, and the schedule counts its iterations
+    /// from the lock or unlock.
     ///
     /// # Running in steps
     ///
@@ -424,7 +450,8 @@ impl Solver {
             Some((at, reached)) if at < iterations => {
                 // A solver that ran past the predicted check, outside of a
                 // solve, has no prediction.
-                Some(predict(at, reached, goal)).filter(|&next| next >= iterations)
+                Some(next_check(at, self.check_origin, reached, goal))
+                    .filter(|&next| next >= iterations)
             }
             _ => None,
         };
@@ -444,66 +471,89 @@ impl Solver {
                 .saturating_mul(interval);
         }
         match self.checked {
-            Some((at, reached)) if at == iterations => predict(at, reached, goal),
+            Some((at, reached)) if at == iterations => {
+                next_check(at, self.check_origin, reached, goal)
+            }
             _ => iterations.saturating_add(u64::from(STEP)),
         }
     }
 }
 
-/// Predicts the iteration of the next check from a check at iteration `at`
-/// that found the exploitability `reached`, for a target of `goal`, both in
-/// chips.
+/// Returns the iteration of the next predicted check after a check at
+/// iteration `at` that found the exploitability `reached`, for a target of
+/// `goal`, both in chips. `origin` is the iteration from which the schedule
+/// counts: the start of the solve, or the last lock or unlock.
 ///
-/// The prediction is `at * sqrt(reached / goal)`: the iteration at which
-/// the target is reached if the exploitability falls with the square of the
-/// number of iterations. It is rounded up to a multiple of [`STEP`], and it
-/// is at least [`STEP`] iterations after the check. So the check at the
-/// start of a solve, which has nothing to predict from, is followed by a
-/// check after [`STEP`] iterations. A target that is not above 0 is never
-/// reached, so its next check is at the end of all iterations.
+/// With `t` for the iterations since the origin, the next check is
 ///
-/// The result is the same on every machine: a division, a square root and
-/// a multiplication, each of which is rounded by one rule on every
-/// processor, and comparisons.
-fn predict(at: u64, reached: f64, goal: f64) -> u64 {
+/// - one [`STEP`] later, if the exploitability is at most [`NEAR`] times
+///   the target;
+/// - else `t * (sqrt(reached / goal) - 1) / 2` iterations later, rounded up
+///   to a multiple of [`STEP`]: half the way to where the target is reached
+///   if the exploitability falls with the square of the iterations;
+/// - at most `t` iterations later, rounded down to a multiple of [`STEP`],
+///   and at least one [`STEP`] later.
+///
+/// A target that is not above 0 is reached only by an exploitability of 0,
+/// which no check predicts, so its next check is as late as the last rule
+/// allows. A check from before the origin has no iterations to count, so
+/// its next check is one step later.
+///
+/// Two properties bound how late a solve ends, and the tests hold them: the
+/// distance to the next check is never above `t` and one step, and a check
+/// that finds the exploitability within [`NEAR`] times the target is
+/// followed by a check one step later. See [`SolveOptions`].
+///
+/// The result is the same on every machine: a division, a square root, a
+/// subtraction and two multiplications, each of which is rounded by one
+/// rule on every processor, and comparisons.
+fn next_check(at: u64, origin: u64, reached: f64, goal: f64) -> u64 {
     let step = u64::from(STEP);
     let least = at
         .saturating_add(step)
         .checked_next_multiple_of(step)
         .unwrap_or(u64::MAX);
-    if goal.is_nan() || goal <= 0.0 {
-        return u64::MAX;
-    }
     // Beyond the numbers that fit 32 bits the checks follow each other at
     // the smallest distance.
-    let Ok(time) = u32::try_from(at) else {
+    let Ok(since) = u32::try_from(at.saturating_sub(origin)) else {
         return least;
     };
-    let wanted = f64::from(time) * (reached / goal).sqrt();
-    // The smallest number of steps that reaches the wanted iteration, found
+    // The largest number of steps to the next check.
+    let most = since / STEP;
+    let never = goal.is_nan() || goal <= 0.0;
+    if !never && reached <= NEAR * goal {
+        return least;
+    }
+    // Half the way to the predicted iteration. A value that is not a
+    // number is above no step, so it gives the smallest distance.
+    let wanted = if never {
+        f64::INFINITY
+    } else {
+        f64::from(since) * ((reached / goal).sqrt() - 1.0) / 2.0
+    };
+    // The smallest number of steps that reaches the wanted distance, found
     // by halving the range of the numbers of steps. This needs no
     // conversion of a float to an integer.
-    let most = u32::MAX / STEP;
-    if wanted > f64::from(most * STEP) {
-        return u64::MAX;
-    }
     let (mut low, mut high) = (0, most);
     while low < high {
         let middle = low + (high - low) / 2;
-        // A value that is not a number is above no step, so it gives the
-        // smallest distance.
         if wanted > f64::from(middle * STEP) {
             low = middle + 1;
         } else {
             high = middle;
         }
     }
-    (u64::from(low) * step).max(least)
+    least.max(
+        least
+            .saturating_sub(step)
+            .saturating_add(u64::from(low) * step),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use reisko_cfr::Discount;
+    use reisko_tree::NodeKind;
 
     use super::*;
     use crate::reference::ReferenceSubgame;
@@ -523,54 +573,162 @@ mod tests {
         (report, checks)
     }
 
+    /// Locks the decision after a check of the first player to a fixed
+    /// strategy, which changes the game.
+    fn lock_after_the_check(solver: &mut Solver) -> usize {
+        let NodeKind::Decision { children, .. } = solver.subgame().tree().nodes()[0].kind() else {
+            panic!("the root is a decision");
+        };
+        let after_check = children[0];
+        let actions = solver.strategy(after_check).unwrap().actions().len();
+        let mut locked = vec![0.0; actions];
+        locked[0] = 0.25;
+        locked[1] = 0.75;
+        solver.lock_all_hands(after_check, &[], &locked).unwrap();
+        after_check
+    }
+
     #[test]
-    fn a_check_predicts_the_next_one() {
-        // 25 times the target: the square root says five times as far.
-        assert_eq!(predict(20, 25.0, 1.0), 100);
-        assert_eq!(predict(100, 2.25, 1.0), 150);
-        // Rounded up to the step: 20 * sqrt(2) is 28.3, and 30 * sqrt(1.5)
-        // is 36.7.
-        assert_eq!(predict(20, 2.0, 1.0), 30);
-        assert_eq!(predict(30, 1.5, 1.0), 40);
-        // A prediction on a step stays there, in chips of any size.
-        assert_eq!(predict(50, 4.0, 1.0), 100);
-        assert_eq!(predict(50, 0.04, 0.01), 100);
-        assert_eq!(predict(50, 400.0, 100.0), 100);
-        // At least one step later, also when the target is reached or the
-        // exploitability is not a number.
-        assert_eq!(predict(140, 1.01, 1.0), 150);
-        assert_eq!(predict(140, 0.5, 1.0), 150);
-        assert_eq!(predict(140, 0.0, 1.0), 150);
-        assert_eq!(predict(140, -1e-9, 1.0), 150);
-        assert_eq!(predict(140, f64::NAN, 1.0), 150);
-        // The check at the start has nothing to predict from.
-        assert_eq!(predict(0, 1e9, 1.0), 10);
-        assert_eq!(predict(0, 0.0, 1.0), 10);
-        assert_eq!(predict(10, 1.2, 1.0), 20);
-        // A check between two steps is followed by a check on a step.
-        assert_eq!(predict(13, 1.2, 1.0), 30);
-        assert_eq!(predict(13, 100.0, 1.0), 130);
-        // A target that is never reached has no check before the limit.
-        assert_eq!(predict(20, 3.0, 0.0), u64::MAX);
-        assert_eq!(predict(20, 3.0, -1.0), u64::MAX);
-        assert_eq!(predict(20, 3.0, f64::NAN), u64::MAX);
-        assert_eq!(predict(20, f64::INFINITY, 1.0), u64::MAX);
-        assert_eq!(predict(20, 1e300, 1e-300), u64::MAX);
+    fn a_check_says_where_the_next_one_is() {
+        // Half the way to the prediction. After 100 iterations at 9 times
+        // the target the target is predicted at 300, and the next check is
+        // at 200.
+        assert_eq!(next_check(100, 0, 9.0, 1.0), 200);
+        // At 4 times the target: predicted at 200, next check at 150. In
+        // chips of any size.
+        assert_eq!(next_check(100, 0, 4.0, 1.0), 150);
+        assert_eq!(next_check(100, 0, 400.0, 100.0), 150);
+        assert_eq!(next_check(100, 0, 0.5, 0.125), 150);
+        // Rounded up to a step: 80 * (sqrt(3) - 1) / 2 is 29.3.
+        assert_eq!(next_check(80, 0, 3.0, 1.0), 110);
+        assert_eq!(next_check(200, 0, 2.25, 1.0), 250);
+        // Never more than the iterations so far: the number of iterations
+        // at most doubles, however far the target is.
+        assert_eq!(next_check(100, 0, 1e9, 1.0), 200);
+        assert_eq!(next_check(40, 0, 64.0, 1.0), 80);
+        assert_eq!(next_check(70, 0, f64::INFINITY, 1.0), 140);
+        // And never less than one step: at the start, where there is
+        // nothing to predict from, and after 10 iterations.
+        assert_eq!(next_check(0, 0, 1e9, 1.0), 10);
+        assert_eq!(next_check(10, 0, 1e9, 1.0), 20);
+        assert_eq!(next_check(20, 0, 1e9, 1.0), 40);
+        assert_eq!(next_check(20, 0, 2.5, 1.0), 30);
+        // Within twice the target the next check is one step later, also
+        // when the target is reached, and when the exploitability is not a
+        // number.
+        assert_eq!(next_check(1_000, 0, 2.0, 1.0), 1_010);
+        assert_eq!(next_check(1_000, 0, 1.01, 1.0), 1_010);
+        assert_eq!(next_check(1_000, 0, 0.5, 1.0), 1_010);
+        assert_eq!(next_check(1_000, 0, 0.0, 1.0), 1_010);
+        assert_eq!(next_check(1_000, 0, -1e-9, 1.0), 1_010);
+        assert_eq!(next_check(1_000, 0, f64::NAN, 1.0), 1_010);
+        // Just above twice the target: 1,000 * (sqrt(2.01) - 1) / 2 is
+        // 208.9.
+        assert_eq!(next_check(1_000, 0, 2.01, 1.0), 1_210);
+        // After a lock at iteration 600 the schedule counts from there.
+        assert_eq!(next_check(600, 600, 9.0, 1.0), 610);
+        assert_eq!(next_check(610, 600, 9.0, 1.0), 620);
+        assert_eq!(next_check(700, 600, 9.0, 1.0), 800);
+        assert_eq!(next_check(700, 600, 4.0, 1.0), 750);
+        assert_eq!(next_check(700, 600, 1e9, 1.0), 800);
+        // A lock between two steps: the checks stay on the steps.
+        assert_eq!(next_check(610, 603, 1e9, 1.0), 620);
+        assert_eq!(next_check(640, 603, 1e9, 1.0), 670);
+        // A target that is never reached, or only by an exploitability of
+        // exactly 0: as late as the doubling allows.
+        assert_eq!(next_check(100, 0, 3.0, 0.0), 200);
+        assert_eq!(next_check(100, 0, 3.0, -1.0), 200);
+        assert_eq!(next_check(100, 0, 3.0, f64::NAN), 200);
+        assert_eq!(next_check(0, 0, 3.0, 0.0), 10);
         // Large numbers of iterations do not overflow.
-        assert_eq!(predict(4_000_000_000, 1.0, 1.0), 4_000_000_010);
-        assert_eq!(predict(4_000_000_000, 4.0, 1.0), u64::MAX);
-        assert_eq!(predict(1 << 40, 4.0, 1.0), (1 << 40) + 14);
-        assert_eq!(predict(u64::MAX - 3, 4.0, 1.0), u64::MAX);
+        assert_eq!(next_check(4_000_000_000, 0, 9.0, 1.0), 8_000_000_000);
+        assert_eq!(next_check(1 << 40, 0, 9.0, 1.0), (1 << 40) + 14);
+        assert_eq!(next_check(u64::MAX - 3, 0, 9.0, 1.0), u64::MAX);
+        // A check from before the origin predicts nothing: the next check
+        // is one step after it, however far the target is.
+        assert_eq!(next_check(90, 125, 1e9, 1.0), 100);
+        assert_eq!(next_check(90, 91, f64::INFINITY, 1.0), 100);
+        assert_eq!(next_check(90, 125, 1e9, 0.0), 100);
+    }
+
+    #[test]
+    fn the_next_check_is_within_the_bounds_of_the_schedule() {
+        // The two properties that bound how late a solve ends, for every
+        // check on a step up to 3,000 iterations, origins on and between
+        // the steps, and exploitabilities from far below to far above the
+        // target.
+        let ratios = [
+            0.0,
+            0.5,
+            1.0,
+            1.000_001,
+            1.5,
+            2.0,
+            2.000_001,
+            2.5,
+            3.0,
+            4.0,
+            9.0,
+            64.0,
+            1e4,
+            1e12,
+            f64::INFINITY,
+        ];
+        for origin in [0_u64, 10, 37, 240, 1_555] {
+            let first = origin.next_multiple_of(10);
+            for at in (first..=3_000).step_by(10) {
+                let since = at - origin;
+                for ratio in ratios {
+                    for goal in [1.0, 0.003, 27.5] {
+                        let next = next_check(at, origin, ratio * goal, goal);
+                        // On a step, and later than the check.
+                        assert_eq!(next % 10, 0);
+                        assert!(next >= at + 10);
+                        // The number of iterations at most doubles.
+                        assert!(next - at <= since.max(10), "{at} {origin} {ratio}: {next}");
+                        // Near the target the next check is one step later.
+                        if ratio <= 2.0 {
+                            assert_eq!(next, at + 10, "{at} {origin} {ratio}");
+                        }
+                        // Never beyond half the way to the prediction,
+                        // rounded up to a step, and one step at least.
+                        if ratio.is_finite() && ratio > 2.0 {
+                            let since = f64::from(u32::try_from(since).unwrap());
+                            let half = since * (ratio.sqrt() - 1.0) / 2.0;
+                            let distance = f64::from(u32::try_from(next - at).unwrap());
+                            assert!(
+                                distance < half + 10.0 || next == at + 10,
+                                "{at} {origin} {ratio}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn predicted_checks_end_where_a_check_every_ten_iterations_ends() {
-        // The river of the reference game to 0.3 percent of the pot, and to
-        // 0.5 and 0.1 percent.
+        // The river of the reference game to 0.5, 0.3 and 0.1 percent of the
+        // pot: the checks double their distance, then go half the way to
+        // the prediction, and follow each other at 10 iterations once the
+        // exploitability is within twice the target.
         let stated: [(f64, &[u64]); 3] = [
-            (0.005, &[0, 10, 80, 160, 180]),
-            (0.003, &[0, 10, 100, 210, 240]),
-            (0.001, &[0, 10, 170, 400, 470, 480, 490]),
+            (
+                0.005,
+                &[0, 10, 20, 40, 80, 120, 130, 140, 150, 160, 170, 180],
+            ),
+            (
+                0.003,
+                &[0, 10, 20, 40, 80, 150, 190, 200, 210, 220, 230, 240],
+            ),
+            (
+                0.001,
+                &[
+                    0, 10, 20, 40, 80, 160, 280, 360, 370, 380, 390, 400, 410, 420, 430, 440, 450,
+                    460, 470, 480, 490,
+                ],
+            ),
         ];
         for (target, schedule) in stated {
             let predicted = SolveOptions::new().with_target(target);
@@ -579,11 +737,41 @@ mod tests {
             let (expected, every) = observed(&mut river(), &fixed, |_| false);
             assert_eq!(report, expected, "{target}");
             // The fixed interval checks at the start and every ten
-            // iterations. The prediction needs a handful of checks.
+            // iterations.
             let tens: Vec<u64> = (0..=report.iterations()).step_by(10).collect();
             assert_eq!(every, tens, "{target}");
             assert_eq!(checks, schedule, "{target}");
         }
+    }
+
+    #[test]
+    fn predicted_checks_after_a_lock_count_from_the_lock() {
+        // A solve to 0.3 percent, a lock that makes the strategy far more
+        // exploitable, and a second solve. The schedule starts again at
+        // the lock: a prediction from all 240 iterations would put the
+        // next check hundreds of iterations away.
+        let options = SolveOptions::new().with_max_iterations(3_000);
+        let fixed = options.with_check_interval(10);
+        let mut solver = river();
+        let mut every_ten = river();
+        assert_eq!(solver.solve(&options).iterations(), 240);
+        assert_eq!(every_ten.solve(&fixed).iterations(), 240);
+        lock_after_the_check(&mut solver);
+        lock_after_the_check(&mut every_ten);
+        assert!(solver.exploitability_share() > 0.02);
+
+        let (report, checks) = observed(&mut solver, &options, |_| false);
+        let (expected, every) = observed(&mut every_ten, &fixed, |_| false);
+        assert!(expected.converged());
+        assert_eq!(expected.iterations(), 620);
+        assert_eq!(report, expected);
+        assert_eq!(
+            checks,
+            [
+                240, 250, 260, 280, 320, 390, 470, 530, 540, 550, 560, 570, 580, 590, 600, 610, 620
+            ]
+        );
+        assert_eq!(every.len(), 39);
     }
 
     #[test]
@@ -608,8 +796,8 @@ mod tests {
         let mut solver = river();
         let mut checks = Vec::new();
         for limit in [50, 130, 1_000] {
-            let (report, more) =
-                observed(&mut solver, &options.with_max_iterations(limit), |_| false);
+            let options = options.with_max_iterations(limit);
+            let (report, more) = observed(&mut solver, &options, |_| false);
             assert_eq!(report.converged(), limit == 1_000);
             checks.extend(more);
         }
@@ -622,31 +810,52 @@ mod tests {
 
     #[test]
     fn a_solver_without_a_prediction_is_checked_at_the_next_step() {
-        let options = SolveOptions::new();
+        // A target that no check comes near, so that every distance is the
+        // largest that the schedule allows: 10, and then the iterations so
+        // far.
+        let options = SolveOptions::new().with_target(1e-9);
+        let limited = |limit: u64| options.with_max_iterations(limit);
+        let (_, checks) = observed(&mut river(), &limited(200), |_| false);
+        assert_eq!(checks, [0, 10, 20, 40, 80, 160, 200]);
+
         // Iterations outside of a solve: no check to predict from.
         let mut solver = river();
         solver.run(33);
-        let (_, checks) = observed(&mut solver, &options.with_max_iterations(45), |_| false);
+        let (_, checks) = observed(&mut solver, &limited(45), |_| false);
         assert_eq!(checks, [40, 45]);
-        // The check at 40 predicts. Run past its prediction.
-        let next = solver.scheduled_check(&options, 0.003 * solver.subgame().starting_pot());
-        assert!(next > 45);
-        solver.run(next - 45 + 7);
-        let (_, checks) = observed(&mut solver, &options.with_max_iterations(next + 12), |_| {
-            false
-        });
-        assert_eq!(checks, [next + 10, next + 12]);
+        // The check at 40 says 80. Run past it.
+        let goal = 1e-9 * solver.subgame().starting_pot();
+        assert_eq!(solver.scheduled_check(&options, goal), 80);
+        solver.run(42);
+        assert_eq!(solver.iterations(), 87);
+        let (_, checks) = observed(&mut solver, &limited(185), |_| false);
+        assert_eq!(checks, [90, 180, 185]);
+    }
 
-        // A lock changes the game, so the last check says nothing.
+    #[test]
+    fn a_lock_and_an_unlock_start_the_schedule_again() {
+        let options = SolveOptions::new().with_target(1e-9);
+        let limited = |limit: u64| options.with_max_iterations(limit);
         let mut solver = river();
-        let (_, checks) = observed(&mut solver, &options.with_max_iterations(25), |_| false);
-        assert_eq!(checks, [0, 10, 25]);
-        let actions = solver.strategy(0).unwrap().actions().len();
-        let mut locked = vec![0.0; actions];
-        locked[0] = 1.0;
-        solver.lock_all_hands(0, &[], &locked).unwrap();
-        let (_, checks) = observed(&mut solver, &options.with_max_iterations(35), |_| false);
-        assert_eq!(checks, [30, 35]);
+        let (_, checks) = observed(&mut solver, &limited(45), |_| false);
+        assert_eq!(checks, [0, 10, 20, 40, 45]);
+
+        // A lock changes the game, so the last check says nothing, and the
+        // schedule counts from the lock: without that the next check
+        // would be at 80.
+        let node = lock_after_the_check(&mut solver);
+        let (_, checks) = observed(&mut solver, &limited(125), |_| false);
+        assert_eq!(checks, [50, 60, 70, 90, 125]);
+
+        // An unlock changes it again: without that the next check would
+        // be at 130.
+        assert!(solver.unlock(node, &[]));
+        let (_, checks) = observed(&mut solver, &limited(185), |_| false);
+        assert_eq!(checks, [130, 140, 150, 170, 185]);
+        // An unlock of a decision that is not locked changes nothing.
+        assert!(!solver.unlock(node, &[]));
+        let (_, checks) = observed(&mut solver, &limited(260), |_| false);
+        assert_eq!(checks, [210, 260]);
     }
 
     #[test]
@@ -658,11 +867,11 @@ mod tests {
         let (report, checks) = observed(&mut river(), &options, |_| false);
         assert_eq!(report.iterations(), 60);
         assert_eq!(checks, [0, 25, 50, 60]);
-        // A target of zero is never reached: the prediction runs to the
-        // limit after the check at the start.
+        // A target of zero is reached only by an exploitability of exactly
+        // zero. The predicted checks double their distance.
         let options = options.with_predicted_checks();
         let (report, checks) = observed(&mut river(), &options, |_| false);
         assert_eq!(report.iterations(), 60);
-        assert_eq!(checks, [0, 60]);
+        assert_eq!(checks, [0, 10, 20, 40, 60]);
     }
 }

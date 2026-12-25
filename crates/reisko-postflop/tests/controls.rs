@@ -165,15 +165,15 @@ fn a_solve_in_steps_equals_a_single_solve() {
     // at every limit. They end where the single call ends, or at an
     // earlier limit at which the target is reached already.
     let predicted = options.with_predicted_checks();
-    let mut single = Solver::new(river().unwrap(), Discount::dcfr());
-    let expected = single.solve(&predicted);
-    assert!(expected.converged());
+    let mut alone = Solver::new(river().unwrap(), Discount::dcfr());
+    let whole = alone.solve(&predicted);
+    assert!(whole.converged());
     for step in [20, 30, 70] {
         let (report, stepped) = in_steps(predicted, step);
-        assert!(report.iterations() <= expected.iterations(), "{step}");
-        if report.iterations() == expected.iterations() {
-            assert_eq!(report, expected);
-            assert_eq!(strategies(&stepped), strategies(&single));
+        assert!(report.iterations() <= whole.iterations(), "{step}");
+        if report.iterations() == whole.iterations() {
+            assert_eq!(report, whole);
+            assert_eq!(strategies(&stepped), strategies(&alone));
         } else {
             // An earlier end is a limit.
             assert_eq!(report.iterations() % step, 0);
@@ -181,11 +181,8 @@ fn a_solve_in_steps_equals_a_single_solve() {
     }
     // A limit behind the end of the single call changes nothing.
     let mut limited = Solver::new(river().unwrap(), Discount::dcfr());
-    let limit = expected.iterations() + 5;
-    assert_eq!(
-        limited.solve(&predicted.with_max_iterations(limit)),
-        expected
-    );
+    let limit = whole.iterations() + 5;
+    assert_eq!(limited.solve(&predicted.with_max_iterations(limit)), whole);
 
     // Iterations that were run before count toward the limit.
     let mut resumed = Solver::new(river().unwrap(), Discount::dcfr());
@@ -199,37 +196,41 @@ fn a_solve_in_steps_equals_a_single_solve() {
 }
 
 #[test]
-fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
+fn a_prediction_ends_where_a_check_every_ten_iterations_ends() {
     // Both schedules run the same iterations, so a solve that ends at the
-    // same iteration gives the same report.
+    // same iteration gives the same report. Targets from 1 percent of the
+    // pot to 0.002 percent.
     let solve = |options: SolveOptions| {
         let mut solver = Solver::new(river().unwrap(), Discount::dcfr());
-        solver.solve(&options)
+        solver.solve(&options.with_max_iterations(3_000))
     };
-    for target in [0.01, 0.005, 0.003] {
+    for target in [0.01, 0.005, 0.003, 0.001, 0.000_2, 0.000_02] {
         let options = SolveOptions::new().with_target(target);
         let predicted = solve(options);
+        assert!(predicted.converged(), "{target}");
         assert_eq!(
             predicted,
             solve(options.with_check_interval(10)),
             "{target}"
         );
     }
-    // Toward a tight target the exploitability of this small game falls in
-    // steps, faster than a check predicts. The prediction then looks past
-    // the iteration at which the target is reached: to 0.1 percent it ends
-    // at 160 iterations for 150, and to 0.02 percent at 330 for 290.
-    for (target, every_ten, predicted) in [(0.001, 150, 160), (0.000_2, 290, 330)] {
-        let options = SolveOptions::new().with_target(target);
-        let late = solve(options);
-        let early = solve(options.with_check_interval(10));
-        assert!(late.converged() && early.converged());
-        assert_eq!(
-            (early.iterations(), late.iterations()),
-            (every_ten, predicted),
-            "{target}"
-        );
-    }
+    // The one solve of this game that ends later, to 0.001 percent of the
+    // pot. For hundreds of iterations its exploitability wobbles between
+    // one and two and a half times this target. A check every ten
+    // iterations catches the first dip below the target, at 1,060
+    // iterations. Ten iterations later the exploitability is above the
+    // target again. The predicted check at 870 iterations finds 2.2 times
+    // the target and puts the next check at 1,090, past the dip. From there
+    // the checks follow each other at ten iterations and catch the next
+    // dip, at 1,160.
+    let options = SolveOptions::new().with_target(0.000_01);
+    let late = solve(options);
+    let early = solve(options.with_check_interval(10));
+    assert!(late.converged() && early.converged());
+    assert_eq!((early.iterations(), late.iterations()), (1_060, 1_160));
+    // It is within the bound of the schedule: less than as many iterations
+    // late as the solve had run at the check before.
+    assert!(late.iterations() - early.iterations() < early.iterations());
 }
 
 #[test]
