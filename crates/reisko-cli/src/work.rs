@@ -40,6 +40,7 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reisko_cards::Card;
@@ -128,8 +129,25 @@ pub(crate) fn check_job_file(name: &str) -> Result<(), String> {
     }
 }
 
-/// The version of the solver, which a pack and a work directory record.
-pub(crate) const SOLVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Returns the version of the solver, which a pack and a work directory
+/// record: the version of the tool, and behind it the revision of the
+/// results of the postflop solver, such as `0.1.0+results.1`.
+///
+/// Two builds with the same version of the solver solve a flop to the same
+/// numbers. The revision is part of it because a change of the solver that
+/// alters its results can come without a new version of the tool, and a
+/// pack or a work directory of the solver before must not pass for one of
+/// this solver.
+pub(crate) fn solver_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        format!(
+            "{}+results.{}",
+            env!("CARGO_PKG_VERSION"),
+            reisko_postflop::RESULTS_REVISION
+        )
+    })
+}
 
 /// Writes a flop as a job file does, such as `2cKdAh`.
 pub(crate) fn flop_name(flop: [Card; 3]) -> String {
@@ -872,7 +890,7 @@ pub(crate) enum Opened {
 
 /// Returns what a pack of a job states about its origin.
 fn statement(job: &Job, job_file: &str, date: &str) -> PackInfo {
-    PackInfo::new(SOLVER_VERSION, date)
+    PackInfo::new(solver_version(), date)
         .with_license(job.license())
         .with_origin(job.generated_by(), job_file)
 }
@@ -1014,7 +1032,7 @@ impl WorkDir {
             kind: String::from("work"),
             job_file: job_file.to_owned(),
             date: date.to_owned(),
-            solver_version: SOLVER_VERSION.to_owned(),
+            solver_version: solver_version().to_owned(),
         };
         let text =
             serde_json::to_string_pretty(&state).map_err(|error| refused(error.to_string()))?;
@@ -1050,7 +1068,7 @@ impl WorkDir {
                 kind: String::from("work"),
                 job_file: job_file.to_owned(),
                 date: date.to_owned(),
-                solver_version: SOLVER_VERSION.to_owned(),
+                solver_version: solver_version().to_owned(),
             },
             job,
             job_crc,
@@ -1151,11 +1169,12 @@ impl WorkDir {
                 "{STATE_FILE} is not the state of a work directory"
             )));
         }
-        if state.solver_version != SOLVER_VERSION {
+        if state.solver_version != solver_version() {
             return Err(refused(format!(
-                "the directory was written by version {} and this is version {SOLVER_VERSION}; \
-                 a job is finished with the version that started it",
-                quoted(&state.solver_version)
+                "the directory was written by version {} and this is version {}; a job is \
+                 finished with the version that started it",
+                quoted(&state.solver_version),
+                solver_version()
             )));
         }
         crate::date::parse(&state.date)
@@ -1249,7 +1268,7 @@ impl WorkDir {
         }
         // A part of another run of the job is not a part of this one: the
         // pack states one version of the solver and one date.
-        if info.solver_version() != SOLVER_VERSION || info.generated() != self.state.date {
+        if info.solver_version() != solver_version() || info.generated() != self.state.date {
             return Err(String::from(
                 "it is the part of another run: its solver version or its date is another one",
             ));

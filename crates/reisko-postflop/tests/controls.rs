@@ -196,34 +196,30 @@ fn a_solve_in_steps_equals_a_single_solve() {
 }
 
 #[test]
-fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
+fn a_prediction_ends_where_a_check_every_ten_iterations_ends() {
     // Both schedules run the same iterations, so a solve that ends at the
-    // same iteration gives the same report.
+    // same iteration gives the same report. Targets from 1 percent of the
+    // pot to 0.001 percent.
+    //
+    // Toward the tightest of them the exploitability of this small game
+    // goes up and down from one multiple of ten iterations to the next, and
+    // is at or below the target at single ones. Within two and a half times
+    // the target the predicted checks are ten iterations apart, so they
+    // find the first of these as a check every ten iterations does. An
+    // earlier form of the schedule, with such checks only within twice the
+    // target, passed it and ended a solve to 0.001 percent 100 iterations
+    // later.
     let solve = |options: SolveOptions| {
         let mut solver = Solver::new(river().unwrap(), Discount::dcfr());
-        solver.solve(&options)
+        solver.solve(&options.with_max_iterations(3_000))
     };
-    for target in [0.01, 0.005, 0.003] {
+    for target in [0.01, 0.005, 0.003, 0.001, 0.000_2, 0.000_02, 0.000_01] {
         let options = SolveOptions::new().with_target(target);
         let predicted = solve(options);
+        assert!(predicted.converged(), "{target}");
         assert_eq!(
             predicted,
             solve(options.with_check_interval(10)),
-            "{target}"
-        );
-    }
-    // Toward a tight target the exploitability of this small game falls in
-    // steps, faster than a check predicts. The prediction then looks past
-    // the iteration at which the target is reached: to 0.2 percent it ends
-    // at 90 iterations for 80, and to 0.02 percent at 360 for 310.
-    for (target, every_ten, predicted) in [(0.002, 80, 90), (0.000_2, 310, 360)] {
-        let options = SolveOptions::new().with_target(target);
-        let late = solve(options);
-        let early = solve(options.with_check_interval(10));
-        assert!(late.converged() && early.converged());
-        assert_eq!(
-            (early.iterations(), late.iterations()),
-            (every_ten, predicted),
             "{target}"
         );
     }

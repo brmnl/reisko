@@ -66,7 +66,7 @@ use crate::SCHEMA;
 use crate::error::CliError;
 use crate::packs::quoted;
 use crate::work::{
-    FOREIGN, LOCK_FILE, SOLVER_VERSION, check_job_file, lock_directory, read_file, shown,
+    FOREIGN, LOCK_FILE, check_job_file, lock_directory, read_file, shown, solver_version,
     still_ours, temporary_of, write_in,
 };
 
@@ -175,7 +175,7 @@ impl IterationDir {
             kind: String::from("iterate"),
             input_file: input_file.to_owned(),
             date: date.map_or_else(crate::date::today, str::to_owned),
-            solver_version: SOLVER_VERSION.to_owned(),
+            solver_version: solver_version().to_owned(),
         };
         let text =
             serde_json::to_string_pretty(&state).map_err(|error| refused(error.to_string()))?;
@@ -261,11 +261,12 @@ fn load(path: &Path, iteration: &Iteration) -> Result<(State, String), CliError>
             "{STATE_FILE} is not the state of an iteration"
         )));
     }
-    if state.solver_version != SOLVER_VERSION {
+    if state.solver_version != solver_version() {
         return Err(refused(format!(
-            "the directory was written by version {} and this is version {SOLVER_VERSION}; an \
-             iteration is finished with the version that started it",
-            quoted(&state.solver_version)
+            "the directory was written by version {} and this is version {}; an iteration is \
+             finished with the version that started it",
+            quoted(&state.solver_version),
+            solver_version()
         )));
     }
     crate::date::parse(&state.date)

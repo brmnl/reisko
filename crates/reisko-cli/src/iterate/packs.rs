@@ -24,8 +24,8 @@ use crate::cli::{GenerateArgs, IterateArgs, OutputArgs, ResumeArgs, RunArgs};
 use crate::error::CliError;
 use crate::generate::{self, Unfinished, report_path};
 use crate::work::{
-    FOREIGN, LOCK_FILE, SOLVER_VERSION, WORK_SUFFIX, blocks_per_flop, part_limit, present,
-    read_file, remove_bare_work, shown, temporary_of,
+    FOREIGN, LOCK_FILE, WORK_SUFFIX, blocks_per_flop, part_limit, present, read_file,
+    remove_bare_work, shown, solver_version, temporary_of,
 };
 
 /// The files of a work directory of `generate` that say which job it has.
@@ -71,7 +71,7 @@ pub(super) fn pack_in_place(job: &Job, path: &Path) -> Result<bool, String> {
     if job_identity(info.settings()) != job_identity(&job.to_value()) {
         return Err(String::from("it is the pack of another job"));
     }
-    if info.solver_version() != SOLVER_VERSION {
+    if info.solver_version() != solver_version() {
         return Err(String::from("it comes from another version of the solver"));
     }
     let complete = pack.entries().len() == flops.len() * blocks_per_flop(job)
