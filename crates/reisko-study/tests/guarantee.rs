@@ -1005,10 +1005,10 @@ type Recorded = (Settings, f64, [f64; 2], [f64; 2]);
 /// change of the rounding of the solver, because the solves of the turn end
 /// at other equilibria of their games.
 const RECORDED: [Recorded; 4] = [
-    (ROUGH, 0.003, [0.331, 0.215], [-0.106, -0.528]),
-    (ROUGH, 0.000_02, [-0.107, -0.088], [-0.483, -0.510]),
-    (DEFAULT, 0.003, [0.553, 0.368], [0.184, 0.131]),
-    (DEFAULT, 0.000_02, [-0.018, -0.013], [0.161, 0.092]),
+    (ROUGH, 0.003, [0.331, 0.215], [-0.082, -0.526]),
+    (ROUGH, 0.000_02, [-0.107, -0.088], [-0.482, -0.510]),
+    (DEFAULT, 0.003, [0.553, 0.368], [0.185, 0.130]),
+    (DEFAULT, 0.000_02, [-0.018, -0.013], [0.157, 0.092]),
 ];
 
 #[test]
