@@ -1,7 +1,9 @@
 //! Tests of what a safe re-solve of the turn guarantees: the stored values
 //! against each turn solved on its own, the exploitability after the stored
 //! strategy of the flop with an exact best response in the whole game of a
-//! flop, and the numbers that a safe re-solve states about itself.
+//! flop, and the numbers that a safe re-solve states about itself. The
+//! same for the safe re-solve of one player, on a line of the flop that the
+//! other player never takes.
 
 mod common;
 
@@ -10,9 +12,10 @@ use reisko_cards::{Card, SuitPermutation};
 use reisko_cfr::Discount;
 use reisko_postflop::{SolveOptions, Solver, Subgame};
 use reisko_reader::{Lookup, PackReader};
-use reisko_store::{BlockKind, Key, Precision, ValueBlock};
+use reisko_store::{BlockKind, Key, Precision, TURN_VALUE_COLUMNS, ValueBlock};
 use reisko_study::{
-    Evaluated, LaterSpot, Library, LiveOptions, ReferenceKind, TurnSolve, TurnSolved,
+    Evaluated, LaterSpot, Library, LiveOptions, NotCovered, ReferenceKind, TurnSolve, TurnSolved,
+    Viewed,
 };
 use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position, Street};
 
@@ -1051,5 +1054,480 @@ fn the_change_over_all_turns_is_as_recorded() -> TestResult {
     let rough = solved_again(&open_pack("all", ROUGH)?)?.exploitability();
     let default = solved_again(&open_pack("all", DEFAULT)?)?.exploitability();
     assert!((rough - 1.183).abs() < 0.001 && (default - 0.222).abs() < 0.001);
+    Ok(())
+}
+
+const OUT_OF_POSITION: Position = Position::OutOfPosition;
+const IN_POSITION: Position = Position::InPosition;
+
+/// A pack in which one player never takes a line of the flop: the line
+/// that leads to a decision of the flop, the one action that the player
+/// takes there with every hand, the line that the player then never
+/// takes, and the other player, whom the stored strategy still brings to
+/// the turn on that line.
+type OnePlayer = (&'static [Action], Action, &'static [Action], Position);
+
+/// The player in position never bets after a check, so only the player
+/// out of position checks and calls.
+const NEVER_BETS_BEHIND: OnePlayer = (&[Check], Check, &[Check, Bet(75), Call], OUT_OF_POSITION);
+
+/// The player out of position never bets first, so only the player in
+/// position calls a bet.
+const NEVER_LEADS: OnePlayer = (&[], Check, &[Bet(75), Call], IN_POSITION);
+
+/// The player out of position never checks, so only the player in
+/// position checks behind.
+const NEVER_CHECKS: OnePlayer = (&[], Bet(75), &[Check, Check], IN_POSITION);
+
+/// The player in position never calls a bet, so only the player out of
+/// position bets and is called.
+const NEVER_CALLS: OnePlayer = (&[Bet(75)], Action::Fold, &[Bet(75), Call], OUT_OF_POSITION);
+
+/// What a pack holds as the values of the line that one player never
+/// takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Values {
+    /// The values of the job.
+    Stored,
+    /// The value 0 for every hand. A hand then has nothing to take in
+    /// place of playing the turn, so the other player plays it with every
+    /// hand of the job. The solve is a solve against that range, and not
+    /// a safe re-solve: it is what a re-solve of one player would be
+    /// without the stored values.
+    Zero,
+}
+
+/// Opens the pack of the job with one change: a player takes one action
+/// with every hand at one decision of the flop, and so never takes a line.
+///
+/// Only the frequencies of that decision change. The stored strategy of
+/// the other player is that of the job, and so are the values at the start
+/// of the turn: the value of a hand is a best response value against the
+/// strategy of the other player, and it does not depend on how the hand
+/// itself plays the flop. So the solution that the guarantee refers to is
+/// the solution of the job, which the tests solve again.
+///
+/// With [`Values::Zero`] the values of the line are replaced as well.
+fn open_one_player_pack(
+    test: &str,
+    settings: Settings,
+    (at, taken, line, _): OnePlayer,
+    values: Values,
+) -> Fallible<Library> {
+    let library = open_pack(test, settings)?;
+    let ids = library.job().flops()[0].map(Card::id);
+    let decision = library.decision(at).ok_or("a decision")?;
+    let node = u32::try_from(decision.node())?;
+    let index = decision
+        .actions()
+        .iter()
+        .position(|action| *action == taken);
+    let index = index.ok_or("an action of the decision")?;
+    let dealt_at = u32::try_from(turn_start(library.job().tree(), line)?.0)?;
+    let source = path(&format!("guarantee-{test}-{}", settings.0));
+    let name = format!("guarantee-{test}-{}-{node}-{index}-{values:?}", settings.0);
+    let changed = rewritten(&source, &name, |key, block| {
+        if (key.node(), key.kind()) == (node, BlockKind::FREQUENCIES) {
+            with_one_action(ids, block, index, |_| true).ok()
+        } else if values == Values::Zero
+            && (key.node(), key.kind()) == (dealt_at, BlockKind::TURN_VALUES)
+        {
+            let parsed = ValueBlock::parse(block).ok()?;
+            let nothing = vec![0.0; parsed.decode().ok()?.len()];
+            ValueBlock::encode(&nothing, TURN_VALUE_COLUMNS, parsed.precision()).ok()
+        } else {
+            Some(block.to_vec())
+        }
+    })?;
+    Ok(Library::new(PackReader::open(&changed)?)?)
+}
+
+/// A turn of a line that one player never takes: the pack, the turn card,
+/// the place of the renaming of the suits under which the solve is asked
+/// for, and whether the same solve without the stored values is known to
+/// be exploited there.
+type OneTurn = (OnePlayer, &'static str, usize, bool);
+
+#[test]
+fn a_safe_re_solve_of_one_player_is_not_more_exploitable_after_the_stored_flop_strategy()
+-> TestResult {
+    // The solution at the default target of a job. Its exploitability is
+    // 0.22 chips of a pot of 100.
+    let library = open_pack("one", DEFAULT)?;
+    let job = library.job();
+    let flop = job.flops()[0];
+    let solved = solved_again(&library)?;
+    let mut games = [
+        Stored::new(&library, &solved, OUT_OF_POSITION)?,
+        Stored::new(&library, &solved, IN_POSITION)?,
+    ];
+    let options = limits(0.000_02);
+    // Each line of the flop, with either player as the one who is left.
+    // The solves are asked for with the suits renamed.
+    let turns: [OneTurn; 7] = [
+        (NEVER_BETS_BEHIND, "Jc", 14, true),
+        (NEVER_LEADS, "2h", 5, false),
+        (NEVER_CHECKS, "Jc", 9, true),
+        (NEVER_CHECKS, "8d", 3, true),
+        (NEVER_CALLS, "Jc", 20, true),
+        (NEVER_CALLS, "As", 11, true),
+        (NEVER_CALLS, "2h", 17, true),
+    ];
+    let mut exploited = 0;
+    for (case, turn, renaming, weak) in turns {
+        let (_, _, line, covered) = case;
+        let one = open_one_player_pack("one", DEFAULT, case, Values::Stored)?;
+        let bare = open_one_player_pack("one", DEFAULT, case, Values::Zero)?;
+        let turn: Card = turn.parse()?;
+        let renaming = SuitPermutation::ALL[renaming];
+        let asked = (renamed(renaming, flop), renaming.apply(turn));
+        let (dealt_at, start) = turn_start(job.tree(), line)?;
+
+        // The pack of the job re-solves both players on this line. The
+        // changed pack has the range of one player only.
+        let safe = solved_turn(&one, asked, line, &options)?.ok_or("the line is taken")?;
+        assert_eq!(safe.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+        assert_eq!(safe.covered_player(), Some(covered));
+        assert_eq!(safe.hands(covered.opponent()).len(), 0);
+        let without = solved_turn(&bare, asked, line, &options)?.ok_or("the line")?;
+        assert_eq!(without.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+        // About 0.0008 chips of a pot of 100.
+        let allowed = bound(&library, flop, dealt_at, &safe)?;
+        assert!(allowed > 0.000_1 && allowed < 0.001, "{allowed}");
+
+        // What the other player wins more with a best response in the
+        // whole game of the flop when the strategy of the covered player
+        // on this turn is replaced by each of the solves. The best
+        // response is free to take the line with any hand.
+        let stored = &mut games[covered.index()];
+        let with_safe = change_on_one_turn(stored, start, turn, (&safe, renaming))?;
+        let with_bare = change_on_one_turn(stored, start, turn, (&without, renaming))?;
+        // The safe re-solve gives the other player nothing beyond the
+        // bound.
+        assert!(
+            with_safe <= allowed,
+            "{line:?} {turn} {covered:?}: {with_safe} above {allowed}"
+        );
+        // The solve without the stored values has no such bound. On six
+        // of these turns the other player wins 0.01 to 0.1 chips more
+        // against it than against the stored solution, more than 10 times
+        // the bound, by taking the line with other hands than that solve
+        // assumes.
+        if weak {
+            assert!(
+                with_bare > 10.0 * allowed && with_bare > 0.01 && with_bare < 0.1,
+                "{line:?} {turn} {covered:?}: {with_bare}, allowed {allowed}"
+            );
+            assert!(with_safe < with_bare / 20.0);
+            exploited += 1;
+        }
+    }
+    assert_eq!(exploited, 6);
+    Ok(())
+}
+
+/// Returns the largest difference in chips between the values of two
+/// actions that a hand of a player both takes at least one time in
+/// twenty, at a decision of the turn.
+fn largest_gap_at(solve: &TurnSolve, player: Position, turn_line: &[Action]) -> Fallible<f64> {
+    let mut largest: f64 = 0.0;
+    for (hand, _) in solve.hands(player) {
+        let spot = LaterSpot::new(hand).after(turn_line);
+        let Evaluated::Covered(evaluation) = solve.evaluate(&spot)? else {
+            return Err("the decision is covered".into());
+        };
+        let mixed: Vec<f64> = evaluation
+            .actions()
+            .iter()
+            .filter(|action| action.frequency() >= 0.05)
+            .map(reisko_study::ActionResult::value)
+            .collect();
+        let low = mixed.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = mixed.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if mixed.len() > 1 {
+            largest = largest.max(high - low);
+        }
+    }
+    Ok(largest)
+}
+
+#[test]
+fn a_safe_re_solve_of_one_player_states_each_of_its_numbers_under_a_true_name() -> TestResult {
+    let library = open_pack("one-numbers", DEFAULT)?;
+    let (_, _, line, covered) = NEVER_CHECKS;
+    let other = covered.opponent();
+    let one = open_one_player_pack("one-numbers", DEFAULT, NEVER_CHECKS, Values::Stored)?;
+    let flop = library.job().flops()[0];
+    let spot = (flop, "8d".parse()?);
+    let options = limits(0.000_02);
+    let safe = solved_turn(&one, spot, line, &options)?.ok_or("the line is taken")?;
+    assert_eq!(safe.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+    assert_eq!(safe.covered_player(), Some(covered));
+
+    // It is one solve, and its accuracy is the exploitability of that
+    // solve in its own game. The target is compared with it.
+    assert!(safe.re_solves().is_none());
+    let accuracy = safe.re_solve_accuracy_share().ok_or("an accuracy")?;
+    assert_eq!(
+        accuracy.to_bits(),
+        safe.report().exploitability_share().to_bits()
+    );
+    assert!(
+        safe.report().converged() && accuracy <= 0.000_02,
+        "{accuracy}"
+    );
+    // The answers are read from the game of the re-solve, so the numbers
+    // of the result are those of that game. Its values do not sum to the
+    // pot of 100: the other player ends the hand with most hands, and the
+    // covered player gets nothing against these.
+    assert_eq!(
+        safe.exploitability_share().to_bits(),
+        safe.solver().exploitability_share().to_bits()
+    );
+    assert_eq!(safe.exploitability_share().to_bits(), accuracy.to_bits());
+    assert_eq!(bits(safe.values()), bits(safe.solver().values()));
+    assert_eq!(bits(safe.values()), bits(safe.report().values()));
+    assert_eq!(bits(safe.gains()), bits(safe.report().gains()));
+    let values = safe.values();
+    assert!((values[0] + values[1] - 100.0).abs() > 1.0, "{values:?}");
+    assert_eq!(safe.solver().subgame().fixed_player(), Some(other));
+
+    // How much of the range of the other player plays on in that game.
+    // Here it is an eighth: the hands that the values of the answers are
+    // values against. The number depends on which of its equilibria the
+    // solve ends at, so a change of the rounding of the solver moves it.
+    let share = safe.plays_on_share().ok_or("a share")?;
+    assert!(share > 0.05 && share < 0.3, "{share}");
+
+    // An evaluation of a hand of the covered player states the kind, the
+    // accuracy and that share. It states no exploitability: the other
+    // player has no range, so there is no game from the ranges.
+    let (hand, _) = safe.hands(covered)[0];
+    let first = LaterSpot::new(hand).after(&[Check]);
+    let Evaluated::Covered(evaluation) = safe.evaluate(&first)? else {
+        return Err("the decision of the covered player is covered".into());
+    };
+    assert_eq!(evaluation.player(), covered);
+    let reference = evaluation.reference();
+    assert_eq!(reference.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+    assert!(reference.exploitability_share().is_none());
+    assert_eq!(
+        reference.re_solve_accuracy_share().map(f64::to_bits),
+        Some(accuracy.to_bits())
+    );
+    assert_eq!(
+        reference.plays_on_share().map(f64::to_bits),
+        Some(share.to_bits())
+    );
+
+    // The values of an action are those against the hands that play on.
+    // The solve is accurate over all hands together, and the hands that
+    // play on against one hand can be few. So the actions that a hand
+    // mixes can differ in value, here by 2.8 chips, as they can in a
+    // re-solve of both players, here by 3.1 chips.
+    let gap = largest_gap_at(&safe, covered, &[Check])?;
+    assert!(gap > 1.0 && gap < 10.0, "{gap}");
+    let both = solved_turn(&library, spot, line, &options)?.ok_or("the line is taken")?;
+    assert_eq!(both.kind(), ReferenceKind::SafeResolve);
+    assert!(both.plays_on_share().is_none());
+    let gap = largest_gap_at(&both, covered, &[Check])?;
+    assert!(gap > 1.0 && gap < 10.0, "{gap}");
+
+    // The decisions of the river are answered in the same way: those of
+    // the covered player are covered, and those of the other player are
+    // not.
+    let river: Card = "2c".parse()?;
+    let later = LaterSpot::new(hand).on_river(river, &[Check]);
+    let later = later.after(&[Check, Check]);
+    let Evaluated::Covered(evaluation) = safe.evaluate(&later)? else {
+        return Err("the decision of the river is covered".into());
+    };
+    assert_eq!(evaluation.player(), covered);
+    assert_eq!(
+        evaluation.reference().kind(),
+        ReferenceKind::SafeResolveOfOnePlayer
+    );
+    let view = safe.range_view(&[Check, Check], Some((river, &[Check])))?;
+    let view = view.covered().ok_or("the view of the river is covered")?;
+    assert_eq!(view.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+    for (turn_line, river_line) in [(&[][..], None), (&[Check, Check][..], Some(&[][..]))] {
+        let mut asked = LaterSpot::new(hand).after(turn_line);
+        if let Some(river_line) = river_line {
+            asked = asked.on_river(river, river_line);
+        }
+        assert_eq!(
+            safe.evaluate(&asked)?,
+            Evaluated::NotCovered(NotCovered::UnreachedByOnePlayer)
+        );
+        let view = safe.range_view(turn_line, river_line.map(|line| (river, line)))?;
+        assert!(matches!(
+            view,
+            Viewed::NotCovered(NotCovered::UnreachedByOnePlayer)
+        ));
+    }
+    Ok(())
+}
+
+/// A job whose solution itself never takes a line of the flop with one
+/// player: the player out of position holds pairs below the king and the
+/// player in position holds a king or better, so no hand calls a bet
+/// after a check. The settings are those of [`DEFAULT`].
+fn open_pack_with_a_line_of_one_player(test: &str) -> Fallible<Library> {
+    let (name, target, iterations, value_bits) = DEFAULT;
+    let ranges = ("\"QQ, AJs, 98s\"", "\"TT, AQs\"", "\"Ks 7s 4s\"");
+    if ![ranges.0, ranges.1, ranges.2]
+        .iter()
+        .all(|part| JOB.contains(part))
+    {
+        return Err("the job has another form".into());
+    }
+    let job = JOB
+        .replace(ranges.0, "\"QQ-JJ, 66-55\"")
+        .replace(ranges.1, "\"AA, AKs, KQs\"")
+        .replace(ranges.2, "\"Ks 7d 4c\"")
+        .replace("NAME", name)
+        .replace("TARGET", target)
+        .replace("ITERATIONS", &iterations.to_string())
+        .replace("VALUE_BITS", &value_bits.to_string());
+    let (path, _) = generated(&format!("guarantee-{test}-own-line"), &job)?;
+    Ok(Library::new(PackReader::open(&path)?)?)
+}
+
+#[test]
+fn a_line_that_a_solution_itself_never_takes_with_one_player_is_re_solved_for_the_other()
+-> TestResult {
+    // No block of this pack is changed: the solver of the job never calls
+    // a bet after a check with the player out of position.
+    let library = open_pack_with_a_line_of_one_player("own")?;
+    let job = library.job();
+    let flop = job.flops()[0];
+    let solved = solved_again(&library)?;
+    let line = [Check, Bet(75), Call];
+    let covered = IN_POSITION;
+    let (dealt_at, start) = turn_start(job.tree(), &line)?;
+    let mut stored = Stored::new(&library, &solved, covered)?;
+    let options = limits(0.000_02);
+    for turn in ["2h", "Qc", "Ad"] {
+        let turn: Card = turn.parse()?;
+        let safe = solved_turn(&library, (flop, turn), &line, &options)?;
+        let safe = safe.ok_or("the line is taken by one player")?;
+        assert_eq!(safe.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+        assert_eq!(safe.covered_player(), Some(covered));
+        assert!(safe.hands(covered).len() >= 8);
+        assert_eq!(safe.hands(covered.opponent()).len(), 0);
+        // Hardly any hand of the other player plays on in the game of
+        // the re-solve: no hand gains by the call.
+        let share = safe.plays_on_share().ok_or("a share")?;
+        assert!(share > 0.0 && share < 0.001, "{share}");
+        let allowed = bound(&library, flop, dealt_at, &safe)?;
+        assert!(allowed > 0.000_1 && allowed < 0.001, "{allowed}");
+        // The best response of the other player does not call here
+        // either, against the stored strategy or against the re-solved
+        // one, so the change is 0. The test of the changed packs above is
+        // the one that a worse strategy fails.
+        let identity = SuitPermutation::IDENTITY;
+        let change = change_on_one_turn(&mut stored, start, turn, (&safe, identity))?;
+        assert!(change.abs() < 1e-12, "{turn}: {change}");
+        // Without the values there is nothing to solve from.
+        let from_ranges = options.with_ranges_only(true);
+        let found = library.solve_turn(flop, &line, turn, &from_ranges, |_| false)?;
+        assert!(matches!(
+            found,
+            TurnSolved::NotCovered(NotCovered::Unreached)
+        ));
+    }
+    // The other lines are taken by both players.
+    let turn: Card = "2h".parse()?;
+    let both = solved_turn(&library, (flop, turn), &[Check, Check], &options)?;
+    assert_eq!(both.ok_or("the line")?.kind(), ReferenceKind::SafeResolve);
+    Ok(())
+}
+
+/// Replaces the strategy of the covered player on every turn of the line
+/// that the other player never takes by that of the safe re-solve of one
+/// player. Returns what the other player wins more with a best response
+/// in the whole game of the flop than against the stored solution, in
+/// chips, and the number of turns on which less than one percent of the
+/// range of the other player plays on in the game of the re-solve.
+fn change_over_the_turns_of_one_player(
+    library: &Library,
+    solved: &Solver,
+    one: &Library,
+    (_, _, line, covered): OnePlayer,
+    options: &LiveOptions,
+) -> Fallible<(f64, usize)> {
+    let job = library.job();
+    let flop = job.flops()[0];
+    let (_, start) = turn_start(job.tree(), line)?;
+    let mut stored = Stored::new(library, solved, covered)?;
+    let before = stored.best_response();
+    let mut few = 0;
+    for turn in free_cards(flop, &[]) {
+        let solve = solved_turn(one, (flop, turn), line, options)?.ok_or("the line is taken")?;
+        assert_eq!(solve.covered_player(), Some(covered));
+        few += usize::from(solve.plays_on_share().ok_or("a share")? < 0.01);
+        stored.set_turn(start, turn, Some((&solve, SuitPermutation::IDENTITY)))?;
+    }
+    Ok((stored.best_response() - before, few))
+}
+
+/// What decision record 0024 states for the four packs with a line of one
+/// player, in the order of [`ONE_PLAYER`], when all 49 turns of the line
+/// are replaced by safe re-solves of one player: the pack, the target of
+/// the solves of the turn, what the other player wins more than against
+/// the stored solution, and the number of turns on which less than one
+/// percent of the range of the other player plays on.
+type RecordedOfOne = (Settings, f64, [f64; 4], [usize; 4]);
+
+/// The four packs with a line that one player never takes.
+const ONE_PLAYER: [OnePlayer; 4] = [NEVER_BETS_BEHIND, NEVER_LEADS, NEVER_CHECKS, NEVER_CALLS];
+
+/// The table of decision record 0024. The numbers move with every change
+/// of the rounding of the solver, like those of [`RECORDED`].
+const RECORDED_OF_ONE: [RecordedOfOne; 4] = [
+    (ROUGH, 0.003, [0.000, 0.000, 0.268, 0.215], [0, 0, 6, 0]),
+    (
+        ROUGH,
+        0.000_02,
+        [0.000, 0.000, -0.052, -0.126],
+        [49, 32, 49, 45],
+    ),
+    (DEFAULT, 0.003, [0.000, 0.118, 0.319, 0.400], [0; 4]),
+    (
+        DEFAULT,
+        0.000_02,
+        [0.000, -0.001, -0.004, -0.004],
+        [48, 20, 42, 44],
+    ),
+];
+
+#[test]
+#[ignore = "replaces the 49 turns of a line in four packs four times, which takes minutes"]
+fn the_change_over_all_turns_of_a_line_of_one_player_is_as_recorded() -> TestResult {
+    for (settings, target, recorded, thin) in RECORDED_OF_ONE {
+        let library = open_pack("one-all", settings)?;
+        let solved = solved_again(&library)?;
+        let options = limits(target);
+        let mut few = [0; 4];
+        for ((case, expected), few) in ONE_PLAYER.into_iter().zip(recorded).zip(&mut few) {
+            let one = open_one_player_pack("one-all", settings, case, Values::Stored)?;
+            let (found, thin) =
+                change_over_the_turns_of_one_player(&library, &solved, &one, case, &options)?;
+            *few = thin;
+            assert!(
+                (found - expected).abs() < 0.000_6,
+                "{} at {target}, {:?}: {found} for {expected}",
+                settings.0,
+                case.2
+            );
+            // The slack of the guarantee holds for the line: twice the
+            // target times the pot of its turns, and the error of the
+            // stored numbers.
+            let (dealt_at, _) = turn_start(library.job().tree(), case.2)?;
+            let allowed = slack(&library, dealt_at, target)?;
+            assert!(found <= allowed, "{found} above {allowed}");
+        }
+        assert_eq!(few, thin, "{} at {target}", settings.0);
+    }
     Ok(())
 }

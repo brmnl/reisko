@@ -635,19 +635,18 @@ fn evaluate_turn(pack: &Path, line: &str, arguments: &str) -> TestResult<Run> {
     reisko_on("evaluate", &[pack], &spot)
 }
 
-#[test]
-fn a_line_that_one_player_never_takes_is_named_by_evaluate() -> TestResult {
-    let directory = directory("turn-values-one-player")?;
+/// Writes the pack of the job with the values, and the same pack in which
+/// the player in position checks every hand behind and never bets. The
+/// line with that bet then has the range of one player and the stored
+/// values of the other. Returns the paths of both packs.
+fn packs_with_a_line_of_one_player(name: &str) -> TestResult<(PathBuf, PathBuf)> {
+    let directory = directory(name)?;
     let job_file = job_with_values(&directory)?;
     let pack = directory.join("valued.pack");
     result(&generate(&job_file, &pack, "")?)?;
     let bytes = fs::read(&pack)?;
     let info = statement(Pack::parse(&bytes)?.manifest().info());
     let library = Library::new(PackReader::open(&pack)?)?;
-
-    // The same pack, in which the player in position checks every hand
-    // behind and never bets. The line with that bet has the range of one
-    // player and the stored values of the other.
     let behind = library.decision(&[Action::Check]).ok_or("a decision")?;
     let node = u32::try_from(behind.node())?;
     let check = behind
@@ -669,23 +668,93 @@ fn a_line_that_one_player_never_takes_is_named_by_evaluate() -> TestResult {
     })?;
     let path = directory.join("one.pack");
     fs::write(&path, one)?;
+    Ok((pack, path))
+}
 
-    let found = evaluate_turn(&path, "check,bet:50,call", "--json")?.json()?;
+#[test]
+fn a_line_that_one_player_never_takes_is_re_solved_for_the_other_by_evaluate() -> TestResult {
+    let (pack, path) = packs_with_a_line_of_one_player("turn-values-one-player")?;
+
+    // The player out of position checks and calls, and acts first on the
+    // turn. The answer is a safe re-solve of that player alone.
+    let line = [Action::Check, Action::Bet(50), Action::Call];
+    let flop = ["Ks".parse()?, "7d".parse()?, "4c".parse()?];
+    let turn: Card = "2h".parse()?;
+    let solve = Library::new(PackReader::open(&path)?)?
+        .solve_turn(flop, &line, turn, &LiveOptions::new(), |_| false)?
+        .covered()
+        .ok_or("the line is solved for one player")?;
+    assert_eq!(solve.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+    let spot = "--flop Ks7d4c --hand AhAd --line check,bet:50,call --turn 2h";
+    let found = reisko_on("evaluate", &[&path], &format!("{spot} --json"))?.json()?;
+    assert_eq!(found["covered"], json!(true), "{found}");
+    assert_eq!(found["evaluation"]["player"], json!("out_of_position"));
+    let reference = &found["evaluation"]["reference"];
+    assert_eq!(reference["kind"], json!("safe_resolve_of_one_player"));
+    assert_eq!(reference["iterations"], json!(solve.report().iterations()));
+    assert_eq!(reference["converged"], json!(solve.report().converged()));
+    // It states its accuracy, and the share of the range of the other
+    // player that its values are values against. It states no
+    // exploitability, because the other player has no range.
+    assert_eq!(reference["exploitability_share"], Value::Null);
+    let accuracy = solve.re_solve_accuracy_share().ok_or("an accuracy")?;
+    assert_eq!(
+        number(reference, "/re_solve_accuracy_share")?.to_bits(),
+        accuracy.to_bits()
+    );
+    let share = solve.plays_on_share().ok_or("a share")?;
+    assert_eq!(
+        number(reference, "/plays_on_share")?.to_bits(),
+        share.to_bits()
+    );
+    let shown = reisko_on("evaluate", &[&path], spot)?;
+    assert_eq!(shown.status, Some(0), "{shown:?}");
+    for part in [
+        "reference: a safe re-solve of one player, out_of_position, with the values of the pack, ",
+        "accuracy of the re-solve in its own game ",
+        ", no exploitability from the ranges, because the other player has no range on this \
+         line\n",
+        "\ncovers: out_of_position only; the stored strategy never takes this line of the flop \
+         with the other player, so a decision of the other player is not covered\n",
+        "\nvalues: those of the actions against the hands with which the other player plays on \
+         in the game of the re-solve, ",
+        " of the range of that player; the fewer these hands are, the less the values say, and \
+         actions that a hand mixes can differ in value\n",
+    ] {
+        assert!(shown.stdout.contains(part), "{part}: {shown:?}");
+    }
+    for part in [
+        "exploitability of the two strategies",
+        "against the re-solved strategy of the other player",
+    ] {
+        assert!(!shown.stdout.contains(part), "{part}: {shown:?}");
+    }
+
+    // A decision of the other player stays not covered.
+    let other = "--turn-line check";
+    let found = evaluate_turn(&path, "check,bet:50,call", &format!("{other} --json"))?.json()?;
     assert_eq!(found["covered"], json!(false));
     assert_eq!(
         found["not_covered"]["reason"],
         json!("unreached_by_one_player")
     );
-    let shown = evaluate_turn(&path, "check,bet:50,call", "")?;
+    let shown = evaluate_turn(&path, "check,bet:50,call", other)?;
     assert_eq!(shown.status, Some(0), "{shown:?}");
-    let reason = "not covered: the stored strategy takes the line of the flop with one player \
-                  and never with the other; the pack holds the values at the start of the turn, \
-                  but a safe re-solve for one player alone is not built yet\n";
+    let reason = "not covered: the stored strategy never takes the line of the flop with the \
+                  player who acts at this decision, so the pack holds no range of that player; \
+                  the safe re-solve covers the other player only\n";
     assert!(shown.stdout.contains(reason), "{shown:?}");
+    // The same decision is covered in the pack of the job, by a safe
+    // re-solve of both players.
+    let found = evaluate_turn(&pack, "check,bet:50,call", &format!("{other} --json"))?.json()?;
+    let reference = &found["evaluation"]["reference"];
+    assert_eq!(reference["kind"], json!("safe_resolve"));
+    assert_eq!(reference["plays_on_share"], Value::Null);
+
     // A solve from the ranges has nothing to start from.
     let found = evaluate_turn(&path, "check,bet:50,call", "--from-ranges --json")?.json()?;
     assert_eq!(found["not_covered"]["reason"], json!("unreached"));
-    // The line that both players take is re-solved safely.
+    // The line that both players take is re-solved safely for both.
     let found = evaluate_turn(&path, "check,check", "--turn-line check --json")?.json()?;
     assert_eq!(
         found["evaluation"]["reference"]["kind"],

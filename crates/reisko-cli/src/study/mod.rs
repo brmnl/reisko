@@ -106,9 +106,9 @@ impl From<NotCovered> for Reason {
                 "unreached_by_one_player",
                 None,
                 String::from(
-                    "the stored strategy takes the line of the flop with one player and never \
-                     with the other; the pack holds the values at the start of the turn, but a \
-                     safe re-solve for one player alone is not built yet",
+                    "the stored strategy never takes the line of the flop with the player who \
+                     acts at this decision, so the pack holds no range of that player; the safe \
+                     re-solve covers the other player only",
                 ),
             ),
             NotCovered::Ended => (

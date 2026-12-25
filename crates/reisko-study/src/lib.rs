@@ -48,6 +48,13 @@
 //! itself. A live solve runs in a canonical order of the suits, so a spot
 //! and the same spot with its suits renamed give the same bits.
 //!
+//! A line of the flop that the stored strategy takes with one player and
+//! never with the other has a range for one player only. With the values
+//! the turn is then re-solved safely for that player alone, and the
+//! result says so: [`ReferenceKind::SafeResolveOfOnePlayer`] and
+//! [`TurnSolve::covered_player`]. A decision of the other player stays
+//! not covered.
+//!
 //! [`Library::solve_turn_locked`] does the same with decisions that are
 //! fixed to a declared strategy, a [`Lock`] each: node locking. The result
 //! shows how to play against a player who is known or assumed to play

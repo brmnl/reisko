@@ -220,8 +220,10 @@ pub(crate) enum Command {
     /// the ranges that the stored strategy brings to the turn. If the pack
     /// holds the values of the hands at the start of the turn, this is a safe
     /// re-solve. If not, or with --from-ranges, it is a solve from the ranges
-    /// alone, which is not a safe re-solve. The result names the kind of its
-    /// reference.
+    /// alone, which is not a safe re-solve. A line of the flop that the stored
+    /// strategy takes with one player only is re-solved safely for that player
+    /// alone, and a decision of the other player is not covered. The result
+    /// names the kind of its reference.
     #[command(verbatim_doc_comment)]
     Evaluate(Box<EvaluateArgs>),
     /// Show the range of the player who acts at a decision of a flop

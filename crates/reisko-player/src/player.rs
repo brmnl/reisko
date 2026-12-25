@@ -88,8 +88,10 @@ impl Choice {
 
     /// Returns the kind of the reference: the stored solution for a
     /// decision of the flop, and for a decision of the turn or the river
-    /// the kind of the live solve, which is a safe re-solve or a solve
-    /// from the ranges. See `reisko_study::TurnSolve`.
+    /// the kind of the live solve, which is a safe re-solve, a safe
+    /// re-solve of one player or a solve from the ranges. A safe re-solve
+    /// of one player has no choice for the other player. See
+    /// `reisko_study::TurnSolve`.
     #[must_use]
     pub const fn reference_kind(&self) -> ReferenceKind {
         self.reference_kind

@@ -90,7 +90,8 @@ enforces.
 A live solve of the turn is a [safe re-solve](#safe-re-solve) if the pack
 holds the [values at the start of the turn](#values-at-the-start-of-the-turn),
 and a [solve from ranges](#solve-from-ranges) if not. Every answer states
-which of the two it is.
+which of the two it is, and whether a safe re-solve covers both players or
+one.
 
 ## Manifest
 
@@ -131,6 +132,12 @@ of a safe re-solve are safe, and they need not be best responses to each
 other. So a safe re-solve states two numbers: the accuracy of the re-solve
 in its own game, and the [exploitability](#exploitability) of the two
 strategies against each other from the ranges, which can be much larger.
+
+A safe re-solve of one player is the re-solve of the one player who takes a
+line that the stored strategy never takes with the other. It needs the
+range of that player and the stored values of the other, and the stored
+solution has no range for the other. It has the same guarantee for the
+player that it covers, and no answer for the other player.
 
 ## Situation
 

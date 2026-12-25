@@ -93,8 +93,13 @@ struct ReferenceView {
     generated: String,
     exploitability_share: Option<f64>,
     /// The accuracy of a safe re-solve: the larger exploitability of its
-    /// two solves, each in its own game. `None` for every other kind.
+    /// two solves, each in its own game, or that of the one solve of a
+    /// safe re-solve of one player. `None` for every other kind.
     re_solve_accuracy_share: Option<f64>,
+    /// For a safe re-solve of one player: how much of the range of the
+    /// other player plays on in the game of the re-solve. `None` for every
+    /// other kind.
+    plays_on_share: Option<f64>,
     /// The iterations of a live solve. `None` for a stored solution.
     iterations: Option<u64>,
     /// Whether a live solve reached its target.
@@ -358,6 +363,7 @@ fn view(evaluation: &Evaluation, live: Live) -> EvaluationView {
                 ReferenceKind::Stored => "stored",
                 ReferenceKind::LiveSolve => "live_solve",
                 ReferenceKind::SafeResolve => "safe_resolve",
+                ReferenceKind::SafeResolveOfOnePlayer => "safe_resolve_of_one_player",
                 // The library can name more kinds in a later version.
                 _ => "other",
             },
@@ -366,6 +372,7 @@ fn view(evaluation: &Evaluation, live: Live) -> EvaluationView {
             generated: reference.generated().to_owned(),
             exploitability_share: reference.exploitability_share(),
             re_solve_accuracy_share: reference.re_solve_accuracy_share(),
+            plays_on_share: reference.plays_on_share(),
             iterations: live.map(|(iterations, _)| iterations),
             converged: live.map(|(_, converged)| converged),
         },
@@ -486,20 +493,26 @@ impl EvaluationView {
                 format_args!("approximate: the numbers belong to the translated sizes"),
             );
         }
-        self.reference.write(text);
+        self.reference.write(text, self.player);
     }
 }
 
 impl ReferenceView {
     /// Writes what the evaluation compares with, and how accurate it is.
-    fn write(&self, text: &mut String) {
+    /// `player` is the player who acts at the decision.
+    fn write(&self, text: &mut String, player: &str) {
         let reference = self;
         // The exploitability is that of the game that the numbers above
         // are of. A safe re-solve names that game, because the number is
-        // not what its target is compared with.
-        let accuracy = reference.exploitability_share.map_or_else(
-            || String::from("exploitability not stated"),
-            |share| match reference.re_solve_accuracy_share {
+        // not what its target is compared with. A safe re-solve of one
+        // player has no such game and says so.
+        let accuracy = match (reference.exploitability_share, reference.plays_on_share) {
+            (None, Some(_)) => String::from(
+                "no exploitability from the ranges, because the other player has no range on \
+                 this line",
+            ),
+            (None, None) => String::from("exploitability not stated"),
+            (Some(share), _) => match reference.re_solve_accuracy_share {
                 Some(_) => format!(
                     "exploitability of the two strategies against each other from the ranges \
                      {} of the pot",
@@ -507,17 +520,23 @@ impl ReferenceView {
                 ),
                 None => format!("exploitability {} of the pot", percent(share)),
             },
-        );
+        };
         let source = match (reference.iterations, reference.converged) {
             (Some(iterations), Some(converged)) => {
                 let target = if converged { "reached" } else { "missed" };
-                match reference.re_solve_accuracy_share {
-                    Some(share) => format!(
+                match (reference.re_solve_accuracy_share, reference.plays_on_share) {
+                    (Some(share), Some(_)) => format!(
+                        "a safe re-solve of one player, {player}, with the values of the pack, \
+                         {iterations} iterations, target {target}, accuracy of the re-solve in \
+                         its own game {} of the pot",
+                        percent(share)
+                    ),
+                    (Some(share), None) => format!(
                         "a safe re-solve with the values of the pack, {iterations} iterations, \
                          target {target}, accuracy of the re-solve in its own game {} of the pot",
                         percent(share)
                     ),
-                    None => format!(
+                    (None, _) => format!(
                         "a live solve from ranges, not a safe re-solve, {iterations} \
                          iterations, target {target}"
                     ),
@@ -532,15 +551,36 @@ impl ReferenceView {
                 reference.job, reference.solver_version, reference.generated
             ),
         );
-        if reference.re_solve_accuracy_share.is_some() {
-            line(
+        match (reference.re_solve_accuracy_share, reference.plays_on_share) {
+            (Some(_), Some(share)) => {
+                line(
+                    text,
+                    format_args!(
+                        "covers: {player} only; the stored strategy never takes this line of \
+                         the flop with the other player, so a decision of the other player is \
+                         not covered"
+                    ),
+                );
+                line(
+                    text,
+                    format_args!(
+                        "values: those of the actions against the hands with which the other \
+                         player plays on in the game of the re-solve, {} of the range of that \
+                         player; the fewer these hands are, the less the values say, and \
+                         actions that a hand mixes can differ in value",
+                        percent(share)
+                    ),
+                );
+            }
+            (Some(_), None) => line(
                 text,
                 format_args!(
                     "values: those of the actions against the re-solved strategy of the other \
                      player; a safe strategy need not be a best response to it, so actions that \
                      it mixes can differ in value"
                 ),
-            );
+            ),
+            (None, _) => {}
         }
     }
 }

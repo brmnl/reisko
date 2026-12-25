@@ -1996,8 +1996,8 @@ answers with a nearby spot instead.
 | `hand` | The hand is not in the range of the player who acts. |
 | `selected` | The selected action is not an action of the decision. |
 | `unsupported` | The pack holds the decision in an encoding that this version does not read. |
-| `unreached` | With `--turn`: no hand of a player takes the line of the flop. |
-| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy takes the line of the flop with one player and never with the other. The player who takes the line could be re-solved alone, with the stored values of the other. Such a re-solve is not built yet. With `--from-ranges` the reason is `unreached`. |
+| `unreached` | With `--turn`: no hand of a player takes the line of the flop. On a pack with the values at the start of the turn, a line that one player takes is solved for that player: see [a line that one player never takes](#a-line-that-one-player-never-takes). |
+| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy never takes the line of the flop with the player who acts at this decision. The safe re-solve covers the other player only: see [a line that one player never takes](#a-line-that-one-player-never-takes). |
 | `ended` | With `--turn`: the line ends the hand, or goes on where the tree has no decision. |
 | `river` | With `--turn`: the decision is on the river, and `--river` was not given. |
 
@@ -2037,6 +2037,9 @@ as the kind of its reference, and the text says it in words.
   and may take the stored value of the hand instead of playing on. The
   method is the re-solving of Burch, Johanson and Bowling (2014). It gives
   the strategy of one player at a time, so the command makes two solves.
+  If the stored strategy takes the line of the flop with one player only,
+  the command makes the one solve of that player: see
+  [a line that one player never takes](#a-line-that-one-player-never-takes).
 - **A solve from ranges.** Without the values, or with `--from-ranges`,
   the turn is solved from the ranges alone. This is not a safe re-solve.
   Its strategy is a best reply to the ranges as they are, and it can
@@ -2050,7 +2053,8 @@ Values are counted from the start of the turn, with the pot at that point.
 
 The solve stops at its target or at the iteration limit, and it is refused
 if it needs more than the memory limit. A safe re-solve holds three games
-at a time, and the limit is for their sum. The command sets no time limit.
+at a time, and the limit is for their sum. A safe re-solve of one player
+holds one of the three. The command sets no time limit.
 
 With `--river`, the line of the turn must lead to the river. A line of the
 turn that stops at a decision does not. The result then has the reason
@@ -2106,13 +2110,62 @@ The reference states two numbers, each under its own name:
 For a solve from ranges the two are the same game, and
 `re_solve_accuracy_share` is `null`.
 
+#### A line that one player never takes
+
+The stored strategy can take a line of the flop with one player and never
+with the other: a bet after a check that no hand makes, or a call that no
+hand makes. The pack then has a range for the first player on that line and
+none for the other. It still holds the value of every hand of the other
+player at the start of the turn, because such a value is a best response
+value against the stored strategy of the first player. It does not depend
+on how often the hand itself takes the line.
+
+The range of a player and the stored values of the other are all that the
+re-solve of that player needs. So the turn is re-solved for the first
+player alone. The kind of the reference is `safe_resolve_of_one_player`,
+and the text names the player. It is the one solve that a safe re-solve of
+both players makes for this player, with the same steps.
+
+What holds for the player that the solve covers:
+
+- The guarantee and its slack are those of
+  [a safe re-solve](#what-a-safe-re-solve-guarantees). Played after the
+  stored strategy of the flop, the re-solved strategy gives the other
+  player at most what the stored solution gave, and the slack on top. The
+  best response that this is measured against plays the flop in any way,
+  so it is free to take the line with any hand of the range of the job.
+
+What does not hold, and what the result does not have:
+
+- The guarantee compares with the stored solution and with nothing else.
+  The strategy keeps every hand of the other player to what the stored
+  solution gave that hand on this line. It is not a best reply to the
+  hands with which a player in fact takes the line, and it does not try to
+  win the most from a player who takes it by mistake.
+- A decision of the other player is not covered, with the reason
+  `unreached_by_one_player`. The pack holds no range of that player on the
+  line, so there is nothing to weight an answer with.
+- `exploitability_share` is `null`. The other player has no range, so
+  there is no game from the ranges. The one number of the solve is
+  `re_solve_accuracy_share`: the exploitability of the one solve in its
+  game with the choice to take the stored value. The target is compared
+  with it, and the slack follows from it.
+- The frequencies are the result. The values are numbers of the game of
+  the re-solve: the value of an action is the value against the hands with
+  which the other player plays on in that game in place of taking the
+  stored value. They are not values against a range of the stored
+  solution. `plays_on_share` states how much of the range of the other
+  player these hands are, and the text states it in the line
+  `values: ...`. The fewer they are, the less the values and the loss of a
+  selected action say. Actions that a hand mixes can differ in value.
+- With `--from-ranges`, and on a pack without the values, there is nothing
+  to solve from, and the reason is `unreached`.
+
+[Decision record 0024](decisions/0024-a-line-of-one-player-is-re-solved-for-that-player.md)
+has measured numbers.
+
 #### What a safe re-solve does not do
 
-- If the stored strategy takes the line of the flop with one player and
-  never with the other, the spot is not covered, with the reason
-  `unreached_by_one_player`. The player who takes the line could be
-  re-solved alone, with that player's range and the stored values of the
-  other. This version does not do that.
 - A pack whose job states the values and that lacks the block of a line is
   damaged. The command fails with a message that says so, and does not
   fall back to a solve from ranges. `--from-ranges` still solves.
@@ -3195,6 +3248,7 @@ The lines are in the order of the nodes of the preflop tree.
       "generated": "2026-12-23",
       "exploitability_share": 0.0010440236189766387,
       "re_solve_accuracy_share": null,
+      "plays_on_share": null,
       "iterations": null,
       "converged": null
     }
@@ -3243,11 +3297,12 @@ A spot that is not covered:
 | `evaluation.selected` | The index of the selected action and its loss in chips, in big blinds and as a share of the pot at the decision. `null` without `--select`. `loss_big_blinds` is `null` without `--big-blind`. |
 | `evaluation.translations[]` | The sizes that were replaced: the place of the action in its line, or `null` for the selected action, the action as played and the action of the tree that was used. With lines on several streets the place counts through the lines of the turn and the river. |
 | `evaluation.approximate` | `true` if a size was translated. |
-| `evaluation.reference.kind` | `stored` for the solution of the pack, `safe_resolve` for a safe re-solve of the turn with the values of the pack, `live_solve` for a solve of the turn from ranges. A later version can add kinds. |
+| `evaluation.reference.kind` | `stored` for the solution of the pack, `safe_resolve` for a safe re-solve of the turn with the values of the pack, `safe_resolve_of_one_player` for a safe re-solve of the one player who takes the line of the flop, who is `evaluation.player`, and `live_solve` for a solve of the turn from ranges. A later version can add kinds. |
 | `evaluation.reference.job`, `.solver_version`, `.generated` | The name of the job, the version of the solver that made the reference, and the date of the pack. |
-| `evaluation.reference.exploitability_share` | The exploitability of the reference in the game that the frequencies and the values are of, as a share of the pot at the start of that game: the game of the flop for a stored solution, and the game from the ranges at the start of the turn for a solve of the turn of either kind. `null` if the manifest does not state it. A safe re-solve does not minimize this number: see [the numbers of a safe re-solve](#the-numbers-of-a-safe-re-solve). |
-| `evaluation.reference.re_solve_accuracy_share` | For a safe re-solve: the larger exploitability of its two solves, each in its own game with the choice to take the stored value, as a share of the pot at the start of the turn. The target is compared with it. `null` for every other kind. |
-| `evaluation.reference.iterations`, `.converged` | The iterations of a solve of the turn and whether it reached its target. For a safe re-solve they are those of the less accurate of its two solves. `null` for a stored solution. |
+| `evaluation.reference.exploitability_share` | The exploitability of the reference in the game that the frequencies and the values are of, as a share of the pot at the start of that game: the game of the flop for a stored solution, and the game from the ranges at the start of the turn for a solve of the turn of either kind. `null` if the manifest does not state it, and for a safe re-solve of one player, which has no game from the ranges. A safe re-solve does not minimize this number: see [the numbers of a safe re-solve](#the-numbers-of-a-safe-re-solve). |
+| `evaluation.reference.re_solve_accuracy_share` | For a safe re-solve: the larger exploitability of its two solves, each in its own game with the choice to take the stored value, as a share of the pot at the start of the turn. For a safe re-solve of one player: the exploitability of its one solve in that game. The target is compared with it. `null` for every other kind. |
+| `evaluation.reference.plays_on_share` | For a safe re-solve of one player: how much of the range of the other player plays on in the game of the re-solve, from 0 to 1. The values of the evaluation are values against these hands. See [a line that one player never takes](#a-line-that-one-player-never-takes). `null` for every other kind. |
+| `evaluation.reference.iterations`, `.converged` | The iterations of a solve of the turn and whether it reached its target. For a safe re-solve they are those of the less accurate of its two solves, and for a safe re-solve of one player those of its one solve. `null` for a stored solution. |
 
 ### Range
 

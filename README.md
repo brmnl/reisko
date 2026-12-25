@@ -62,10 +62,11 @@ Crates so far:
   selects spots for drills. Decisions of the turn and the river are evaluated
   against a live solve. It is a safe re-solve if the pack holds the values
   of the hands at the start of the turn, and a solve from the ranges of the
-  stored strategy if not, and every result says which. In a solve from the
-  ranges, decisions can be fixed to a declared strategy (node locking). The
-  values of the hand classes at the start of the flop are a source of
-  position values for the preflop solver.
+  stored strategy if not, and every result says which. With the values, a
+  line that the stored strategy takes with one player only is re-solved for
+  that player alone. In a solve from the ranges, decisions can be fixed to
+  a declared strategy (node locking). The values of the hand classes at the
+  start of the flop are a source of position values for the preflop solver.
 - `reisko-tree`: the betting tree of a heads-up subgame, built from bet sizes,
   stacks and rake.
 - `reisko-values`: the interface for the value of a position at the edge of

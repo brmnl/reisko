@@ -31,6 +31,7 @@ architecture decision records (ADRs) in the
 | [0021](0021-speed-targets-refer-to-a-reference-game.md) | The speed targets refer to a reference game | accepted |
 | [0022](0022-iteration-of-preflop-and-postflop.md) | Preflop and postflop are iterated by a command with packs between the rounds | proposed |
 | [0023](0023-iterations-compute-with-32-bits.md) | An iteration of the postflop solver computes with 32 bits, and a solve predicts its checks | proposed |
+| [0024](0024-a-line-of-one-player-is-re-solved-for-that-player.md) | A line that one player never takes is re-solved safely for the other player | proposed |
 
 ## Adding a record
 

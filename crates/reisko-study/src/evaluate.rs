@@ -149,14 +149,15 @@ pub enum NotCovered {
     /// not read.
     Unsupported,
     /// A live solve: no hand of a player comes to the end of the line of
-    /// the flop, so there are no ranges to solve from.
+    /// the flop, so there are no ranges to solve from. A pack with the
+    /// values at the start of the turn needs the hands of one player
+    /// only: see [`ReferenceKind::SafeResolveOfOnePlayer`].
     Unreached,
-    /// A live solve on a pack with the values at the start of the turn:
-    /// the stored strategy takes the line of the flop with one player and
-    /// never with the other. A safe re-solve for the player who takes the
-    /// line needs the range of that player and the stored values of the
-    /// other, and the pack holds both. This version does not make a
-    /// re-solve for one player alone, so the spot is not covered.
+    /// A safe re-solve of one player: the decision is one of the other
+    /// player, whom the stored strategy never brings to the turn on the
+    /// line of the flop. The pack holds no range of that player there, so
+    /// the solve has no answer for a hand of that player. See
+    /// [`ReferenceKind::SafeResolveOfOnePlayer`].
     UnreachedByOnePlayer,
     /// A live solve: the line ends the hand, or goes on where the solved
     /// streets have no decision.
@@ -302,6 +303,28 @@ pub enum ReferenceKind {
     /// times the pot of the turn, and the error of the stored numbers.
     /// See [`TurnSolve`](crate::TurnSolve).
     SafeResolve,
+    /// A safe re-solve of the turn and the river for one player alone, on
+    /// a line of the flop that the stored strategy takes with this player
+    /// and never with the other. It was made on request, from the range
+    /// of this player and the values that the pack holds for the hands of
+    /// the other player at the start of the turn.
+    ///
+    /// The strategy of this player has the guarantee of
+    /// [`ReferenceKind::SafeResolve`], with the same slack: played after
+    /// the stored strategy of the flop, it cannot be exploited more than
+    /// the stored solution, also by a player who takes the line with
+    /// hands that the stored strategy never takes it with.
+    ///
+    /// The solve answers for the decisions of this player only. The pack
+    /// holds no range of the other player on the line, so a decision of
+    /// the other player is [`NotCovered::UnreachedByOnePlayer`]. The
+    /// value of an action is that in the game of the re-solve: against
+    /// the hands with which the other player plays on there instead of
+    /// taking the stored value. It is not a value against a range of the
+    /// stored solution, which has none on this line.
+    /// [`Reference::plays_on_share`] states how much of the range of the
+    /// other player these hands are. See [`TurnSolve`](crate::TurnSolve).
+    SafeResolveOfOnePlayer,
     /// A live solve in which one or more decisions were fixed to a
     /// declared strategy. The frequencies and the values are those of
     /// play around that strategy, not of an equilibrium, and the
@@ -318,6 +341,7 @@ pub struct Reference {
     pub(crate) kind: ReferenceKind,
     pub(crate) exploitability_share: Option<f64>,
     pub(crate) re_solve_accuracy_share: Option<f64>,
+    pub(crate) plays_on_share: Option<f64>,
     /// The texts of the reference. Every evaluation of a pack or of a live
     /// solve shares them, so an evaluation stays small.
     pub(crate) origin: Arc<Origin>,
@@ -356,10 +380,15 @@ impl Reference {
     ///
     /// For a stored solution this is the game of the flop, and the number
     /// is `None` if the manifest of the pack does not state it. For a live
-    /// solve of either kind it is the game from the ranges at the start of
-    /// the turn: half of what the two players gain together, each with a
-    /// best response on the turn and the river against the strategy of
+    /// solve of both players it is the game from the ranges at the start
+    /// of the turn: half of what the two players gain together, each with
+    /// a best response on the turn and the river against the strategy of
     /// the other.
+    ///
+    /// It is `None` for a safe re-solve of one player. The other player
+    /// has no range on the line, so there is no game from the ranges. The
+    /// one number of such a solve is its accuracy:
+    /// [`Reference::re_solve_accuracy_share`].
     ///
     /// A solve from the ranges minimizes this number. A safe re-solve does
     /// not: its two strategies are solved one by one, each against a
@@ -382,14 +411,37 @@ impl Reference {
     /// player, each in its own game: the other player holds every hand of
     /// the range of the job and may end the hand for its stored value.
     /// The accuracy is the larger exploitability of the two, each in its
-    /// own game. It is what the target of the solve is compared with, and
-    /// twice this number, times the pot of the turn, is what the re-solve
-    /// can lose to the stored solution on a turn that is reached. It is
-    /// not the exploitability of the two strategies against each other:
-    /// see [`Reference::exploitability_share`].
+    /// own game. A safe re-solve of one player is one solve, and the
+    /// accuracy is its exploitability in its game. It is what the target
+    /// of the solve is compared with, and twice this number, times the
+    /// pot of the turn, is what the re-solve can lose to the stored
+    /// solution on a turn that is reached. It is not the exploitability
+    /// of the two strategies against each other: see
+    /// [`Reference::exploitability_share`].
     #[must_use]
     pub const fn re_solve_accuracy_share(&self) -> Option<f64> {
         self.re_solve_accuracy_share
+    }
+
+    /// Returns how much of the range of the other player plays on in the
+    /// game of a safe re-solve of one player, from 0 to 1, and `None` for
+    /// every other kind of reference.
+    ///
+    /// In that game the other player holds every hand of the range of the
+    /// job and chooses for each hand between its stored value and playing
+    /// the turn. The number is the weight of the hands that play, each
+    /// counted with how often it plays, as a share of the weight of all
+    /// hands that the other player can hold on the board.
+    ///
+    /// The values of an evaluation of this kind are values against these
+    /// hands. The smaller the share, the fewer hands the values rest on.
+    /// A share close to 0 says that hardly any hand of the other player
+    /// gains by taking the line against the re-solved strategy. The
+    /// values and the loss of a selected action then say little. The
+    /// frequencies are the result in every case.
+    #[must_use]
+    pub const fn plays_on_share(&self) -> Option<f64> {
+        self.plays_on_share
     }
 
     /// Returns the version of the solver that wrote the pack, or that
@@ -682,6 +734,7 @@ impl Library {
         let reference = Reference {
             kind: ReferenceKind::Stored,
             re_solve_accuracy_share: None,
+            plays_on_share: None,
             exploitability_share: info.exploitability(canonical.map(Card::id)),
             origin: Origin::new(info.solver_version(), info.generated(), self.job().name()),
         };
