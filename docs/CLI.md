@@ -421,12 +421,21 @@ error: jobs/button.json: ranges.in_position: cannot parse range token "AQx"
 error: jobs/button.json: flops[4]: the flop is the same as flops[1] after the suits are renamed: 2cKdAh
 error: jobs/button.json: solve.memory_limit: the flop 4c7dKh needs 9197776 bytes, above the limit of 9000000 bytes
 error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `storage`, `memory_limit` at line 8 column 42
+error: jobs/button.json: ranges: expected an object with named fields
 ```
+
+A message quotes a bounded part of the input. A control character in such
+a part is written as its escape sequence, such as `\u{1b}` or `\n`, so
+that a job file cannot steer the terminal that shows the message.
 
 These are rejected:
 
 - a text that is not JSON, a missing or unknown field, a value of the wrong
   type, and a file of more than 1,048,576 bytes;
+- a list or another value in place of an object: the file itself,
+  `ranges`, `rake`, `tree`, `tree.sizes` with its streets and their
+  players, `solve`, `pack` and `data` are objects with named fields, and
+  the values of a section in a list without their names are not read;
 - a `schema` that this version does not read;
 - a range that is not range notation, that does not treat all suits alike,
   or that has no hands left on a flop of the job, and two ranges of which no

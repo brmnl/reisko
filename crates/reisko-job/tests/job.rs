@@ -543,7 +543,7 @@ fn a_tree_above_the_node_limit_is_rejected() -> TestResult {
 
 #[test]
 fn texts_that_are_not_job_files_are_rejected() -> TestResult {
-    for text in ["", "not json", "[]", "null", "{", "{\"schema\": 1"] {
+    for text in ["", "not json", "[", "nul", "{", "{\"schema\": 1"] {
         assert_ne!(syntax_error(text)?, "", "{text}");
     }
 
@@ -585,7 +585,7 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         ("/pot", json!(100.5)),
         ("/pot", json!(-1)),
         ("/stack", json!(4_294_967_296_u64)),
-        ("/ranges", json!("QQ+")),
+        ("/ranges/in_position", json!(["QQ+"])),
         ("/flops", json!("some")),
         ("/flops", json!([1, 2, 3])),
         ("/flops", json!({ "list": [] })),
@@ -610,6 +610,166 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
     // A field that is written twice.
     let twice = SMALL.replacen("\"pot\": 100,", "\"pot\": 100, \"pot\": 200,", 1);
     assert!(syntax_error(&twice)?.contains("duplicate field `pot`"));
+    Ok(())
+}
+
+/// Adds the JSON pointer of every object of a value to a list, each after
+/// the object that holds it. The pointer of the value itself is empty.
+fn objects(value: &Value, pointer: &str, found: &mut Vec<String>) {
+    if let Value::Object(fields) = value {
+        found.push(pointer.to_owned());
+        for (name, field) in fields {
+            objects(field, &format!("{pointer}/{name}"), found);
+        }
+    }
+}
+
+#[test]
+fn a_list_in_place_of_an_object_is_refused_with_its_field() -> TestResult {
+    const REASON: &str = "expected an object with named fields";
+    // The values of a section in the order of its fields, without their
+    // names. A reader of structs alone takes each of these lists for the
+    // section.
+    let positional = [
+        ("/ranges", json!(["QQ+, AKs", "JJ-88, AQs"]), "ranges"),
+        ("/rake", json!([0.05, 10]), "rake"),
+        ("/tree", json!([1, true, 0.67, 1, false, null, {}]), "tree"),
+        ("/tree/sizes", json!([{}, {}, {}]), "tree.sizes"),
+        ("/tree/sizes/turn", json!([{}, {}]), "tree.sizes.turn"),
+        (
+            "/tree/sizes/river/in_position",
+            json!([[0.5], []]),
+            "tree.sizes.river.in_position",
+        ),
+        (
+            "/solve",
+            json!([0.01, 100, "full", 1_073_741_824_u64]),
+            "solve",
+        ),
+        ("/pack", json!([16, 16, false]), "pack"),
+        ("/data", json!(["CC-BY-4.0", "Example Lab"]), "data"),
+    ];
+    for (pointer, list, expected) in positional {
+        let (field, reason) = field_error(&small_with(pointer, list)?)?;
+        assert_eq!((field.as_str(), reason.as_str()), (expected, REASON));
+    }
+    let message = Job::parse(&small_with("/ranges", json!(["QQ+", "JJ"]))?)
+        .err()
+        .ok_or("a list was read as the ranges")?
+        .to_string();
+    assert_eq!(message, format!("ranges: {REASON}"));
+
+    // Every object of the full job: the file, its sections, the sizes, the
+    // three streets and the two players of each. In its place, the list of
+    // its values, an empty list and a value that is neither are refused
+    // with the path of the field.
+    let full = Job::parse(SMALL)?.to_json();
+    let whole: Value = serde_json::from_str(&full)?;
+    let mut pointers = Vec::new();
+    objects(&whole, "", &mut pointers);
+    assert_eq!(pointers.len(), 17, "{pointers:?}");
+    for pointer in &pointers {
+        let fields = whole.pointer(pointer).and_then(Value::as_object);
+        let values: Vec<Value> = fields.ok_or("an object")?.values().cloned().collect();
+        let expected = match pointer.strip_prefix('/') {
+            Some(path) => path.replace('/', "."),
+            None => String::from("the file"),
+        };
+        for value in [json!(values), json!([]), json!(null), json!(7), json!("x")] {
+            let text = with(&full, pointer, value.clone())?;
+            let (field, reason) =
+                field_error(&text).map_err(|error| format!("{pointer} = {value}: {error}"))?;
+            assert_eq!((field, reason.as_str()), (expected.clone(), REASON));
+        }
+        // The object itself is taken, with its fields or without them
+        // where every field has a default.
+        let text = with(&full, pointer, json!(fields))?;
+        assert_eq!(Job::parse(&text)?, Job::parse(SMALL)?, "{pointer}");
+    }
+    for pointer in pointers.iter().filter(|pointer| {
+        pointer.starts_with("/tree") || ["/rake", "/solve", "/pack"].contains(&pointer.as_str())
+    }) {
+        Job::parse(&small_with(pointer, json!({}))?)?;
+    }
+    // A list where a job file has one stays a list.
+    assert_eq!(Job::parse(&full)?.flops().len(), 3);
+    assert_eq!(JOB_SCHEMA, 1);
+    Ok(())
+}
+
+#[test]
+fn control_characters_of_the_input_are_written_as_escapes() -> TestResult {
+    // An escape sequence that colors a terminal, a bell, a line break and
+    // the control sequence introducer of the second control block.
+    let steering = "\u{1b}[31mred\u{7}\n\u{9b}";
+    assert_eq!(
+        steering
+            .chars()
+            .filter(|letter| letter.is_control())
+            .count(),
+        4
+    );
+    let quoted = [
+        // The name of an unknown field, at each level.
+        small_with(&format!("/{steering}"), json!(1))?,
+        small_with(&format!("/ranges/{steering}"), json!("QQ+"))?,
+        small_with(&format!("/rake/{steering}"), json!(1))?,
+        small_with(&format!("/tree/{steering}"), json!(1))?,
+        small_with(&format!("/tree/sizes/{steering}"), json!(1))?,
+        small_with(&format!("/tree/sizes/flop/{steering}"), json!(1))?,
+        small_with(
+            &format!("/tree/sizes/flop/in_position/{steering}"),
+            json!(1),
+        )?,
+        small_with(&format!("/solve/{steering}"), json!(1))?,
+        small_with(&format!("/pack/{steering}"), json!(1))?,
+        small_with(&format!("/data/{steering}"), json!(1))?,
+        // A value that is one of a few names.
+        small_with("/solve/storage", json!(steering))?,
+        small_with("/tree/previous_aggressor", json!(steering))?,
+        small_with("/flops", json!(steering))?,
+        // A text of the wrong type and texts that are checked.
+        small_with("/pot", json!(steering))?,
+        small_with("/schema", json!([steering]))?,
+        small_with("/name", json!(steering))?,
+        small_with("/description", json!(steering))?,
+        small_with("/data/license", json!(steering))?,
+        small_with("/data/generated_by", json!(steering))?,
+        small_with("/ranges/out_of_position", json!(steering))?,
+        small_with("/ranges/in_position", json!(format!("QQ+, {steering}")))?,
+        small_with("/flops/0", json!(steering))?,
+        small_with("/flops/1", json!("Ks\u{1b}7d4c"))?,
+    ];
+    for text in &quoted {
+        let error = Job::parse(text).err().ok_or("the job was accepted")?;
+        let message = error.to_string();
+        assert!(!message.chars().any(char::is_control), "{message:?}");
+    }
+
+    // The escapes are those of a text of Rust, and the rest of the message
+    // is as before.
+    let message = syntax_error(&small_with("/\u{1b}[31mpott", json!(1))?)?;
+    assert!(
+        message.starts_with("unknown field `\\u{1b}[31mpott`, expected one of `schema`, "),
+        "{message}"
+    );
+    let message = syntax_error(&small_with("/solve/storage", json!("a\nb\tc\u{9b}"))?)?;
+    assert!(
+        message.starts_with("unknown variant `a\\nb\\tc\\u{9b}`, expected `full` or `compact`"),
+        "{message}"
+    );
+    let message = syntax_error(&small_with("/pott", json!(1))?)?;
+    assert!(message.starts_with("unknown field `pott`, expected one of `schema`, "));
+
+    // A long name of control characters is cut, also after its escapes.
+    let text = small_with(&format!("/{}", "\u{7}".repeat(10_000)), json!(1))?;
+    let message = syntax_error(&text)?;
+    assert_eq!(message.chars().count(), 200);
+    assert!(
+        message.starts_with("unknown field `\\u{7}\\u{7}"),
+        "{message}"
+    );
+    assert!(!message.chars().any(char::is_control));
     Ok(())
 }
 
