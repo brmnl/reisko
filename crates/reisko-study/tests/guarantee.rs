@@ -837,10 +837,12 @@ fn a_safe_re_solve_states_each_of_its_numbers_under_a_true_name() -> TestResult 
         safe.solver().exploitability_share().to_bits()
     );
     assert_eq!(bits(safe.gains()), bits(safe.solver().gains()));
-    // On this rough pack it is 0.6 percent of the pot, where the accuracy
+    // On this rough pack it is 0.7 percent of the pot, where the accuracy
     // is 0.002 percent: the two strategies are safe, and they are not
-    // best responses to each other.
-    assert!((played - 0.006_4).abs() < 0.000_5, "{played}");
+    // best responses to each other. No target holds this number in place:
+    // it depends on which of their equilibria the two solves end at, so a
+    // change of the rounding of the solver moves it.
+    assert!((played - 0.007_3).abs() < 0.000_5, "{played}");
     assert!(played > 100.0 * accuracy);
 
     // The values are those of the game from the ranges, and they sum to
@@ -998,12 +1000,15 @@ fn turns_at_the_default_target_stay_within_the_slack_of_the_guarantee() -> TestR
 /// against the re-solved player out of position and then in position.
 type Recorded = (Settings, f64, [f64; 2], [f64; 2]);
 
-/// The table of decision record 0020.
+/// The table of decision record 0020, measured again with the solver of
+/// today. The record states the numbers of its day. They move with every
+/// change of the rounding of the solver, because the solves of the turn end
+/// at other equilibria of their games.
 const RECORDED: [Recorded; 4] = [
-    (ROUGH, 0.003, [0.302, 0.186], [-0.138, -0.551]),
-    (ROUGH, 0.000_02, [-0.145, -0.088], [-0.478, -0.559]),
-    (DEFAULT, 0.003, [0.573, 0.329], [0.228, 0.131]),
-    (DEFAULT, 0.000_02, [-0.003, -0.009], [-0.107, 0.124]),
+    (ROUGH, 0.003, [0.331, 0.215], [-0.082, -0.526]),
+    (ROUGH, 0.000_02, [-0.107, -0.088], [-0.482, -0.510]),
+    (DEFAULT, 0.003, [0.553, 0.368], [0.185, 0.130]),
+    (DEFAULT, 0.000_02, [-0.018, -0.013], [0.157, 0.092]),
 ];
 
 #[test]
@@ -1041,10 +1046,10 @@ fn the_change_over_all_turns_is_as_recorded() -> TestResult {
             assert!(found.iter().all(|change| *change <= allowed), "{found:?}");
         }
     }
-    // The stored solutions: 1.18 chips after 40 iterations, and 0.23
+    // The stored solutions: 1.15 chips after 40 iterations, and 0.23
     // chips at the default target of a job.
     let rough = solved_again(&open_pack("all", ROUGH)?)?.exploitability();
     let default = solved_again(&open_pack("all", DEFAULT)?)?.exploitability();
-    assert!((rough - 1.183).abs() < 0.001 && (default - 0.229).abs() < 0.001);
+    assert!((rough - 1.153).abs() < 0.001 && (default - 0.230).abs() < 0.001);
     Ok(())
 }

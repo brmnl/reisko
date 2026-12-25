@@ -211,6 +211,29 @@ proptest! {
     }
 
     #[test]
+    fn the_players_take_turns_and_no_card_is_dealt_after_the_river(config in config()) {
+        // The postflop solver relies on both for the folds that it does
+        // not visit.
+        let Some(tree) = build(&config).unwrap() else { return Ok(()); };
+        for node in tree.nodes() {
+            let NodeKind::Decision { player, children, .. } = node.kind() else { continue; };
+            for &child in children {
+                let below = &tree.nodes()[child];
+                match below.kind() {
+                    NodeKind::Decision { player: next, .. } => {
+                        prop_assert_eq!(*next, player.opponent());
+                        prop_assert_eq!(below.street(), node.street());
+                    }
+                    NodeKind::Chance { .. } => {
+                        prop_assert!(node.street() != Street::River);
+                    }
+                    NodeKind::Fold { .. } | NodeKind::Showdown => {}
+                }
+            }
+        }
+    }
+
+    #[test]
     fn actions_are_legal_and_in_the_documented_order(config in config()) {
         let Some(tree) = build(&config).unwrap() else { return Ok(()); };
         let stack = config.effective_stack();

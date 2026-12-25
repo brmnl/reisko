@@ -104,9 +104,10 @@ fn largest_strategy_difference(one: &Solver, other: &Solver) -> f64 {
 
 /// Returns the largest difference between the strategy of a hand and the
 /// strategy of its mirror image, in which diamonds and clubs are swapped.
-/// It covers every decision before the river and every hand that can be
-/// held. The swap must be a symmetry of the subgame.
-fn largest_mirror_difference(solver: &Solver) -> Option<f64> {
+/// It covers every decision before the river, and those of the river too
+/// if `rivers` is set, and every hand that can be held. The swap must be a
+/// symmetry of the subgame.
+fn largest_mirror_difference_on(solver: &Solver, rivers: bool) -> Option<f64> {
     let mirror = |card: Card| match card.suit() {
         Suit::Diamonds => Card::new(card.rank(), Suit::Clubs),
         Suit::Clubs => Card::new(card.rank(), Suit::Diamonds),
@@ -120,7 +121,7 @@ fn largest_mirror_difference(solver: &Solver) -> Option<f64> {
             continue;
         };
         let depth = tree_node.street().index() - start.index();
-        if tree_node.street() == Street::River {
+        if tree_node.street() == Street::River && !rivers {
             continue;
         }
         let hands = subgame.hands(*player);
@@ -142,6 +143,13 @@ fn largest_mirror_difference(solver: &Solver) -> Option<f64> {
         }
     }
     Some(largest)
+}
+
+/// Returns the largest difference between the strategy of a hand and the
+/// strategy of its mirror image before the river. See
+/// [`largest_mirror_difference_on`].
+fn largest_mirror_difference(solver: &Solver) -> Option<f64> {
+    largest_mirror_difference_on(solver, false)
 }
 
 #[test]
@@ -383,14 +391,29 @@ fn equivalent_hands_stay_exactly_alike() {
     // On three spades, a hand and its mirror image with diamonds and clubs
     // swapped are in the same situation on the flop. With isomorphism they
     // have the same strategy bit for bit, after any number of iterations.
-    // Without it, rounding lets the two drift apart.
+    // Without it, rounding lets the two drift apart. That takes a while:
+    // after 20 iterations the two are still alike, and after 40 they
+    // differ in their last bits.
     let [mut with, mut without] = solve_both("Ks 7s 4s", 0).unwrap();
     assert_eq!(largest_mirror_difference(&with), Some(0.0));
     assert_eq!(largest_mirror_difference(&without), Some(0.0));
-    with.run(12);
-    without.run(12);
+    with.run(40);
+    without.run(40);
     assert_eq!(largest_mirror_difference(&with), Some(0.0));
-    assert!(largest_mirror_difference(&without).unwrap() > 1e-6);
+    assert!(largest_mirror_difference(&without).unwrap() > 0.0);
+}
+
+#[test]
+fn equivalent_hands_stay_exactly_alike_on_the_river() {
+    // Wide ranges on a turn where diamonds and clubs are alike. Many hands
+    // of the other player share a card with a hand, so the sums of their
+    // reach are rounded differently for a hand and its mirror image.
+    let wide = notation("22+, A2s+, K9s+, QTs+, JTs, A9o+, KTo+");
+    let subgame = subgame("Ks 7s 4s 2h", &wide, &wide, one_bet).unwrap();
+    assert_eq!(subgame.symmetry_count(), 2);
+    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(4);
+    solver.run(30);
+    assert_eq!(largest_mirror_difference_on(&solver, true), Some(0.0));
 }
 
 #[test]

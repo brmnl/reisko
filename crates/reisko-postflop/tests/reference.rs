@@ -266,10 +266,10 @@ fn the_ranges_of_the_turn_are_parts_of_the_ranges_of_the_flop() {
     let [flop_out, flop_in] = ReferenceSubgame::Flop.ranges().unwrap();
     let [turn_out, turn_in] = ReferenceSubgame::Turn.ranges().unwrap();
     // The hands and the total weight of each range, in units of 1/65,535:
-    // 288.41 and 344.01 hands.
+    // 288.39 and 343.19 hands.
     let pinned = [
-        (flop_out, turn_out, 412, 18_900_917.0),
-        (flop_in, turn_in, 518, 22_544_967.0),
+        (flop_out, turn_out, 412, 18_899_670.0),
+        (flop_in, turn_in, 518, 22_491_055.0),
     ];
     for (flop, turn, hands, units) in pinned {
         assert_eq!(turn.len(), hands);
