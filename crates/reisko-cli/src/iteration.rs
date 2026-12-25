@@ -1343,6 +1343,19 @@ mod tests {
                 "\"postflop\": { \"solve\": [0.01] }, \"flops\"",
                 "postflop.solve",
             ),
+            // Inside the template of the jobs, the reader of job files
+            // refuses a list.
+            (
+                "\"flops\"",
+                "\"postflop\": { \"tree\": { \"sizes\": [] } }, \"flops\"",
+                "postflop.tree.sizes",
+            ),
+            (
+                "\"flops\"",
+                "\"postflop\": { \"tree\": { \"sizes\": { \"turn\": { \"in_position\": [[0.5], \
+                 []] } } } }, \"flops\"",
+                "postflop.tree.sizes.turn.in_position",
+            ),
         ] {
             let text = SMALL.replace(from, to);
             assert_ne!(text, SMALL, "{from}");
