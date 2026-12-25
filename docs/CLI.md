@@ -2334,25 +2334,25 @@ with three significant digits, and the JSON has the full numbers.
 machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
 reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
 reference-river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 57 nodes, 0.2 MiB of stored values
-  solved to 0.283 percent of the pot in 250 iterations and 0.0599 s, 0.000240 s per iteration with its checks
-  peak memory of the process so far: 6.2 MiB
+  solved to 0.283 percent of the pot in 250 iterations and 0.0807 s, 0.000323 s per iteration with its checks
+  peak memory of the process so far: 6.4 MiB
 reference-turn: board Ks7d4c3h, pot 914 and 9568 behind, 412 and 518 hands, 270 nodes, 39.9 MiB of stored values
-  0.0592 s per iteration and 0.0706 s per check of the exploitability, from 2 iterations
+  0.0844 s per iteration and 0.110 s per check of the exploitability, from 2 iterations
   peak memory of the process so far: 48.0 MiB
 reference-flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 2106 nodes, 14.35 GiB of stored values
   not run: the solve needs 15405382840 bytes, above the memory limit of 1073741824 bytes
 reference-flop-no-raises: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 234 nodes, 1.40 GiB of stored values
   not run: the solve needs 1498135976 bytes, above the memory limit of 1073741824 bytes
 river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
-  solved to 0.293 percent of the pot in 300 iterations and 0.251 s, 0.000836 s per iteration with its checks
+  solved to 0.293 percent of the pot in 300 iterations and 0.509 s, 0.00170 s per iteration with its checks
   peak memory of the process so far: 48.0 MiB
 turn: board Ks7d4c3h, pot 550 and 9750 behind, 429 and 518 hands, 1716 nodes, 255.4 MiB of stored values
-  0.328 s per iteration and 0.353 s per check of the exploitability, from 2 iterations
-  peak memory of the process so far: 289.0 MiB
+  0.628 s per iteration and 0.731 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 286.5 MiB
 flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
   not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
-lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 142 microseconds
-  21.7 microseconds per lookup of frequencies and 21.7 of values, from 2000 lookups each
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 227 microseconds
+  51.4 microseconds per lookup of frequencies and 31.7 of values, from 2000 lookups each
 ```
 
 This run was on a machine that did much other work. It is here for the form
@@ -3418,8 +3418,8 @@ The kind is `decision_report`. The kind `report` is that of the
         "iterations": 300,
         "converged": true,
         "exploitability_share": 0.00293,
-        "seconds": 1.02,
-        "seconds_per_iteration": 0.0033
+        "seconds": 0.423,
+        "seconds_per_iteration": 0.00141
       },
       "peak_memory_bytes": 9121792
     }

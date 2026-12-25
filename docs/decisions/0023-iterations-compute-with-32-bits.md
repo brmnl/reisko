@@ -38,8 +38,11 @@ solver before.
   eight hands at a time. Measured with the two options above: 36 percent.
   Results move.
 - **Predicted checks of the exploitability** in place of a check every 10
-  iterations. Measured: 4 or 5 checks instead of 15 to 20 on the turn.
-  The iterations are the same, and a solve can end at another one.
+  iterations. Measured for the decision, with a check wherever the last one
+  predicts the target: 4 or 5 checks instead of 15 to 20 on the turn. The
+  iterations are the same, and a solve can end at another one. The review
+  of the first build found solves that ended far later, so the schedule
+  that was built is bounded and makes 9 and 12 checks. See below.
 - **Hands of low weight left out of a live solve.** Measured: 10 percent at
   a threshold of 0.01. It changes what a live solve returns for these
   hands.
@@ -102,14 +105,36 @@ iteration are the same for every threshold from zero to a thousandth.
 
 ### When the exploitability is checked
 
-- With the default options a solve checks at its start, after 10
-  iterations, and then where the last check predicts the target: after a
-  check at iteration `t` that finds an exploitability `e`, at
-  `t * sqrt(e / target)`, rounded up to a multiple of 10 and at least 10
-  iterations later. The rule assumes that the exploitability falls no faster
-  than with the square of the iterations.
+- With the default options a solve checks at some of the multiples of 10
+  iterations. It checks at its start. After a check at iteration `t` that
+  finds an exploitability `e`, the next check is
+  - 10 iterations later, if `e` is at most two and a half times the target;
+  - else half the way to `t * sqrt(e / target)`, the iteration at which the
+    target is reached if the exploitability falls with the square of the
+    iterations, rounded up to a multiple of 10;
+  - and never more than `t` iterations later.
+
+  `t` counts from the start of the solve or from the last lock or unlock of
+  a decision.
 - `SolveOptions::with_check_interval` keeps the check at every multiple of
   an interval.
+- **What the schedule promises against a check every 10 iterations.** A
+  solve never ends earlier. It ends at the same iteration if the
+  exploitability falls no faster than with the square of the iterations.
+  However fast it falls, the solve ends less than twice as late if the
+  exploitability stays at or below the target once it is there. There is no
+  bound for an exploitability that is at or below the target at one multiple
+  of 10 iterations and above it again at the next. Tests hold the first two
+  statements on curves.
+- **Why not the whole way to the prediction.** The first build went there
+  and counted all iterations of the solver. After a lock it ran hundreds of
+  iterations past the target, and toward tight targets on small games it
+  ended up to twice as late, or at the iteration limit. Half the way, the
+  cap and the count from the lock bound this. With checks 10 iterations
+  apart only within twice the target, 1 of 312 solves of the 64-bit solver
+  still ended 100 iterations late, at 1,160 for 1,060: its exploitability
+  went up and down between one and two and a half times the target. So the
+  checks are 10 iterations apart within two and a half times the target.
 - The key of a live solve states the schedule, because the two can end at
   different iterations. The key of the default options changed.
 - A solve that the caller stops and continues ends where a solve without
@@ -118,16 +143,36 @@ iteration are the same for every threshold from zero to a thousandth.
 - The two solves of a safe re-solve take turns and still check every 10
   iterations.
 
+### The version that stored data records
+
+- `reisko-postflop` has a revision of its results, `RESULTS_REVISION`. Every
+  change that alters what a solve gives raises it: a strategy, a value, an
+  exploitability or the iteration at which some solve ends.
+- A pack, its report and a work directory record the version of the tool
+  and the revision, such as `0.1.0+results.3`. `verify` solves a flop again
+  only with the solver that the pack records, and `resume` finishes a job
+  only with the solver that started it.
+- The three steps of this decision raised the revision to 1, 2 and 3: the
+  predicted checks, the sums of the folds and the 32 bits. A pack of
+  `0.1.0` is a pack of another solver.
+- The version of the workspace is left to the release tooling. The revision
+  is a constant of the solver, and a test beside the pinned digests of
+  `tests/pinned.rs` states the revision that the digests belong to.
+
 ### Consequences
 
-- Good: the turn of the reference game to 0.5 percent takes 7.1 s on one
-  thread instead of 11.9 s, with the same 140 iterations: a factor of 1.4
-  above its goal instead of 2.4. An iteration takes 48 ms instead of 76 ms,
-  and a solve makes 4 checks of 70 ms instead of 15. The river of the
-  reference game takes 0.054 s instead of 0.095 s, and the flop without
-  raises 127 s on four busy cores instead of 206 s. The
+- Good: the turn of the reference game to 0.5 percent takes 6.8 s of
+  processor time on one thread instead of 11.7 s, with the same 140
+  iterations: a factor of 1.4 above its goal instead of 2.3. By the clock of
+  the busy machine it took 7.4 s instead of 12.4 s. An iteration takes 44 ms
+  instead of 73 ms, and a solve makes 9 checks of 70 ms instead of 15. The
+  river of the reference game takes 0.053 s instead of 0.095 s, and the flop
+  without raises 158 s on four busy cores instead of 253 s. The
   [benchmarks](../BENCHMARKS.md#32-bits-sums-of-folds-and-predicted-checks)
   have the conditions.
+- Bad: the predicted checks save less than the measurement for the decision
+  found. The bounded schedule leaves out 6 of the 15 checks of the turn,
+  0.4 s. The schedule of the measurement left out 11.
 - Good: the working memory of an iteration is half as large. It was small
   before: the peak memory of a solve is its stored values.
 - Bad: **results differ from those of earlier versions.** Measured on the
@@ -135,13 +180,23 @@ iteration are the same for every threshold from zero to a thousandth.
   before, on the same game: the exploitability is 0.480 percent of the pot for
   0.494. The frequency of an action that a hand takes with a weight of 0.01
   or more moves by 0.012 on average and by 0.77 at most, and on the turn
-  itself by 0.06 at most. The value of a hand moves by 4.3 chips at most.
-  Ten more iterations of the solver before move a frequency by 0.006 on
-  average and by 0.32 at most, and a value by 9.9 chips. So a frequency
-  moves about twice as far as ten more iterations move it. On the river of
-  the reference game after 240 iterations the exploitability is 0.300
-  percent for 0.293, and a frequency moves by 0.004 on average and by 0.19
-  at most.
+  itself by 0.06 at most. Where almost no reach arrives a frequency moves by
+  up to 0.995. The value of a hand moves by 5.05 chips at most, and by 4.30
+  among the hands with a weight of 0.01 or more. Ten more iterations of the
+  solver before move a frequency by 0.006 on average, by 0.32 at most with
+  that weight and by 0.66 without it, and a value by 9.9 chips. So on
+  average a frequency moves about twice as far as ten more iterations move
+  it. On the river of the reference game after 240 iterations the
+  exploitability is 0.300 percent for 0.293, and a frequency moves by 0.004
+  on average and by 0.19 at most.
+- Bad: **single numbers of stored data move much further at decisions that
+  are rarely reached.** Measured on the packs of `docs/jobs/example.json`
+  from both solvers, on the flop that both solve in 90 iterations: a
+  frequency moves by 0.207 and the value of an action by 24.5 chips of a pot
+  of 100. Both are at the decision after a check and an all-in, which every
+  hand takes with a frequency of 0.0001 to 0.0011. At the other decisions of
+  that flop a frequency moves by 0.030 at most. Both packs meet their target
+  of 0.3 percent of the pot.
 - Bad: the pinned results of `reisko-postflop` and the stored turn ranges of
   the reference game were set anew, twice: once for the sums of the folds
   and once for the 32 bits. The river of the reference game needs 250
@@ -155,30 +210,44 @@ iteration are the same for every threshold from zero to a thousandth.
 
   | Stored solution of the flop | Target of the solves of the turn | Safe re-solve | Solve from ranges |
   |---|---|---|---|
-  | 40 iterations, exploitability 1.18 chips | 0.3 percent | +0.251 and +0.246 | -0.231 and -0.536 |
-  | 40 iterations, exploitability 1.18 chips | 0.002 percent | -0.149 and -0.074 | -0.527 and -0.600 |
-  | Default target of a job, exploitability 0.22 chips | 0.3 percent | +0.546 and +0.350 | +0.217 and +0.147 |
-  | Default target of a job, exploitability 0.22 chips | 0.002 percent | -0.008 and -0.010 | -0.099 and +0.107 |
+  | 40 iterations, exploitability 1.18 chips | 0.3 percent | +0.251 and +0.246 | -0.229 and -0.539 |
+  | 40 iterations, exploitability 1.18 chips | 0.002 percent | -0.149 and -0.074 | -0.526 and -0.600 |
+  | Default target of a job, exploitability 0.22 chips | 0.3 percent | +0.546 and +0.350 | +0.218 and +0.147 |
+  | Default target of a job, exploitability 0.22 chips | 0.002 percent | -0.008 and -0.010 | -0.100 and +0.108 |
 
   What the record concludes from its table holds for these numbers too.
 - Bad: a solve with predicted checks can end later than with a check every
-  10 iterations, when the exploitability falls faster than the rule
-  assumes. Measured on twelve games with the solver before this decision,
-  74 solves to targets from 0.5 to 0.01 percent: none of the three games
-  with the ranges of the reference game ended later. Of 40 solves of eight smaller games to 0.1
-  percent or tighter, 15 ended later, by 10 to 60 iterations, the worst at
-  480 iterations for 420. To 0.5 and 0.3 percent, 1 of 24 solves ended 10
-  iterations later. A fourth root in place of the square root ended late in
-  1 of the 74 solves and needs about twice the checks.
-- Bad: 32 bits carry 7 digits. A value of a hand is a sum over hundreds of
-  hands of products of chips and reach, and the regret of an action is a
-  difference of two such values. To 0.1 percent of the pot the turn of the
-  reference game needs the same 380 iterations as before, and after 1,000
-  iterations the river is at 0.034 percent with both. An accuracy below
-  0.03 percent was not measured.
+  10 iterations: by less than twice if the exploitability stays at or below
+  the target once it is there, and without a bound if it does not. Measured
+  with this solver on 19 games, 7 of them also after a lock, to targets from
+  1 percent to 0.0001 percent of the pot: the rule, applied to the
+  exploitability of 311 solves at every multiple of 10 iterations, ends
+  every one where a check every 10 iterations ends it. The
+  [benchmarks](../BENCHMARKS.md#checks-of-the-exploitability) have the
+  games.
+- Bad: **32 bits put a floor under the exploitability of a solve.** 32
+  bits carry 7 digits. A value of a hand is a sum over hundreds of hands of
+  products of chips and reach, and the regret of an action is a difference
+  of two such values. Measured against the solver before on 19 games: on a
+  turn on four spades with 14 and 10 hands the exploitability is lowest
+  after 8,240 iterations, at 0.00019 percent of the pot, and rises to
+  0.00034 percent after 20,000, where 64 bits are at 0.000055 percent. A
+  river with 96 and 85 hands is at 0.00004 percent after 20,000 iterations
+  with 32 bits and at 0.00003 with 64. Of 198 targets from 1 percent to
+  0.002 percent that 64 bits reach within the limits of these games, 32
+  bits reach 197. Where both take 100 iterations or more, 32 bits take 0.70
+  to 1.50 times the iterations, and as many in the median. The one target
+  that is left is 0.002 percent on a turn with about 100 hands a player,
+  where 64 bits take 2,980 of 3,000 iterations. To 0.1
+  percent of the pot the turn of the reference game needs the same 380
+  iterations as before, and after 1,000 iterations the river is at 0.034
+  percent with both. **A solve to a target below the floor of its game runs
+  to its iteration limit and reports `converged: false`. Nothing else tells
+  the caller.** The [benchmarks](../BENCHMARKS.md#where-32-bits-stop) have
+  the table.
 - Bad: a reach below the smallest 32-bit number counts as no reach in an
   iteration: a hand whose weight is more than 44 powers of ten below the
   largest weight of its range, or a product of such small shares. Such a hand still
   has its exact value in the best response.
-- Not measured: four threads, compact storage, a flop in time, and
-  processors other than the one of the benchmarks page.
+- Not measured: the time of a solve with compact storage, an idle machine,
+  and processors other than the one of the benchmarks page.
