@@ -45,9 +45,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Creates the tag and the GitHub release when a release pull request has
-  # been merged. It does nothing for other commits.
+  # been merged.
   #
-  # Disabled until the repository variable RELEASE_ENABLED is "true".
+  # Disabled until the repository variable RELEASE_ENABLED is "true". On a
+  # push it starts only for a commit whose message begins with
+  # "chore: release", the title of a release pull request. The job waits for
+  # an approval in the environment, so other commits must not start it.
   #
   # Publishing to crates.io uses trusted publishing, so no registry token is
   # stored. It is a separate switch: the repository variable CRATES_IO_PUBLISH
@@ -55,7 +58,10 @@ jobs:
   # hand first, because trusted publishing needs an existing crate.
   release:
     name: Release
-    if: vars.RELEASE_ENABLED == 'true'
+    if: >-
+      vars.RELEASE_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+      startsWith(github.event.head_commit.message, 'chore: release'))
     runs-on: ubuntu-26.04
     environment: release
     permissions:

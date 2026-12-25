@@ -234,6 +234,10 @@ pub struct Solver {
     /// what it found, in chips. The next check is predicted from it. See
     /// [`Solver::solve`].
     pub(crate) checked: Option<(u64, f64)>,
+    /// The iteration from which the schedule of the predicted checks
+    /// counts: that of the last lock or unlock of a decision, or 0. A
+    /// remembered check from before it predicts nothing.
+    pub(crate) check_origin: u64,
 }
 
 impl Solver {
@@ -331,6 +335,7 @@ impl Solver {
             pending: None,
             locked: BTreeSet::new(),
             checked: None,
+            check_origin: 0,
         }
     }
 
@@ -881,8 +886,7 @@ impl Solver {
             }
         });
         self.locked.insert((node, context));
-        // The game has changed, so the last check predicts nothing.
-        self.checked = None;
+        self.restart_checks();
         Ok(())
     }
 
@@ -920,10 +924,17 @@ impl Solver {
             .decision_at(node, dealt)
             .is_some_and(|(.., context)| self.locked.remove(&(node, context)));
         if unlocked {
-            // The game has changed, so the last check predicts nothing.
-            self.checked = None;
+            self.restart_checks();
         }
         unlocked
+    }
+
+    /// Lets the schedule of the predicted checks count its iterations from
+    /// here. The game has changed, so the exploitability starts from
+    /// another level. A check from before this iteration predicts nothing
+    /// then: the next check is at the next multiple of 10.
+    fn restart_checks(&mut self) {
+        self.check_origin = self.iterations;
     }
 
     /// Returns `true` if the strategy of a decision node on a board is

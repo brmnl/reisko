@@ -23,15 +23,27 @@ The minimum supported Rust version is raised only in a minor release.
    result of the semver check. The workflow runs on every push to `main` when
    the repository variable `RELEASE_PR_ENABLED` is `true`, and it can be
    started by hand under Actions at any time.
-2. **Checks.** Pull requests opened by a workflow do not start CI. Close and
-   reopen the release pull request once to run the checks.
-3. **Review.** Read the changelog section. Changes that alter solver results
-   must be called out. Edit the section by pushing to the pull request branch.
-4. **Merge.** The maintainer approves and squash merges the pull request.
-5. **Tag and release.** After the merge, the `Release` workflow creates the
-   tag `vX.Y.Z` and a GitHub release with the changelog section as its text.
-   This needs the repository variable `RELEASE_ENABLED` set to `true`.
-6. **Milestone.** Close the milestone of the release.
+2. **Author.** The workflow opens the pull request as GitHub's bot, and a
+   squash merge would name the bot as author of the commit on `main`. Open
+   the same change again from the maintainer's account, as one commit on a
+   branch whose name starts with `release-plz-`, and close the pull request
+   of the workflow. The tool takes a merged pull request as a release by
+   this start of the branch name. Write the text of the new pull request by
+   hand, because it becomes the commit message.
+3. **Checks.** A push from an account starts CI. Pull requests opened by a
+   workflow do not: close and reopen one to run the checks on it.
+4. **Review.** Read the changelog section and compare it with
+   `git log vA.B.C..main`, the commits since the last release: the tool has
+   left commits out before. Changes that alter solver results must be called
+   out. Edit the section by pushing to the pull request branch.
+5. **Merge.** The title of the pull request stays `chore: release vX.Y.Z`:
+   the release job starts only for a commit with this start of its message.
+   Set the repository variable `RELEASE_ENABLED` to `true`. The maintainer
+   approves and squash merges the pull request.
+6. **Tag and release.** After the merge, the `Release` workflow waits for an
+   approval in the environment `release`. Then it creates the tag `vX.Y.Z`
+   and a GitHub release with the changelog section as its text.
+7. **Milestone.** Close the milestone of the release.
 
 To preview a release without touching GitHub, run `release-plz update` in a
 scratch clone. It writes the version and the changelog section to the working
@@ -60,8 +72,9 @@ These settings are made by the maintainer.
 
 - Allow GitHub Actions to create pull requests, under Settings, Actions,
   General, Workflow permissions.
-- Set the repository variables `RELEASE_PR_ENABLED` and `RELEASE_ENABLED` to
-  `true`.
+- Set the repository variable `RELEASE_PR_ENABLED` to `true` to get the
+  release pull request on every push. Without it the workflow is started by
+  hand. `RELEASE_ENABLED` is set for a release, see the steps.
 - Create the `release` environment and protect it with required reviewers.
 
 ## Publishing to crates.io

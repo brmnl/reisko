@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TestResult, directory, generate, job_with_a_miss, list, number, reisko_args,
-    restated, result, with_suffix, with_unknown_encoding,
+    restated, result, solver_version, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::Card;
 use reisko_reader::PackReader;
@@ -108,7 +108,7 @@ fn verify_accepts_a_generated_pack() -> TestResult {
     let lines: Vec<&str> = text.stdout.lines().collect();
     assert_eq!(lines[0], format!("pack: {path}"));
     let bytes = fs::metadata(&pack)?.len();
-    let version = env!("CARGO_PKG_VERSION");
+    let version = solver_version();
     let structure = format!(
         "structure: {bytes} bytes, format 1, 24 blocks of 3 flops; solver {version}, generated \
          2026-12-23"
@@ -555,8 +555,34 @@ fn verify_checks_the_blocks_and_the_job() -> TestResult {
             .ends_with("give --sample 0 to leave this check out")
     );
 
+    // A pack of the same version of the tool and of a solver with other
+    // results: its manifest names the version of the tool alone, as the
+    // tool wrote it before the revision of the results was part of it. The
+    // only problem is that it cannot be solved again, and the message
+    // names both solvers. The pack itself is sound.
+    let tool = env!("CARGO_PKG_VERSION");
+    assert_ne!(solver_version(), tool);
+    let before = restated(&fixture.info, tool, DATE);
+    let path = fixture.write("before", &rebuilt(&fixture.bytes, &before, keep)?, None)?;
+    assert_eq!(verify(&path, "--sample 0")?.0.status, Some(0));
+    let (run, value) = verify(&path, "--all")?;
+    assert_eq!(run.status, Some(1));
+    let found = problems(&value)?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "accuracy");
+    assert_eq!(
+        found[0].2,
+        format!(
+            "the pack was written by version {tool} and this is version {}, which may solve to \
+             other numbers; check the pack with the version that wrote it, or give --sample 0 \
+             to leave this check out",
+            solver_version()
+        )
+    );
+    assert!(!run.stderr.contains("solving the flop again"), "{run:?}");
+
     // A pack whose settings are not a job.
-    let other = PackInfo::new(env!("CARGO_PKG_VERSION"), DATE)
+    let other = PackInfo::new(solver_version(), DATE)
         .with_settings(json!({ "stack": 100 }))
         .with_license("CC-BY-4.0")
         .with_origin("Example Lab", "job.json");
@@ -613,7 +639,7 @@ fn inspect_shows_the_manifest() -> TestResult {
     let text = reisko_on("inspect", &[&pack], "")?;
     assert_eq!(text.status, Some(0), "{text:?}");
     assert_eq!(text.stderr, "");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = solver_version();
     let start = format!(
         "pack: {path}\nformat 1, solver {version}, generated 2026-12-23\nlicense: CC-BY-4.0\n\
          origin: Example Lab, job file tiny.json\nindex sha256: "
@@ -894,7 +920,7 @@ fn coverage_takes_several_packs_of_one_situation() -> TestResult {
     settings["name"] = json!("second");
     settings["flops"] = json!(["3c8d8h", "2c2d2h", "2c3d4h"]);
     let ids = [flop_ids("3c 8d 8h")?, flop_ids("2c 2d 2h")?];
-    let second = PackInfo::new(env!("CARGO_PKG_VERSION"), DATE)
+    let second = PackInfo::new(solver_version(), DATE)
         .with_settings(settings.clone())
         .with_license("CC0-1.0")
         .with_origin("Another Lab", "second.json")
@@ -953,7 +979,7 @@ fn coverage_takes_several_packs_of_one_situation() -> TestResult {
 
     // A pack of another situation is refused with the field that differs.
     settings["pot"] = json!(120);
-    let third = PackInfo::new(env!("CARGO_PKG_VERSION"), DATE)
+    let third = PackInfo::new(solver_version(), DATE)
         .with_settings(settings)
         .with_license("CC0-1.0")
         .with_origin("Another Lab", "third.json");
@@ -1060,7 +1086,7 @@ fn diff_compares_settings_flops_and_numbers() -> TestResult {
     let manifest = json!([
         { "field": "generated", "a": DATE, "b": "2027-01-01" },
         { "field": "origin.job", "a": "tiny.json", "b": "tiny-2.json" },
-        { "field": "solver_version", "a": env!("CARGO_PKG_VERSION"), "b": "9.9.9" },
+        { "field": "solver_version", "a": solver_version(), "b": "9.9.9" },
     ]);
     assert_eq!(value["manifest"], manifest);
     let settings = json!([
@@ -1277,7 +1303,7 @@ fn verify_solves_within_its_own_limits() -> TestResult {
 #[test]
 fn verify_compares_the_date_and_the_version_of_a_report() -> TestResult {
     let fixture = Fixture::new("verify-report-origin")?;
-    let version = format!("\"solver_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    let version = format!("\"solver_version\": \"{}\"", solver_version());
     for (old, new, reason) in [
         (
             format!("\"generated\": \"{DATE}\""),
@@ -1289,7 +1315,7 @@ fn verify_compares_the_date_and_the_version_of_a_report() -> TestResult {
             "\"solver_version\": \"9.9.9\"",
             format!(
                 "the report states the solver version 9.9.9, and the manifest states {}",
-                env!("CARGO_PKG_VERSION")
+                solver_version()
             ),
         ),
     ] {
@@ -1306,7 +1332,7 @@ fn verify_compares_the_date_and_the_version_of_a_report() -> TestResult {
         );
     }
     // A pack of another date with the report of this one.
-    let later = restated(&fixture.info, env!("CARGO_PKG_VERSION"), "2027-01-01");
+    let later = restated(&fixture.info, solver_version(), "2027-01-01");
     let path = fixture.write(
         "later",
         &rebuilt(&fixture.bytes, &later, keep)?,

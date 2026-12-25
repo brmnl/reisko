@@ -165,15 +165,15 @@ fn a_solve_in_steps_equals_a_single_solve() {
     // at every limit. They end where the single call ends, or at an
     // earlier limit at which the target is reached already.
     let predicted = options.with_predicted_checks();
-    let mut single = Solver::new(river().unwrap(), Discount::dcfr());
-    let expected = single.solve(&predicted);
-    assert!(expected.converged());
+    let mut alone = Solver::new(river().unwrap(), Discount::dcfr());
+    let whole = alone.solve(&predicted);
+    assert!(whole.converged());
     for step in [20, 30, 70] {
         let (report, stepped) = in_steps(predicted, step);
-        assert!(report.iterations() <= expected.iterations(), "{step}");
-        if report.iterations() == expected.iterations() {
-            assert_eq!(report, expected);
-            assert_eq!(strategies(&stepped), strategies(&single));
+        assert!(report.iterations() <= whole.iterations(), "{step}");
+        if report.iterations() == whole.iterations() {
+            assert_eq!(report, whole);
+            assert_eq!(strategies(&stepped), strategies(&alone));
         } else {
             // An earlier end is a limit.
             assert_eq!(report.iterations() % step, 0);
@@ -181,11 +181,8 @@ fn a_solve_in_steps_equals_a_single_solve() {
     }
     // A limit behind the end of the single call changes nothing.
     let mut limited = Solver::new(river().unwrap(), Discount::dcfr());
-    let limit = expected.iterations() + 5;
-    assert_eq!(
-        limited.solve(&predicted.with_max_iterations(limit)),
-        expected
-    );
+    let limit = whole.iterations() + 5;
+    assert_eq!(limited.solve(&predicted.with_max_iterations(limit)), whole);
 
     // Iterations that were run before count toward the limit.
     let mut resumed = Solver::new(river().unwrap(), Discount::dcfr());
@@ -199,34 +196,30 @@ fn a_solve_in_steps_equals_a_single_solve() {
 }
 
 #[test]
-fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
+fn a_prediction_ends_where_a_check_every_ten_iterations_ends() {
     // Both schedules run the same iterations, so a solve that ends at the
-    // same iteration gives the same report.
+    // same iteration gives the same report. Targets from 1 percent of the
+    // pot to 0.001 percent.
+    //
+    // Toward the tightest of them the exploitability of this small game
+    // goes up and down from one multiple of ten iterations to the next, and
+    // is at or below the target at single ones. Within two and a half times
+    // the target the predicted checks are ten iterations apart, so they
+    // find the first of these as a check every ten iterations does. An
+    // earlier form of the schedule, with such checks only within twice the
+    // target, passed it and ended a solve to 0.001 percent 100 iterations
+    // later.
     let solve = |options: SolveOptions| {
         let mut solver = Solver::new(river().unwrap(), Discount::dcfr());
-        solver.solve(&options)
+        solver.solve(&options.with_max_iterations(3_000))
     };
-    for target in [0.01, 0.005, 0.003] {
+    for target in [0.01, 0.005, 0.003, 0.001, 0.000_2, 0.000_02, 0.000_01] {
         let options = SolveOptions::new().with_target(target);
         let predicted = solve(options);
+        assert!(predicted.converged(), "{target}");
         assert_eq!(
             predicted,
             solve(options.with_check_interval(10)),
-            "{target}"
-        );
-    }
-    // Toward a tight target the exploitability of this small game falls in
-    // steps, faster than a check predicts. The prediction then looks past
-    // the iteration at which the target is reached: to 0.03 percent it ends
-    // at 290 iterations for 280, and to 0.02 percent at 370 for 330.
-    for (target, every_ten, predicted) in [(0.000_3, 280, 290), (0.000_2, 330, 370)] {
-        let options = SolveOptions::new().with_target(target);
-        let late = solve(options);
-        let early = solve(options.with_check_interval(10));
-        assert!(late.converged() && early.converged());
-        assert_eq!(
-            (early.iterations(), late.iterations()),
-            (every_ten, predicted),
             "{target}"
         );
     }
