@@ -33,9 +33,12 @@ The minimum supported Rust version is raised only in a minor release.
 3. **Checks.** A push from an account starts CI. Pull requests opened by a
    workflow do not: close and reopen one to run the checks on it.
 4. **Review.** Read the changelog section and compare it with
-   `git log vA.B.C..main`, the commits since the last release: the tool has
-   left commits out before. Changes that alter solver results must be called
-   out. Edit the section by pushing to the pull request branch.
+   `git log vA.B.C..main`, the commits since the last release. The tool
+   lists the commits that change a file of a crate or the README. A commit
+   that changes only workflows or files under `docs/` is not listed: add it
+   by hand if users should know of it. Changes that alter solver results
+   must be called out. Edit the section by pushing to the pull request
+   branch.
 5. **Merge.** The title of the pull request stays `chore: release vX.Y.Z`:
    the release job starts only for a commit with this start of its message.
    Set the repository variable `RELEASE_ENABLED` to `true`. The maintainer
@@ -48,6 +51,10 @@ The minimum supported Rust version is raised only in a minor release.
 To preview a release without touching GitHub, run `release-plz update` in a
 scratch clone. It writes the version and the changelog section to the working
 tree.
+
+Without a tag of an earlier release, the tool lists only the commits that
+change the lead package or the README. This happened for 0.1.0, where the
+section was completed by hand. It matters again only if the tags are lost.
 
 ## Crates
 
