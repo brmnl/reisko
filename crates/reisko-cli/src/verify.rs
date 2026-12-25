@@ -45,7 +45,7 @@ use crate::packs::{
     UNREADABLE, by_flop, flop_cards, flop_decisions, job_of, line, percent, quoted, read_report,
     report_problems,
 };
-use crate::work::{SOLVER_VERSION, flop_name, shown};
+use crate::work::{flop_name, shown, solver_version};
 
 /// The largest number of problems that a result lists.
 const MAX_PROBLEMS: usize = 50;
@@ -479,12 +479,13 @@ fn check_accuracy(
     problems: &mut Problems,
 ) -> Option<Accuracy> {
     let info = pack.manifest().info();
-    if info.solver_version() != SOLVER_VERSION {
+    if info.solver_version() != solver_version() {
         let reason = format!(
-            "the pack was written by version {} and this is version {SOLVER_VERSION}, which \
-             may solve to other numbers; check the pack with the version that wrote it, or \
-             give --sample 0 to leave this check out",
-            quoted(info.solver_version())
+            "the pack was written by version {} and this is version {}, which may solve to \
+             other numbers; check the pack with the version that wrote it, or give --sample 0 \
+             to leave this check out",
+            quoted(info.solver_version()),
+            solver_version()
         );
         problems.add("accuracy", None, None, reason);
         return None;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, job_with_a_miss, list,
-    reisko_args, result, with_suffix, with_unknown_encoding,
+    reisko_args, result, solver_version, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::canonical_flops;
 use reisko_cli::Job;
@@ -254,7 +254,7 @@ fn merged_parts_equal_a_single_run_byte_for_byte() -> TestResult {
     assert_eq!(output["pack_bytes"], json!(bytes.len()));
     assert_eq!(output["parts"], json!(2));
     assert_eq!(output["flops"], json!(3));
-    assert_eq!(output["solver_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(output["solver_version"], json!(solver_version()));
     assert_eq!(output["generated"], json!(DATE));
     assert_eq!(output["exploitability_share"]["target"], json!(0.005));
     assert_eq!(output["missed"], json!([]));
@@ -392,7 +392,7 @@ fn merge_checks_the_parts_themselves() -> TestResult {
     let message = format!(
         "old.pack: the pack states the solver version 0.0.1, and {} states {}",
         packs[1].to_string_lossy(),
-        env!("CARGO_PKG_VERSION")
+        solver_version()
     );
     refused(&run, &message);
 
@@ -400,7 +400,7 @@ fn merge_checks_the_parts_themselves() -> TestResult {
     let later = directory.join("later.pack");
     fs::write(
         &later,
-        rebuilt(&with_info(env!("CARGO_PKG_VERSION"), "2027-01-01"), None)?,
+        rebuilt(&with_info(solver_version(), "2027-01-01"), None)?,
     )?;
     // Its report states the date of its manifest.
     let report = fs::read_to_string(with_suffix(&packs[0], ".report.json"))?;
@@ -504,7 +504,7 @@ fn merge_refuses_a_report_that_does_not_agree_with_its_part() -> TestResult {
     let out = directory.join("merged.pack");
     let report = fs::read_to_string(with_suffix(&packs[1], ".report.json"))?;
     let value: Value = serde_json::from_str(&report)?;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = solver_version();
 
     let cases: [(&str, Value, String); 5] = [
         (

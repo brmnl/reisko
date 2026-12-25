@@ -27,8 +27,8 @@ use crate::error::CliError;
 use crate::input;
 use crate::packs::{read_report, report_problems};
 use crate::work::{
-    Opened, Outcome, Part, SOLVER_VERSION, WORK_SUFFIX, WorkDir, blocks_per_flop, create_own,
-    flop_name, pack_of, part_limit, present, read_file, resume_command, shown, temporary_path,
+    Opened, Outcome, Part, WORK_SUFFIX, WorkDir, blocks_per_flop, create_own, flop_name, pack_of,
+    part_limit, present, read_file, resume_command, shown, solver_version, temporary_path,
     write_output,
 };
 
@@ -632,7 +632,7 @@ fn in_place(job: &Job, out: &Path) -> Option<InPlace> {
     let pack = Pack::parse(&bytes).ok()?;
     let info = pack.manifest().info();
     let same_job = info.settings() == &job.to_value()
-        && info.solver_version() == SOLVER_VERSION
+        && info.solver_version() == solver_version()
         && info.license() == job.license()
         && info.generated_by() == job.generated_by();
     let complete = pack.entries().len() == flops.len() * blocks_per_flop(job)
@@ -899,7 +899,7 @@ fn report_text(work: &WorkDir, solved: &[([Card; 3], Outcome)]) -> Result<String
             converged: outcome.converged,
         })
         .collect();
-    Report::new(&work.job, &work.state.date, SOLVER_VERSION, flops).text()
+    Report::new(&work.job, &work.state.date, solver_version(), flops).text()
 }
 
 impl Report {

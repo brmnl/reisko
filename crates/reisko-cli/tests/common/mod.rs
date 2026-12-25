@@ -243,6 +243,20 @@ pub(crate) fn result(run: &Run) -> TestResult<Value> {
     Ok(serde_json::from_str(&run.stdout)?)
 }
 
+/// Returns the version of the solver that the tool records in a pack and in
+/// a work directory: the version of the tool, and behind it the revision of
+/// the results of the postflop solver.
+pub(crate) fn solver_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        format!(
+            "{}+results.{}",
+            env!("CARGO_PKG_VERSION"),
+            reisko_postflop::RESULTS_REVISION
+        )
+    })
+}
+
 /// Returns the statement of a pack with another solver version and date.
 pub(crate) fn restated(info: &PackInfo, version: &str, date: &str) -> PackInfo {
     let changed = PackInfo::new(version, date)
