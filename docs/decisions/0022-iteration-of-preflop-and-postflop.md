@@ -252,9 +252,10 @@ The result states the error per line in big blinds: the largest error of a
 class and the mean over the classes. For a list of flops no error is
 stated, because a list is not a sample.
 
-An error of 0 is stated only for all flops. A class with hands on fewer
-than two flops of the sample has no error, and the line names it. A sample
-of one flop has no error at all. With few flops the stated error is too
+An error of 0 is stated only for all flops. A class for which the sample
+shows no spread has no error, and the line names it: a class with hands on
+fewer than two flops of the sample, or with the same value on every flop.
+A sample of one flop has no error at all. With few flops the stated error is too
 small: with 5 of 45 flops, 82 percent of the values were within two stated
 errors, and with 2 of 45 flops 55 percent. With 10 flops it was 90 percent
 and with 25 flops 93 percent. A sample of fewer than 10 flops is therefore
@@ -310,10 +311,21 @@ again and replaced when a stopped work directory of the same job lay next
 to it.
 
 The memory of the largest job that a round can ask for, with every hand
-class in both ranges, is checked before anything is solved. The memory
-limit of a flop and the limit of the nodes of the preflop tree may change
-between two runs on one directory, because they change no result. Nothing
-else may.
+class in both ranges, is checked before anything is solved: before a
+directory is created, and in a directory with a started iteration before
+the first round that is not there. A run that is finished solves nothing
+and answers with any memory limit. The memory limit of a flop and the
+limit of the nodes of the preflop tree may change between two runs on one
+directory, because they change no result. Nothing else may. The memory
+limit is stated in the jobs and the packs that are written after the
+change. The limit of the nodes is stated in no file of a round: the
+preflop solutions state the number of nodes of the tree in its place.
+
+A round file states the checksum of each of its two solutions and, as its
+last field, the checksum of its own bytes before that field. A round file
+or a solution that is not what its round wrote is refused, as a damaged
+pack is. This was decided after a review found that a changed number or a
+changed reason of a stop in a round file was taken without a word.
 
 A round file is written when the preflop solve and the evaluation of the
 round are done. A run

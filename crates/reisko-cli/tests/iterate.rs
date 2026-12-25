@@ -1178,6 +1178,107 @@ fn a_finished_run_answers_only_with_the_files_that_it_names() -> TestResult {
     Ok(())
 }
 
+/// Checks that a run refuses a round file whose bytes were changed from
+/// `from` to `to` at their first place, and puts the file back.
+fn refuses_changed_round(file: &str, work: &Path, name: &str, from: &str, to: &str) -> TestResult {
+    let path = work.join(name);
+    let kept = fs::read_to_string(&path)?;
+    let changed = kept.replacen(from, to, 1);
+    assert_ne!(changed, kept, "{from} is not in {name}");
+    // The changed file is still a round file by its fields.
+    serde_json::from_str::<Value>(&changed)?;
+    fs::write(&path, &changed)?;
+    let before = files(work)?;
+    let run = iterate(file, work, &[])?;
+    refused(&run, name);
+    assert!(
+        run.stderr.contains(
+            "the file is not what its round wrote: its bytes do not have the checksum that it \
+             states; the command does not replace it"
+        ),
+        "{}",
+        run.stderr
+    );
+    // Nothing was solved or written.
+    assert_same_map(&before, &files(work)?);
+    fs::write(&path, &kept)?;
+    Ok(())
+}
+
+#[test]
+fn a_round_file_that_is_not_what_its_round_wrote_is_refused() -> TestResult {
+    let directory = directory("iterate-round-file")?;
+    let file = small_case(&directory, 2, "0")?;
+    let through = directory.join("through");
+    whole(&file, &through)?;
+
+    // One changed digit in the ranges of the first round, before the
+    // second round is solved: the run does not go on from it.
+    let work = directory.join("work");
+    result(&iterate(&file, &work, &["--jobs-only"])?)?;
+    let first = "round-001.json";
+    let reach = ("\"mean_reach\":[[[1.0,", "\"mean_reach\":[[[0.0,");
+    refuses_changed_round(&file, &work, first, reach.0, reach.1)?;
+    assert!(!work.join("round-002.json").exists());
+
+    // The file states its checksum as its last field.
+    let text = fs::read_to_string(work.join(first))?;
+    let (_, checksum) = text.rsplit_once(",\"checksum\":").ok_or("no checksum")?;
+    assert!(checksum.ends_with("}\n"), "{checksum}");
+
+    // A run that is finished: a changed reason of the stop, a changed
+    // exploitability, a changed checksum of a solution, a changed checksum
+    // of the file, one more space and one more line, in the last round and
+    // in the round before it.
+    let answer = iterate(&file, &work, &[])?;
+    assert_eq!(result(&answer)?["stopped"], json!("round_limit"));
+    assert_same_files(&through, &work)?;
+    let last = "round-002.json";
+    let text = fs::read_to_string(work.join(last))?;
+    let (_, rest) = text
+        .split_once("},\"exploitability\":")
+        .ok_or("no number")?;
+    let (number, _) = rest.split_once(',').ok_or("no number")?;
+    let exploitability = format!("}},\"exploitability\":{number},");
+    let (_, rest) = text.rsplit_once(",\"checksum\":").ok_or("no checksum")?;
+    let sealed = format!(",\"checksum\":{rest}");
+    let (_, rest) = text.rsplit_once("\"solutions\":[").ok_or("no solutions")?;
+    let (solution, _) = rest.split_once(',').ok_or("no solutions")?;
+    let solutions = format!("\"solutions\":[{solution},");
+    for (from, to) in [
+        ("\"stopped\":\"round_limit\"", "\"stopped\":\"target\""),
+        (exploitability.as_str(), "},\"exploitability\":0.001,"),
+        (solutions.as_str(), "\"solutions\":[1,"),
+        (sealed.as_str(), ",\"checksum\":1}\n"),
+        ("\"plans\":", "\"plans\": "),
+        (sealed.as_str(), &format!("{sealed}\n")),
+    ] {
+        refuses_changed_round(&file, &work, last, from, to)?;
+    }
+    refuses_changed_round(&file, &work, first, reach.0, reach.1)?;
+    refuses_changed_round(
+        &file,
+        &work,
+        first,
+        "\"stopped\":null",
+        "\"stopped\":\"target\"",
+    )?;
+    let again = iterate(&file, &work, &[])?;
+    assert_eq!(again.stdout, answer.stdout);
+
+    // After a round file is moved away, the same command solves the round
+    // again and writes the same file.
+    for name in [last, first] {
+        fs::rename(work.join(name), directory.join("moved.json"))?;
+        let again = iterate(&file, &work, &[])?;
+        assert_eq!(again.stdout, answer.stdout, "{}", again.stderr);
+        let round = format!("round {}: preflop solved", &name[8..9]);
+        assert!(again.stderr.contains(&round), "{}", again.stderr);
+        assert_same_files(&through, &work)?;
+    }
+    Ok(())
+}
+
 /// Checks that a run stopped at the work directory next to a pack that is
 /// in place, with a message of this command, and that it solved nothing.
 fn left_alone(run: &Run, reason: &str) {
@@ -1539,16 +1640,27 @@ fn the_memory_of_the_jobs_is_checked_first_and_its_limit_may_change() -> TestRes
     );
     assert!(!unused.exists());
 
+    // In a directory with a started iteration, the check comes before the
+    // first round that is not there: nothing is solved and no file of a
+    // round changes. The directory has taken the iteration file by then.
+    let through = directory.join("through");
+    let rounds = whole(&file, &through)?;
+    let work = directory.join("work");
+    result(&iterate(&file, &work, &["--jobs-only"])?)?;
+    let mut before = files(&work)?;
+    let run = iterate(&low, &work, &[])?;
+    refused(&run, "cannot be solved with every hand class in its ranges");
+    assert!(!run.stderr.contains("solving"), "{}", run.stderr);
+    let mut after = files(&work)?;
+    let taken = after.remove("iteration.json").ok_or("no iteration")?;
+    assert!(String::from_utf8(taken)?.contains("\"memory_limit\": 1000000"));
+    before.remove("iteration.json");
+    assert_same_map(&before, &after);
+
     // An iteration that was started goes on with another memory limit and
     // with another limit of the nodes of the preflop tree, and gives the
     // rounds of a run without the change.
-    let rounds = whole(&file, &directory.join("through"))?;
-    let work = directory.join("work");
-    result(&iterate(&file, &work, &["--jobs-only"])?)?;
     let high = with_limit("high.json", "2147483648")?;
-    let output = result(&iterate(&high, &work, &[])?)?;
-    assert_eq!(output["rounds"], rounds);
-    assert!(fs::read_to_string(work.join("iteration.json"))?.contains("2147483648"));
     let nodes = directory.join("nodes.json");
     fs::write(
         &nodes,
@@ -1559,11 +1671,44 @@ fn the_memory_of_the_jobs_is_checked_first_and_its_limit_may_change() -> TestRes
     )?;
     let output = result(&iterate(&nodes.to_string_lossy(), &work, &[])?)?;
     assert_eq!(output["rounds"], rounds);
-    assert!(fs::read_to_string(work.join("iteration.json"))?.contains("\"max_nodes\": 500"));
+    let held = fs::read_to_string(work.join("iteration.json"))?;
+    assert!(held.contains("2147483648") && held.contains("\"max_nodes\": 500"));
+    // The round that was solved after the change has the files of a run
+    // without it, byte for byte: no round file and no solution states one
+    // of the two limits. The job that was written after the change states
+    // the new memory limit, and so does its pack.
+    let (plain, changed) = (files(&through)?, files(&work)?);
+    assert_eq!(
+        plain.keys().collect::<Vec<_>>(),
+        changed.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &plain {
+        let stated = name == "iteration.json" || name.starts_with(&line_file(1, ""));
+        assert!(stated || changed.get(name) == Some(bytes), "{name} differs");
+    }
+    for ending in ["json", "pack"] {
+        let name = line_file(1, ending);
+        assert!(plain.get(&name) != changed.get(&name), "{name}");
+    }
+    assert!(fs::read_to_string(work.join(line_file(1, "json")))?.contains("2147483648"));
+    let solution = fs::read_to_string(work.join("round-002.preflop.json"))?;
+    assert!(
+        !solution.contains("\"max_nodes\":500"),
+        "the limit is stated"
+    );
+    // The limit of the nodes alone may change too.
+    let output = result(&iterate(&high, &work, &[])?)?;
+    assert_eq!(output["rounds"], rounds);
+    assert!(!fs::read_to_string(work.join("iteration.json"))?.contains("\"max_nodes\": 500"));
     // The packs state the memory limit of the run that wrote them. A run
     // with the first file takes them all the same.
     let output = result(&iterate(&file, &work, &[])?)?;
     assert_eq!(output["rounds"], rounds);
+    // A run that is finished solves nothing, so it answers with a memory
+    // limit that no job of a round fits.
+    let answer = iterate(&low, &work, &[])?;
+    assert_eq!((answer.status, answer.stderr.as_str()), (Some(0), ""));
+    assert_eq!(result(&answer)?["rounds"], rounds);
     // A setting that changes a result may not change.
     let other = directory.join("other.json");
     fs::write(

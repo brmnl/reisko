@@ -19,7 +19,7 @@ use reisko_store::Pack;
 use serde_json::Value;
 
 use super::dir::IterationDir;
-use super::{RoundFile, job_of, line_name, log};
+use super::{RoundFile, job_of, line_name, log, solvable_job};
 use crate::cli::{GenerateArgs, IterateArgs, OutputArgs, ResumeArgs, RunArgs};
 use crate::error::CliError;
 use crate::generate::{self, Unfinished, report_path};
@@ -327,7 +327,7 @@ pub(super) fn ensure_packs(
         let Some(plan) = plan else {
             continue;
         };
-        let job = job_of(iteration, round, line, plan)?;
+        let job = solvable_job(iteration, round, line, plan)?;
         let pack = dir.file(&line_name(round, line, "pack"));
         let mut work = pack.clone().into_os_string();
         work.push(WORK_SUFFIX);
@@ -419,6 +419,8 @@ pub(super) fn check_packs(
         let Some(plan) = plan else {
             continue;
         };
+        // The job says which pack belongs to the line. Nothing is solved,
+        // so its memory is not checked.
         let job = job_of(iteration, round, line, plan)?;
         let pack = dir.file(&line_name(round, line, "pack"));
         let found = pack_in_place(&job, &pack).map_err(|reason| CliError::Pack {

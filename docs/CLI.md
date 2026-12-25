@@ -1247,9 +1247,11 @@ not a sample.
 The error is an estimate from the same flops as the value, and it has
 limits that the result states:
 
-- An error of 0 is stated only for all flops. A hand class that has hands
-  on fewer than two flops of the sample has a value and no error. The line
-  counts and names these classes.
+- An error of 0 is stated only for all flops. A hand class for which the
+  sample shows no spread has a value and no error: it has hands on fewer
+  than two flops of the sample, or its flops leave no spread around its
+  value, as with the same value on each of them. The line counts and names
+  these classes.
 - A sample of one flop has no error at all, and the line says that none can
   be stated.
 - With few flops the stated error is too small. In a test with samples from
@@ -1286,9 +1288,9 @@ round has at least 10 flops and an error for every class. Otherwise
 | `lock` | The lock file with the mark of a work directory. |
 | `iteration.json` | The iteration with every default filled in. |
 | `state.json` | The name of the iteration file, the date of the first start and the version of the solver. |
-| `round-NNN.json` | What the round found: the numbers of the result, the ranges of the mean strategy at every node of the preflop tree, and the ranges of the jobs. |
+| `round-NNN.json` | What the round found: the numbers of the result, the ranges of the mean strategy at every node of the preflop tree, and the ranges of the jobs. It states the CRC-32 of each of the two solutions of the round and, as its last field `checksum`, the CRC-32 of every byte of the file before that field. |
 | `round-NNN.mean.json` | The mean of the preflop strategies of the rounds up to this one, in the form that `reisko solve preflop --json` writes. It is evaluated and not solved: its `report.solver` is `evaluated`, it states no iterations, and its values and gains are those within the values of the round. |
-| `round-NNN.preflop.json` | The preflop solution of the round itself, as `reisko solve preflop --json` writes it. |
+| `round-NNN.preflop.json` | The preflop solution of the round itself, as `reisko solve preflop --json` writes it. In both solutions, `settings.max_nodes` is the number of nodes of the preflop tree and not `preflop.max_nodes`, so the solutions do not depend on that limit. |
 | `round-NNN.line-K.json` | The job of the line that ends at the node `K` of the preflop tree, for the ranges of the round. |
 | `round-NNN.line-K.pack` | The pack of that job, with its report next to it. |
 
@@ -1390,17 +1392,36 @@ every round must be the files that the round wrote, and the packs of the
 last round must be the packs of their jobs. Otherwise the error names the
 file.
 
-**Memory.** Before anything is solved or created, the command checks the
-memory of the largest job that a round can ask for: the job of every line
-that can be solved, with every hand class in both ranges, against
+A round file is read only if it is what its round wrote, byte for byte:
+its bytes must have the checksum that its last field states. One changed
+digit, a changed reason of a stop or an added space is refused, in a run
+that goes on as in one that answers. The error names the file. The command
+does not replace it. After the file is moved away, the same command solves
+the round again and writes the same file. The checksum finds damage and
+edits that leave it as it is. It does not protect against an edit that
+also writes a new checksum.
+
+**Memory.** Before anything is solved, the command checks the memory of
+the largest job that a round can ask for: the job of every line that can
+be solved, with every hand class in both ranges, against
 `postflop.solve.memory_limit`. The ranges of a line grow from round to
 round at most to that, so a run that passes does not fail on memory in a
-later round.
+later round. Without a started iteration at the path of the directory,
+the check runs before a directory is created. A directory with a started
+iteration is opened and its round files are read first, and the check runs
+before the first round that is not there. A run that is finished solves
+nothing, so it answers with any memory limit.
 
 **What may change between two runs.** The directory holds one iteration.
 Two settings of the iteration file may change between two runs on one
 directory, because they change no result: `postflop.solve.memory_limit`
-and `preflop.max_nodes`. The directory then takes the new file. The number
+and `preflop.max_nodes`. The directory then takes the new file, also when
+the run then fails the check of the memory. The jobs of the lines that are
+written after the change state the new memory limit, and so do the packs
+of these jobs. A directory with such a change differs in these files and
+in `iteration.json` from one of a run without it, and in no round file and
+no solution. The limit of the nodes is stated in `iteration.json` only.
+The number
 of threads is an argument and may change too. Any other change is refused
 as another iteration: also the round limit, the target and the texts,
 which the packs state. The same version of the tool that started an
@@ -3123,7 +3144,7 @@ its two rounds and the one line of that round that has a pack.
 | `lines[].reason` | Why the line is modeled. `null` for a line with a pack. |
 | `lines[].pack` | The file of the pack whose values the round used, in the directory. |
 | `lines[].flops` | The number of flops of that pack. |
-| `lines[].sampling_error` | `null` without a pack, and for a pack that holds every flop of its set, such as a list. Otherwise an object: `largest`, the largest standard error of the value of a hand class, and `mean`, the mean over the classes, both in big blinds and both `null` if no error can be stated; `without_error`, the names of the classes of the player out of position and of the player in position that have a value and no error; and `small_sample`, `true` for a sample of fewer than 10 flops, whose errors are too small. |
+| `lines[].sampling_error` | `null` without a pack, and for a pack that holds every flop of its set, such as a list. Otherwise an object: `largest`, the largest standard error of the value of a hand class, and `mean`, the mean over the classes, both in big blinds and both `null` if no error can be stated; `without_error`, the names of the classes of the player out of position and of the player in position that have a value and no error, because the sample shows no spread for them; and `small_sample`, `true` for a sample of fewer than 10 flops, whose errors are too small. |
 | `lines[].modeled_share` | The share of the hands of the range of the player out of position and of the player in position, with the mean strategy, that the pack has no value for. 1 for a modeled line. |
 | `lines[].next` | What the next round does with the line: `"solve"`, or the reason why it stays modeled. `null` in the round at which the rounds stopped. |
 | `strategy` | The path of the mean strategy of the last round: the result. |

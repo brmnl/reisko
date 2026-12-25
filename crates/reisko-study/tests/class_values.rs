@@ -30,11 +30,16 @@ type Blocks = Vec<(Key, Vec<u8>)>;
 /// Returns the job of the tests on a list of flops: narrow ranges and one
 /// bet size on the flop, so that a flop solves in a moment.
 fn job(flops: &[[Card; 3]]) -> Result<Job, Box<dyn std::error::Error>> {
+    Ok(Job::parse(&job_text(flops))?)
+}
+
+/// Returns the text of the job of [`job`].
+fn job_text(flops: &[[Card; 3]]) -> String {
     let flops: Vec<String> = flops
         .iter()
         .map(|[first, second, third]| format!("\"{first}{second}{third}\""))
         .collect();
-    let text = format!(
+    format!(
         r#"{{
             "schema": 1,
             "name": "sample",
@@ -67,8 +72,7 @@ fn job(flops: &[[Card; 3]]) -> Result<Job, Box<dyn std::error::Error>> {
             "data": {{ "license": "CC-BY-4.0", "generated_by": "Example Lab" }}
         }}"#,
         flops.join(", ")
-    );
-    Ok(Job::parse(&text)?)
+    )
 }
 
 /// Returns the set of flops of the tests: every 39th of the 1,755
@@ -90,7 +94,17 @@ fn library(
     picked: &[usize],
 ) -> Result<Library, Box<dyn std::error::Error>> {
     let held: Vec<[Card; 3]> = picked.iter().map(|&place| flops[place]).collect();
-    let job = job(&held)?;
+    library_of(name, &job(&held)?, flops, solved, picked)
+}
+
+/// Writes the pack of [`library`] for a job that lists the picked flops.
+fn library_of(
+    name: &str,
+    job: &Job,
+    flops: &[[Card; 3]],
+    solved: &[(f64, Blocks)],
+    picked: &[usize],
+) -> Result<Library, Box<dyn std::error::Error>> {
     let mut writer = PackWriter::new();
     let mut info = PackInfo::new("0.1.0", "2026-12-24")
         .with_settings(job.to_value())
@@ -255,7 +269,7 @@ fn distances(
         for position in [Position::OutOfPosition, Position::InPosition] {
             for (class, value, error) in stated(&found, position) {
                 let Some(error) = error else {
-                    // The class has hands on fewer than two flops.
+                    // The sample shows no spread for the class.
                     assert!(found.unstated(position).contains(&class));
                     continue;
                 };
@@ -376,5 +390,71 @@ fn a_sample_is_read_as_what_it_is() -> TestResult {
     assert_eq!(alone.unstated(position).len(), 4);
     assert_eq!((alone.pot(), alone.stack()), (100.0, 150.0));
     assert_eq!(alone.sample().drawn(), 1);
+    Ok(())
+}
+
+/// Returns the job of a class without spread on a list of flops: aces
+/// against twos, with no bet on any street. On a flop with two aces the
+/// twos lose every showdown.
+fn job_without_bets(flops: &[[Card; 3]]) -> Result<Job, Box<dyn std::error::Error>> {
+    let text = job_text(flops)
+        .replace("\"KK+, AKs, 76s\"", "\"AA\"")
+        .replace("\"QQ-JJ, AQs, 98s:0.5\"", "\"22\"")
+        .replace("\"bets\": [0.5]", "\"bets\": []");
+    assert!(!text.contains("0.5"), "{text}");
+    Ok(Job::parse(&text)?)
+}
+
+#[test]
+fn a_class_with_the_same_value_on_every_flop_of_a_sample_has_no_error() -> TestResult {
+    // Three flops with two aces and a card from six up: the two other
+    // aces are four of a kind, and a pair of twos does not beat or tie
+    // them. With a three, a four or a five on the flop, a two could still
+    // make a straight flush.
+    let flops: Vec<[Card; 3]> = canonical_flops()
+        .iter()
+        .map(|flop| flop.cards())
+        .filter(|cards| {
+            let text = cards.map(|card| card.to_string()).concat();
+            text.matches('A').count() == 2 && !text.contains(['2', '3', '4', '5'])
+        })
+        .take(3)
+        .collect();
+    assert_eq!(flops.len(), 3);
+    let whole = job_without_bets(&flops)?;
+    let mut solved = Vec::new();
+    for &flop in &flops {
+        let flop = whole.solve_flop(flop, 1)?;
+        solved.push((flop.exploitability_share(), flop.blocks()?));
+    }
+    let (aces, twos) = ("AA".parse::<HandClass>()?, "22".parse::<HandClass>()?);
+    let (first, second) = (Position::OutOfPosition, Position::InPosition);
+
+    // Two of the three flops as a sample of two of 45: the twos are worth
+    // nothing on both. The formula of the error gives 0 for them, and that
+    // would say that they are worth nothing on all 45 flops. The sample
+    // shows no spread, so no error is stated, and the class is named.
+    let held = job_without_bets(&flops[..2])?;
+    let pair = library_of("same-pair", &held, &flops, &solved, &[0, 1])?;
+    let sample = pair.class_values(FlopSample::new(2, 45).ok_or("a sample")?)?;
+    assert_eq!(sample.flops(), 2);
+    assert_eq!(sample.value(second, twos), Some(0.0));
+    assert_eq!(sample.standard_error(second, twos), None);
+    assert_eq!(sample.unstated(second), [twos]);
+    assert_eq!(sample.largest_error(second), None);
+    assert_eq!(sample.mean_error(second), None);
+    // No error of a sample that leaves flops out is 0.
+    let error = sample.standard_error(first, aces);
+    assert!(error.is_none_or(|error| error > 0.0), "{error:?}");
+    assert_eq!(error.is_none(), sample.unstated(first) == [aces]);
+
+    // All three flops as a sample that holds its set: the error is 0, and
+    // every class has it.
+    let all = library_of("same-all", &whole, &flops, &solved, &[0, 1, 2])?;
+    let exact = all.class_values(FlopSample::new(3, 3).ok_or("a sample")?)?;
+    assert_eq!(exact.value(second, twos), Some(0.0));
+    assert_eq!(exact.standard_error(second, twos), Some(0.0));
+    assert_eq!(exact.standard_error(first, aces), Some(0.0));
+    assert_eq!(exact.unstated(second), Vec::<HandClass>::new());
     Ok(())
 }

@@ -126,9 +126,13 @@ impl FlopSample {
 /// does not hold them.
 ///
 /// The error is 0 only for a sample that holds every flop of its set. It is
-/// not stated, `None`, for a sample of one flop, and for a hand class that
-/// has hands on fewer than two flops of the sample: one flop shows no
-/// spread. [`ClassValues::unstated`] lists these classes.
+/// not stated, `None`, where a sample that leaves flops out shows no
+/// spread: for a sample of one flop, for a hand class that has hands on
+/// fewer than two flops of the sample, and for a hand class whose flops
+/// leave no spread around its value, as with the same value on each of
+/// them. The formula gives 0 in the last case, and that would say that the
+/// value is that of all flops. [`ClassValues::unstated`] lists these
+/// classes.
 ///
 /// The error is an estimate from the same flops as the value. With few
 /// flops it is too small: see [`FlopSample::RELIABLE`] and
@@ -166,7 +170,8 @@ impl ClassValues {
 
     /// Returns the standard error of the value of a hand class of a player
     /// in the chips of the job, or `None` if the pack has no value for the
-    /// class or the sample has one flop of several.
+    /// class or the sample shows no spread for it: see [`ClassValues`]. An
+    /// error of a sample that leaves flops out is above 0.
     #[must_use]
     pub fn standard_error(&self, position: Position, class: HandClass) -> Option<f64> {
         self.errors[position.index()][class_index(class)]
@@ -190,7 +195,8 @@ impl ClassValues {
     /// Returns the hand classes of a player that the pack has a value for
     /// and no standard error: every such class for a sample of one flop of
     /// several, and otherwise the classes with hands on fewer than two
-    /// flops of the sample.
+    /// flops of the sample and the classes whose flops leave no spread
+    /// around their value.
     #[must_use]
     pub fn unstated(&self, position: Position) -> Vec<HandClass> {
         HandClass::all()
@@ -301,23 +307,8 @@ impl Library {
                 }
                 let value = sum / weight;
                 values[player][class] = Some(value);
-                let squares: f64 = flops
-                    .iter()
-                    .map(|flop| {
-                        let (sum, weight) = flop[player][class];
-                        (sum - value * weight) * (sum - value * weight)
-                    })
-                    .sum();
-                // A class with hands on fewer than two flops of the sample
-                // shows no spread: its error cannot be stated, and it is not
-                // 0 unless the sample holds every flop.
-                let seen = flops
-                    .iter()
-                    .filter(|flop| flop[player][class].1 > 0.0)
-                    .count();
-                errors[player][class] = variance_factor(sample)
-                    .filter(|_| sample.is_complete() || seen >= 2)
-                    .map(|factor| (factor * squares).sqrt() / weight);
+                let sums = flops.iter().map(|flop| flop[player][class]);
+                errors[player][class] = error_of(sample, (value, weight), sums);
             }
             let total: f64 = shares[player].iter().sum();
             if total > 0.0 {
@@ -337,6 +328,33 @@ impl Library {
             sample,
         })
     }
+}
+
+/// Returns the standard error of the value of a hand class, or `None` if
+/// the sample shows no spread for it.
+///
+/// `value` and `weight` are the value of the class and the sum of its
+/// weights over the flops of the pack. `flops` holds the two sums of the
+/// class for every flop of the pack: the weighted values and the weights.
+///
+/// A sample that holds every flop has the error 0. In any other sample an
+/// error is stated only if it is above 0. A class with hands on fewer than
+/// two flops shows no spread, and neither does a class whose flops leave
+/// no squared distance to its value, as with the same value on each of
+/// them. An error of 0 would say that the value is that of all flops.
+fn error_of(
+    sample: FlopSample,
+    (value, weight): (f64, f64),
+    flops: impl Iterator<Item = (f64, f64)>,
+) -> Option<f64> {
+    let factor = variance_factor(sample)?;
+    let (mut squares, mut seen) = (0.0, 0_usize);
+    for (sum, weight) in flops {
+        squares += (sum - value * weight) * (sum - value * weight);
+        seen += usize::from(weight > 0.0);
+    }
+    let error = (factor * squares).sqrt() / weight;
+    (sample.is_complete() || (seen >= 2 && error > 0.0)).then_some(error)
 }
 
 /// Returns the factor of the squared error of a sample: the correction for
@@ -370,5 +388,33 @@ mod tests {
         assert!((half - 0.5 * 5.0 / 4.0).abs() < 1e-15);
         assert_eq!(FlopSample::new(11, 10), None);
         assert_eq!(FlopSample::new(0, 10), None);
+    }
+
+    #[test]
+    fn a_sample_that_leaves_flops_out_states_no_error_of_zero() {
+        let sample = FlopSample::new(4, 10).unwrap();
+        let complete = FlopSample::new(4, 4).unwrap();
+        // The value 2 on two flops with the weights 1 and 3, and no hand
+        // on the two other flops of the sample: every flop is at the value,
+        // and the formula gives 0.
+        let same = [(2.0, 1.0), (6.0, 3.0), (0.0, 0.0), (0.0, 0.0)];
+        let (value, weight) = (8.0 / 4.0, 4.0);
+        assert_eq!(error_of(sample, (value, weight), same.into_iter()), None);
+        // Every flop of the set: the value is that of all flops.
+        let exact = error_of(complete, (value, weight), same.into_iter());
+        assert_eq!(exact, Some(0.0));
+        // Hands on one flop only show no spread either.
+        let once = [(2.0, 1.0), (0.0, 0.0)];
+        assert_eq!(error_of(sample, (2.0, 1.0), once.into_iter()), None);
+        assert_eq!(error_of(complete, (2.0, 1.0), once.into_iter()), Some(0.0));
+        // The values 1 and 3 with the weight 1 each: the value is 2, the
+        // squared distances sum to 2, and the factor of 4 flops of 10 is
+        // 0.6 * 4 / 3 = 0.8.
+        let spread = [(1.0, 1.0), (3.0, 1.0), (0.0, 0.0), (0.0, 0.0)];
+        let stated = error_of(sample, (2.0, 2.0), spread.into_iter()).unwrap();
+        assert!((stated - f64::sqrt(0.8 * 2.0) / 2.0).abs() < 1e-15);
+        // One flop of several has no error at all.
+        let single = FlopSample::new(1, 9).unwrap();
+        assert_eq!(error_of(single, (2.0, 1.0), once.into_iter()), None);
     }
 }
