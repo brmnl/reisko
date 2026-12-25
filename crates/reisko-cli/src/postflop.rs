@@ -24,6 +24,59 @@ pub(crate) struct PostflopOutput {
     decisions: Vec<Decision>,
 }
 
+impl PostflopOutput {
+    /// Returns what to tell the caller about a solve that its iteration
+    /// limit ended before the exploitability was at most the target, or
+    /// `None` for a solve that reached its target.
+    ///
+    /// The result of such a solve is complete, and it says the same with
+    /// `converged: false`. A target below what the 32-bit numbers of an
+    /// iteration reach is met with no limit, so the text names both
+    /// numbers and does not ask for more iterations.
+    pub(crate) fn limit_text(&self) -> Option<String> {
+        let (settings, report) = (&self.settings, &self.report);
+        (!report.converged).then(|| {
+            limit_text(
+                settings.max_iterations,
+                report.exploitability_share,
+                settings.target,
+            )
+        })
+    }
+}
+
+/// Returns the text of [`PostflopOutput::limit_text`] for an iteration
+/// limit, the exploitability that was reached and the target, both as
+/// shares of the pot.
+fn limit_text(max_iterations: u64, reached: f64, target: f64) -> String {
+    let limit = if max_iterations == 1 {
+        String::from("1 iteration")
+    } else {
+        format!("{max_iterations} iterations")
+    };
+    format!(
+        "the solve ended at its limit of {limit} with an exploitability of {} of the pot, above \
+         the target of {}; the result is written and says so with converged: false",
+        fine_percent(reached),
+        fine_percent(target),
+    )
+}
+
+/// Writes a share as a percentage with at least three decimals and at
+/// least three digits from its first one that is not 0, such as
+/// `0.284 percent` or `0.000213 percent`. Three decimals alone would write
+/// a target below the reach of 32-bit numbers as 0.
+fn fine_percent(share: f64) -> String {
+    let percent = share * 100.0;
+    let mut decimals = 3;
+    let mut leading = percent.abs();
+    while leading > 0.0 && leading < 0.1 && decimals < 15 {
+        leading *= 10.0;
+        decimals += 1;
+    }
+    format!("{percent:.decimals$} percent")
+}
+
 /// One entry for each player.
 #[derive(Debug, Serialize)]
 struct PerPlayer<T> {
@@ -350,4 +403,37 @@ fn decisions(solver: &Solver, root_only: bool) -> Vec<Decision> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_share_is_written_with_three_digits() {
+        assert_eq!(fine_percent(0.003), "0.300 percent");
+        assert_eq!(fine_percent(0.002_84), "0.284 percent");
+        assert_eq!(fine_percent(0.25), "25.000 percent");
+        assert_eq!(fine_percent(0.0), "0.000 percent");
+        // Below a tenth of a percent, a digit more for every leading 0.
+        assert_eq!(fine_percent(0.000_284), "0.0284 percent");
+        assert_eq!(fine_percent(0.000_002_13), "0.000213 percent");
+        assert_eq!(fine_percent(0.000_000_5), "0.0000500 percent");
+        // A number that is too small for 15 decimals is written with 15.
+        assert_eq!(fine_percent(1e-30), "0.000000000000000 percent");
+        assert_eq!(fine_percent(-0.000_284), "-0.0284 percent");
+    }
+
+    #[test]
+    fn the_text_of_a_limit_names_the_limit_and_both_numbers() {
+        assert_eq!(
+            limit_text(1_000, 0.000_002_64, 0.000_001),
+            "the solve ended at its limit of 1000 iterations with an exploitability of 0.000264 \
+             percent of the pot, above the target of 0.000100 percent; the result is written and \
+             says so with converged: false"
+        );
+        let one = limit_text(1, 0.5, 0.003);
+        assert!(one.starts_with("the solve ended at its limit of 1 iteration with an "));
+        assert!(one.contains(" of 50.000 percent of the pot, above the target of 0.300 percent;"));
+    }
 }
