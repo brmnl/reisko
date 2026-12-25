@@ -149,9 +149,12 @@ the defaults of `reisko-tree`:
 
 The solve stops when the exploitability is at most the target, or at the
 iteration limit. The exploitability is computed with an exact best response
-at the start, after 10 iterations and then where the last check predicts
-that the target is reached: at a multiple of 10 that is at least 10
-iterations later. A solve needs a handful of checks.
+at some of the multiples of 10 iterations: at the start, then at distances
+that at most double, half the way to where the last check predicts the
+target, and every 10 iterations once a check finds the exploitability
+within twice the target. A solve ends where it would end with a check every
+10 iterations, with rare exceptions. The documentation of `SolveOptions` in
+`reisko-postflop` has the rule and what was measured.
 
 ### Memory
 
@@ -918,7 +921,7 @@ The report `<PACK>.report.json` says what the solve of every flop reached:
   "kind": "report",
   "job": "tiny",
   "generated": "2026-12-23",
-  "solver_version": "0.1.0",
+  "solver_version": "0.1.0+results.1",
   "target": 0.005,
   "max_iterations": 200,
   "flops": [
@@ -972,9 +975,18 @@ The name of the job file in `state.json` goes into the manifest of the
 pack. A state file whose name is not the name of a file, by the rule for
 the job file of `generate`, is refused.
 
-A job is finished by the same version of the tool that started it. A work
-directory of another version is refused, because another version of the
-solver could give other numbers.
+A job is finished by the same version of the solver that started it. A
+work directory of another version is refused, because its parts were solved
+to other numbers.
+
+The version of the solver is the version of the tool and, behind it, the
+revision of the results of the postflop solver, such as `0.1.0+results.1`.
+The revision is raised by every change of the solver that alters what a
+solve gives: a strategy, a value, an exploitability or the iteration at
+which a solve ends. Such a change can come between two releases of the tool,
+so the version of the tool alone does not tell two solvers apart. A work
+directory or a pack that states the version of the tool alone was written
+before the revision was part of it, and counts as another version.
 
 ## `reisko split` and `reisko merge`
 
@@ -1645,9 +1657,11 @@ of the stored strategy itself. That would need a solver that takes the
 strategy of the flop from the pack and solves only the later streets, which
 the postflop solver does not offer yet.
 
-A pack of another version of the tool cannot be solved again, because
-another version of the solver may give other numbers. The accuracy check
-then fails with a message that says so. `--sample 0` checks the rest.
+A pack of another version of the solver cannot be solved again, because
+another version may give other numbers. The accuracy check then fails with
+a message that names both versions. `--sample 0` checks the rest. The
+version of the solver holds the revision of its results, see
+[`reisko resume`](#reisko-resume).
 
 ### Limits of the new solve
 
@@ -1680,7 +1694,7 @@ As text:
 
 ```text
 pack: packs/tiny.pack
-structure: 87329 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0, generated 2026-12-23
+structure: 87329 bytes, format 1, 24 blocks of 3 flops; solver 0.1.0+results.1, generated 2026-12-23
 job: tiny
 report: packs/tiny.pack.report.json
 target: 0.500 percent of the pot; worst flop 0.104 percent, mean 0.073 percent; 0 above the target
@@ -1926,7 +1940,7 @@ check      0.9922    0.563      best
 bet:50     0.0078  -48.086  selected
 value of the hand: 0.183 chips
 loss of the selected action: 48.649 chips, 4.865 big blinds, 48.649 percent of the pot
-reference: the stored solution; job tiny, solver 0.1.0, generated 2026-12-23, exploitability 0.104 percent of the pot
+reference: the stored solution; job tiny, solver 0.1.0+results.1, generated 2026-12-23, exploitability 0.104 percent of the pot
 ```
 
 - The frequency of an action is how often the strategy takes it with the
@@ -2775,7 +2789,7 @@ The paths are written as they were given.
   "structure": {
     "bytes": 87329,
     "format_version": 1,
-    "solver_version": "0.1.0",
+    "solver_version": "0.1.0+results.1",
     "generated": "2026-12-23",
     "job": "tiny",
     "flops": 3,
@@ -2837,7 +2851,7 @@ The manifest of a pack:
   "kind": "manifest",
   "pack": "packs/tiny.pack",
   "format_version": 1,
-  "solver_version": "0.1.0",
+  "solver_version": "0.1.0+results.1",
   "generated": "2026-12-23",
   "license": "CC-BY-4.0",
   "origin": { "generated_by": "Example Lab", "job": "tiny.json" },
@@ -2995,7 +3009,7 @@ A decision:
   "pack_bytes": 87329,
   "parts": 2,
   "flops": 3,
-  "solver_version": "0.1.0",
+  "solver_version": "0.1.0+results.1",
   "generated": "2026-12-23",
   "exploitability_share": {
     "target": 0.005,
@@ -3152,7 +3166,7 @@ The lines are in the order of the nodes of the preflop tree.
     "reference": {
       "kind": "stored",
       "job": "tiny",
-      "solver_version": "0.1.0",
+      "solver_version": "0.1.0+results.1",
       "generated": "2026-12-23",
       "exploitability_share": 0.0010440236189766387,
       "re_solve_accuracy_share": null,
