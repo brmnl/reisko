@@ -202,12 +202,13 @@ check every 10 iterations:
 - without a bound, if the exploitability is at or below the target at one
   multiple of 10 iterations and above it again at the next.
 
-Measured on 2026-12-25 with the solver of this change, whose iterations are
-those of the solver before. Every game was solved with a check every 10
-iterations up to a limit, and its exploitability at every multiple of 10 was
-recorded. The targets are 1, 0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01,
-0.005, 0.002, 0.001, 0.0005, 0.0002 and 0.0001 percent of the pot, as far as
-the game reaches them within its limit.
+Measured on 2026-12-25 with the solver as it was before the folds took their
+sums from the visits around them, which changes the rounding of a solve.
+Every game was solved with a check every 10 iterations up to a limit, and
+its exploitability at every multiple of 10 was recorded. The targets are 1,
+0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005,
+0.0002 and 0.0001 percent of the pot, as far as the game reaches them within
+its limit.
 
 | Game | Limit of iterations |
 |---|---|
@@ -239,7 +240,11 @@ solves ended later: the river of about 20 hands to 0.001 percent, at 1,160
 iterations for 1,060. Its exploitability went up and down between one and
 two and a half times the target for hundreds of iterations, and was at the
 target at one multiple of 10. That is the third case above, and the reason
-for the two and a half.
+for the two and a half. With the sums of the folds the same solve ended at
+1,210 iterations for 1,080 with such checks. With checks 10 iterations
+apart within two and a half times the target it ends at the same iteration
+with both schedules, like the six other solves of this river that a test
+runs.
 
 The checks of solves of the reference game, as the iterations at which they
 happen. The lists of the turn and of `river` are the rule applied to the
@@ -257,10 +262,11 @@ recorded exploitability, and the others are observed in the solver.
 
 A check of the turn of the reference game takes 0.07 s, about as much as an
 iteration. `reisko bench` of the turn to 0.5 percent on one thread, best of
-five runs at a load average of 8 to 10: 11.74 s with 11.13 s of processor
-time, for 12.40 s with 11.71 s before this change. The 6 checks that are
-left out are 0.4 s of that. The times of the other sections of this page
-were measured with a check every 10 iterations.
+five runs at a load average of 8 to 10, before the sums of the folds: 11.74
+s with 11.13 s of processor time, for 12.40 s with 11.71 s with a check
+every 10 iterations. The 6 checks that are left out are 0.4 s of that. The
+times of the other sections of this page were measured with a check every 10
+iterations.
 
 ### Cheaper iterations
 
