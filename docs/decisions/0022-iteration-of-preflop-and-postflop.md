@@ -316,10 +316,17 @@ directory is created, and in a directory with a started iteration before
 the first round that is not there. A run that is finished solves nothing
 and answers with any memory limit. The memory limit of a flop and the
 limit of the nodes of the preflop tree may change between two runs on one
-directory, because they change no result. Nothing else may. The memory
-limit is stated in the jobs and the packs that are written after the
-change. The limit of the nodes is stated in no file of a round: the
-preflop solutions state the number of nodes of the tree in its place.
+directory, because they change no result. Nothing else may. The job of a
+line whose pack is not in place is written again and states the new memory
+limit. A pack states the limit with which its generation started: the new
+one if it is started after the change, and the old one if its generation
+was stopped before the change and goes on from its work directory. The
+limit of the nodes is stated in no file of a round: the preflop solutions
+state the number of nodes of the tree in its place. A directory with a
+started iteration is opened before the check of the memory: it takes the
+limits of the iteration file, and the temporary files of a killed run go,
+also in a run that then fails the check and in a run on a finished
+directory.
 
 A round file states the checksum of each of its two solutions and, as its
 last field, the checksum of its own bytes before that field. A round file

@@ -346,15 +346,26 @@ pub(crate) fn iterate(args: &IterateArgs) -> Result<IterateOutput, CliError> {
     })
 }
 
-/// Returns the error of a round file that cannot be used.
-fn bad_round(dir: &IterationDir, name: &str, reason: &str) -> CliError {
+/// What every refusal of a round file ends with: what the command does
+/// not do, and how to go on. A round is solved from the round before it
+/// and its packs, so it can be solved again whatever its file holds.
+const ROUND_HINT: &str = "the command does not replace it, and it solves the round again after \
+                          the file is moved away";
+
+/// Returns the error of a round file that is refused: what is wrong with
+/// it, and the hint of [`ROUND_HINT`].
+fn refused_round(dir: &IterationDir, name: &str, wrong: &str) -> CliError {
     CliError::Work {
         path: shown(&dir.file(name)),
-        reason: format!(
-            "the file is not the round file of this iteration: {reason}; the command does not \
-             replace it"
-        ),
+        reason: format!("{wrong}; {ROUND_HINT}"),
     }
+}
+
+/// Returns the error of a round file that cannot be read as the round
+/// file of this iteration.
+fn bad_round(dir: &IterationDir, name: &str, reason: &str) -> CliError {
+    let wrong = format!("the file is not the round file of this iteration: {reason}");
+    refused_round(dir, name, &wrong)
 }
 
 /// Reads the file of a round, or returns `None` if the round is not solved
@@ -372,14 +383,9 @@ fn load_round(
         .map_err(|error| bad_round(dir, &name, &quoted(&error.to_string())))?;
     // The file is the one that its round wrote, byte for byte.
     if !is_sealed(&bytes, file.checksum) {
-        return Err(CliError::Work {
-            path: shown(&dir.file(&name)),
-            reason: String::from(
-                "the file is not what its round wrote: its bytes do not have the checksum that \
-                 it states; the command does not replace it, and it solves the round again after \
-                 the file is moved away",
-            ),
-        });
+        let wrong = "the file is not what its round wrote: its bytes do not have the checksum \
+                     that it states";
+        return Err(refused_round(dir, &name, wrong));
     }
     let lines = iteration.lines();
     let weights = |range: &Vec<f64>| {
@@ -1374,6 +1380,74 @@ mod tests {
 
     /// The checksum of the file of [`small_file`].
     const PINNED: u32 = 1_492_742_081;
+
+    #[test]
+    fn the_solves_of_a_round_have_the_number_of_nodes_as_their_limit() {
+        // The limit of the iteration file is not what a solution states.
+        let text = |limit: &str| {
+            r#"{
+                "schema": 1,
+                "name": "nodes",
+                "preflop": { "stacks": [2000, 2000]LIMIT },
+                "postflop": { "tree": { "max_raises": 0 } },
+                "flops": ["Ks 7d 4c"],
+                "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+            }"#
+            .replace("LIMIT", limit)
+        };
+        let plain = Iteration::parse(&text("")).unwrap();
+        let nodes = plain.tree().len();
+        assert_eq!(plain.tree().config().max_nodes(), 10_000);
+        assert_eq!(
+            preflop_args(&plain).max_nodes,
+            u32::try_from(nodes).unwrap()
+        );
+        let other = Iteration::parse(&text(", \"max_nodes\": 500")).unwrap();
+        assert_eq!(other.tree().config().max_nodes(), 500);
+        assert_eq!(
+            preflop_args(&other).max_nodes,
+            u32::try_from(nodes).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_classes_without_an_error_are_named_in_one_line() {
+        let mut view = ErrorView {
+            largest: Some(0.5),
+            mean: Some(0.25),
+            without_error: [
+                vec![String::from("AKo")],
+                vec![String::from("22"), String::from("72o")],
+            ],
+            small_sample: false,
+        };
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(
+            text,
+            "; sampling error 0.5000 at most and 0.2500 on average, in big blinds; 1 and 2 \
+             classes of the two players show no spread in the sample and have no stated error: \
+             AKo 22 72o"
+        );
+        // A small sample adds its warning, and a line without such classes
+        // does not name any.
+        view.small_sample = true;
+        view.without_error = [Vec::new(), Vec::new()];
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(
+            text,
+            "; sampling error 0.5000 at most and 0.2500 on average, in big blinds; warning: the \
+             sample has fewer than 10 flops, and a stated error is too small"
+        );
+        // Without any error, the line says so and names no class.
+        view.largest = None;
+        view.mean = None;
+        view.without_error = [vec![String::from("AKo")], Vec::new()];
+        let mut text = String::new();
+        view.write(&mut text);
+        assert_eq!(text, "; no sampling error can be stated from this sample");
+    }
 
     #[test]
     fn a_round_file_states_the_checksum_of_its_bytes() {

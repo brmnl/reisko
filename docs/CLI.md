@@ -1273,8 +1273,10 @@ limits that the result states:
 - An error of 0 is stated only for all flops. A hand class for which the
   sample shows no spread has a value and no error: it has hands on fewer
   than two flops of the sample, or its flops leave no spread around its
-  value, as with the same value on each of them. The line counts and names
-  these classes.
+  value, as with the same value on each of them. A flop shows a spread if
+  it is further from the value than 2^-40 of its size, about 9.1e-13,
+  which is above what the rounding of the sums can make. The line counts
+  and names these classes.
 - A sample of one flop has no error at all, and the line says that none can
   be stated.
 - With few flops the stated error is too small. In a test with samples from
@@ -1418,11 +1420,16 @@ file.
 A round file is read only if it is what its round wrote, byte for byte:
 its bytes must have the checksum that its last field states. One changed
 digit, a changed reason of a stop or an added space is refused, in a run
-that goes on as in one that answers. The error names the file. The command
-does not replace it. After the file is moved away, the same command solves
-the round again and writes the same file. The checksum finds damage and
-edits that leave it as it is. It does not protect against an edit that
-also writes a new checksum.
+that goes on as in one that answers. A file that does not read as the
+round file is refused in the same way: a file without the field
+`checksum`, as a build before the checksum wrote it, a file that is cut
+short, and the file of another round or iteration. Every such error names
+the file and what is wrong with it, and it ends with the same two
+statements: the command does not replace the file, and it solves the round
+again after the file is moved away. The round then gets the same file as
+in a run without the damage. The checksum finds damage and edits that
+leave it as it is. It does not protect against an edit that also writes a
+new checksum.
 
 **Memory.** Before anything is solved, the command checks the memory of
 the largest job that a round can ask for: the job of every line that can
@@ -1435,16 +1442,28 @@ iteration is opened and its round files are read first, and the check runs
 before the first round that is not there. A run that is finished solves
 nothing, so it answers with any memory limit.
 
+Opening a directory with a started iteration does two things before the
+check: `iteration.json` takes the limits of the iteration file, and the
+temporary files of a run that was killed are removed. So both happen in a
+run that then fails the check, with the exit status 1, and in a run on a
+finished directory with a limit that no job fits, which answers with the
+exit status 0. No file of a round changes in either.
+
 **What may change between two runs.** The directory holds one iteration.
 Two settings of the iteration file may change between two runs on one
 directory, because they change no result: `postflop.solve.memory_limit`
 and `preflop.max_nodes`. The directory then takes the new file, also when
-the run then fails the check of the memory. The jobs of the lines that are
-written after the change state the new memory limit, and so do the packs
-of these jobs. A directory with such a change differs in these files and
-in `iteration.json` from one of a run without it, and in no round file and
-no solution. The limit of the nodes is stated in `iteration.json` only.
-The number
+the run then fails the check of the memory. The job of a line whose pack
+is not in place is written again, so it states the new memory limit. A
+pack states the limit with which its generation started. A pack that is
+started after the change states the new limit. A pack whose generation
+was stopped before the change goes on from its work directory, which
+holds the job of its start: it states the old limit, next to a job file
+with the new one. The command takes such a pack, because the memory limit
+is no part of what it compares. A directory with such a change can differ
+in these jobs and packs and in `iteration.json` from one of a run without
+it, and in no round file and no solution. The limit of the nodes is stated
+in `iteration.json` only. The number
 of threads is an argument and may change too. Any other change is refused
 as another iteration: also the round limit, the target and the texts,
 which the packs state. The same version of the tool that started an
