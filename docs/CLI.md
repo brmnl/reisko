@@ -149,7 +149,9 @@ the defaults of `reisko-tree`:
 
 The solve stops when the exploitability is at most the target, or at the
 iteration limit. The exploitability is computed with an exact best response
-every 10 iterations.
+at the start, after 10 iterations and then where the last check predicts
+that the target is reached: at a multiple of 10 that is at least 10
+iterations later. A solve needs a handful of checks.
 
 ### Memory
 

@@ -142,8 +142,11 @@ target/release/reisko bench --case reference-flop-no-raises --threads 4 --memory
 ```
 
 The times of one iteration and the river solves are from the criterion
-benchmark `targets`. The exploitability is checked every 10 iterations with
-an exact best response, and the time of a solve includes the checks.
+benchmark `targets`. For these times the exploitability was checked every 10
+iterations with an exact best response, and the time of a solve includes the
+checks. Today a solve predicts its checks and needs 4 to 7 of them where
+these solves made 15 to 32. It ends at the same iterations. Its times are
+not measured anew here.
 
 | Subgame | Iterations to 0.5 percent | Iterations to 0.3 percent | One iteration | Solve on one thread | Solve on four threads | Memory at the peak |
 |---|---|---|---|---|---|---|

@@ -133,7 +133,10 @@ fn a_looser_target_stops_earlier() {
 
 #[test]
 fn a_solve_in_steps_equals_a_single_solve() {
-    let options = SolveOptions::new().with_target(0.002);
+    // A fixed interval: the steps check where the single call checks.
+    let options = SolveOptions::new()
+        .with_target(0.002)
+        .with_check_interval(10);
     let mut single = Solver::new(river().unwrap(), Discount::dcfr());
     let expected = single.solve(&options);
     assert!(expected.converged());
@@ -141,19 +144,48 @@ fn a_solve_in_steps_equals_a_single_solve() {
 
     // The caller raises the limit by 20 iterations per step and could stop
     // between the steps.
-    let mut stepped = Solver::new(river().unwrap(), Discount::dcfr());
-    let mut limit = 0;
-    let report = loop {
-        limit += 20;
-        let report = stepped.solve(&options.with_max_iterations(limit));
-        assert!(report.iterations() <= limit);
-        if report.converged() {
-            break report;
+    let in_steps = |options: SolveOptions, step: u64| {
+        let mut stepped = Solver::new(river().unwrap(), Discount::dcfr());
+        let mut limit = 0;
+        loop {
+            limit += step;
+            let report = stepped.solve(&options.with_max_iterations(limit));
+            assert!(report.iterations() <= limit);
+            if report.converged() {
+                break (report, stepped);
+            }
+            assert_eq!(report.iterations(), limit);
         }
-        assert_eq!(report.iterations(), limit);
     };
+    let (report, stepped) = in_steps(options, 20);
     assert_eq!(report, expected);
     assert_eq!(strategies(&stepped), strategies(&single));
+
+    // Predicted checks: the steps check where the single call checks and
+    // at every limit. They end where the single call ends, or at an
+    // earlier limit at which the target is reached already.
+    let predicted = options.with_predicted_checks();
+    let mut single = Solver::new(river().unwrap(), Discount::dcfr());
+    let expected = single.solve(&predicted);
+    assert!(expected.converged());
+    for step in [20, 30, 70] {
+        let (report, stepped) = in_steps(predicted, step);
+        assert!(report.iterations() <= expected.iterations(), "{step}");
+        if report.iterations() == expected.iterations() {
+            assert_eq!(report, expected);
+            assert_eq!(strategies(&stepped), strategies(&single));
+        } else {
+            // An earlier end is a limit.
+            assert_eq!(report.iterations() % step, 0);
+        }
+    }
+    // A limit behind the end of the single call changes nothing.
+    let mut limited = Solver::new(river().unwrap(), Discount::dcfr());
+    let limit = expected.iterations() + 5;
+    assert_eq!(
+        limited.solve(&predicted.with_max_iterations(limit)),
+        expected
+    );
 
     // Iterations that were run before count toward the limit.
     let mut resumed = Solver::new(river().unwrap(), Discount::dcfr());
@@ -164,6 +196,40 @@ fn a_solve_in_steps_equals_a_single_solve() {
     let report = limited.solve(&options.with_target(0.0).with_max_iterations(15));
     assert_eq!(report.iterations(), 20);
     assert!(!report.converged());
+}
+
+#[test]
+fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
+    // Both schedules run the same iterations, so a solve that ends at the
+    // same iteration gives the same report.
+    let solve = |options: SolveOptions| {
+        let mut solver = Solver::new(river().unwrap(), Discount::dcfr());
+        solver.solve(&options)
+    };
+    for target in [0.01, 0.005, 0.003] {
+        let options = SolveOptions::new().with_target(target);
+        let predicted = solve(options);
+        assert_eq!(
+            predicted,
+            solve(options.with_check_interval(10)),
+            "{target}"
+        );
+    }
+    // Toward a tight target the exploitability of this small game falls in
+    // steps, faster than a check predicts. The prediction then looks past
+    // the iteration at which the target is reached: to 0.1 percent it ends
+    // at 160 iterations for 150, and to 0.02 percent at 330 for 290.
+    for (target, every_ten, predicted) in [(0.001, 150, 160), (0.000_2, 290, 330)] {
+        let options = SolveOptions::new().with_target(target);
+        let late = solve(options);
+        let early = solve(options.with_check_interval(10));
+        assert!(late.converged() && early.converged());
+        assert_eq!(
+            (early.iterations(), late.iterations()),
+            (every_ten, predicted),
+            "{target}"
+        );
+    }
 }
 
 #[test]
@@ -298,7 +364,7 @@ fn a_live_solve_has_a_stable_key() {
     // The text form is part of what applications store.
     assert_eq!(
         key.as_str(),
-        "v1;pack-a@1f2e;Ks7d4c2s;check/bet 75/raise to 250/call;OOP;0.005;200;10"
+        "v1;pack-a@1f2e;Ks7d4c2s;check/bet 75/raise to 250/call;OOP;0.005;200;predicted"
     );
     assert_eq!(key.to_string(), key.as_str());
     // The same input gives the same key.
@@ -373,7 +439,38 @@ fn a_live_solve_has_a_stable_key() {
     assert_eq!(keys.len(), others.len() + 1);
     // A name cannot break the form of the key.
     let odd = LiveKey::new("a;b", &[], &[], Position::InPosition, &SolveOptions::new());
-    assert_eq!(odd.as_str(), "v1;a,b;;;IP;0.003;1000;10");
+    assert_eq!(odd.as_str(), "v1;a,b;;;IP;0.003;1000;predicted");
+}
+
+#[test]
+fn the_key_of_a_live_solve_states_the_schedule_of_the_checks() {
+    let board = Card::parse_list("Ks 7d 4c 2s").unwrap();
+    let options = SolveOptions::new()
+        .with_target(0.005)
+        .with_max_iterations(200);
+    let key = |options: &SolveOptions| {
+        LiveKey::new(
+            "pack-a@1f2e",
+            &board,
+            &[Action::Check],
+            Position::InPosition,
+            options,
+        )
+    };
+    // The two schedules can end a solve at different iterations, so their
+    // keys differ. A fixed interval keeps the form that it always had.
+    assert_eq!(
+        key(&options).as_str(),
+        "v1;pack-a@1f2e;Ks7d4c2s;check;IP;0.005;200;predicted"
+    );
+    assert_eq!(
+        key(&options.with_check_interval(10)).as_str(),
+        "v1;pack-a@1f2e;Ks7d4c2s;check;IP;0.005;200;10"
+    );
+    assert_eq!(
+        key(&options.with_check_interval(10).with_predicted_checks()),
+        key(&options)
+    );
 }
 
 #[test]
@@ -382,6 +479,7 @@ fn options_have_documented_defaults() {
     assert_eq!(options, SolveOptions::new());
     assert!((options.target() - 0.003).abs() < 1e-15);
     assert_eq!(options.max_iterations(), 1_000);
+    assert!(options.predicts_checks());
     assert_eq!(options.check_interval(), 10);
     let changed = options
         .with_target(0.005)
@@ -389,7 +487,13 @@ fn options_have_documented_defaults() {
         .with_check_interval(5);
     assert!((changed.target() - 0.005).abs() < 1e-15);
     assert_eq!(changed.max_iterations(), 50);
+    assert!(!changed.predicts_checks());
     assert_eq!(changed.check_interval(), 5);
+    // Back to the predicted checks, which keep the other settings.
+    let back = changed.with_predicted_checks();
+    assert!(back.predicts_checks());
+    assert_eq!(back.check_interval(), 10);
+    assert_eq!(back, options.with_target(0.005).with_max_iterations(50));
 }
 
 fn small_range() -> impl Strategy<Value = Vec<WeightedHand>> {
@@ -411,7 +515,7 @@ proptest! {
         second in small_range(),
         target in proptest::sample::select(vec![0.0, 0.001, 0.01, 0.1, 10.0]),
         limit in 0u64..60,
-        interval in 0u64..25,
+        interval in proptest::option::of(0u64..25),
         before in 0u64..15,
     ) {
         let board = Card::parse_list("Ks 7d 4c 3h 2s").unwrap();
@@ -420,10 +524,12 @@ proptest! {
             // The ranges share all their cards.
             return Ok(());
         };
+        // Without an interval the checks are predicted, at multiples of 10.
         let options = SolveOptions::new()
             .with_target(target)
-            .with_max_iterations(limit)
-            .with_check_interval(interval);
+            .with_max_iterations(limit);
+        let options = interval.map_or(options, |interval| options.with_check_interval(interval));
+        let interval = interval.unwrap_or(10);
         let mut solver = Solver::new(subgame, Discount::dcfr());
         solver.run(before);
         let report = solver.solve(&options);

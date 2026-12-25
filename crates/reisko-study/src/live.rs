@@ -380,8 +380,10 @@ pub(crate) struct Fixed {
 ///
 /// The exploitability of a solve is checked once at its start and once
 /// after every step: at the multiples of the check interval and at the
-/// limit. A single call checks at the same iterations, so the result does
-/// not depend on the steps.
+/// limit. This holds for options with predicted checks too, whose step is
+/// 10 iterations: the two solves take turns, so every step ends with a
+/// check. A single call with a fixed interval checks at the same
+/// iterations, so the result does not depend on the steps.
 ///
 /// `stop` is asked before every iteration of either solve, with the
 /// number of iterations that this one of the two has run. A time limit of
