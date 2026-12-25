@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{TestResult, list, number, numbers, reisko, reisko_args, shape, solve, text};
+use common::{Run, TestResult, list, number, numbers, reisko, reisko_args, shape, solve, text};
 use serde_json::{Value, json};
 
 /// A river subgame with an empty range, a pot and a stack still to add.
@@ -229,20 +229,98 @@ fn rake_is_taken_from_the_pot() -> TestResult {
     Ok(())
 }
 
+/// Parses the result of a solve that its iteration limit ended before the
+/// target. The command succeeded, its result says `converged: false`, and
+/// standard error has the one line that says so, with the limit and the
+/// two numbers of the result. `target` is the target as that line writes
+/// it.
+fn at_limit(run: &Run, target: &str) -> TestResult<Value> {
+    assert_eq!(run.status, Some(0), "{run:?}");
+    let result: Value = serde_json::from_str(&run.stdout)?;
+    assert_eq!(result["report"]["converged"], json!(false));
+    let limit = number(&result, "/settings/max_iterations")?;
+    assert_eq!(number(&result, "/report/iterations")?, limit);
+    let reached = number(&result, "/report/exploitability_share")?;
+    assert!(reached > number(&result, "/settings/target")?);
+    // The games of these tests end above a tenth of a percent of the pot,
+    // which is written with three decimals.
+    assert!(reached >= 0.001, "{reached}");
+    let iterations = if limit > 1.0 {
+        "iterations"
+    } else {
+        "iteration"
+    };
+    let expected = format!(
+        "warning: the solve ended at its limit of {limit} {iterations} with an exploitability of \
+         {:.3} percent of the pot, above the target of {target}; the result is written and says \
+         so with converged: false\n",
+        reached * 100.0
+    );
+    assert_eq!(run.stderr, expected);
+    Ok(result)
+}
+
 #[test]
 fn the_shape_of_the_result_is_pinned() -> TestResult {
-    // The target of 0 is never reached, so the solve runs all iterations.
+    // The target of 0 is never reached, so the solve runs all iterations
+    // and says on standard error that its limit ended it.
     let game = half_street("KcKd:0.5,QhJh:0.5", "100", "0.75");
     let line = format!("solve {game} --target 0 --max-iterations 100");
     let pretty = reisko(&format!("{line} --pretty"))?;
-    pretty.json()?;
+    let result = at_limit(&pretty, "0.000 percent")?;
     let expected = include_str!("data/solve_postflop.json");
     assert_eq!(shape(&pretty.stdout), expected);
 
     // Without `--pretty` the same result is written on one line.
     let compact = reisko(&line)?;
     assert_eq!(compact.stdout.lines().count(), 1);
-    assert_eq!(compact.json()?, pretty.json()?);
+    assert_eq!(at_limit(&compact, "0.000 percent")?, result);
+    Ok(())
+}
+
+#[test]
+fn a_solve_that_its_limit_ends_says_so_on_standard_error() -> TestResult {
+    let game = half_street("KcKd:0.5,QhJh:0.5", "100", "0.75");
+    // The limit ends the solve: the status is 0, the result is written,
+    // and one line on standard error names the limit, what was reached and
+    // the target.
+    let run = reisko(&format!("solve {game} --target 0 --max-iterations 100"))?;
+    let ended = at_limit(&run, "0.000 percent")?;
+    assert!(
+        run.stderr.starts_with(
+            "warning: the solve ended at its limit of 100 iterations with an exploitability of 0."
+        ),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stderr.lines().count(), 1);
+    // A target that three decimals would write as 0, and a limit of one
+    // iteration.
+    let run = reisko(&format!(
+        "solve {game} --target 0.000001 --max-iterations 20"
+    ))?;
+    at_limit(&run, "0.000100 percent")?;
+    let run = reisko(&format!("solve {game} --target 0.0005 --max-iterations 1"))?;
+    at_limit(&run, "0.0500 percent")?;
+    let run = reisko(&format!(
+        "solve {game} --target 0 --max-iterations 100 --root-only --threads 2"
+    ))?;
+    let root = at_limit(&run, "0.000 percent")?;
+    assert_eq!(root["report"], ended["report"]);
+
+    // A solve that reaches its target writes nothing to standard error,
+    // also when it reaches the target at its last iteration.
+    let reached = reisko(&format!("solve {game} --target 0.01 --max-iterations 4000"))?;
+    assert_eq!((reached.status, reached.stderr.as_str()), (Some(0), ""));
+    let result = reached.json()?;
+    assert_eq!(result["report"]["converged"], json!(true));
+    let last = number(&result, "/report/iterations")?;
+    assert!(last < 4000.0, "{last}");
+    let exact = reisko(&format!(
+        "solve {game} --target 0.01 --max-iterations {last}"
+    ))?;
+    assert_eq!(exact.stderr, "");
+    assert_eq!(exact.json()?["report"], result["report"]);
     Ok(())
 }
 

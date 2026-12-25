@@ -2165,9 +2165,11 @@ pub(crate) fn narrow(value: f64) -> f32 {
 }
 
 /// Returns the weight of an accumulated regret in the current strategy: the
-/// regret if it is positive, and 0 otherwise.
+/// regret if it is positive, and 0 otherwise. A regret of minus zero gives
+/// zero on every machine, as in [`positive`]: a maximum of the two zeros
+/// may be either of them.
 fn positive_part(regret: f64) -> f64 {
-    regret.max(0.0)
+    if regret > 0.0 { regret } else { 0.0 }
 }
 
 /// Returns the weight of an accumulated regret in the current strategy of
@@ -2574,6 +2576,54 @@ mod tests {
     use reisko_tree::{BetTree, Street, TreeConfig};
 
     use super::*;
+
+    #[test]
+    fn the_positive_part_of_minus_zero_is_zero() {
+        // The bits of the weight of a regret in the choice of a safe
+        // re-solve: zero for both zeros, for every negative regret and for
+        // a regret that is no number, and the regret itself above zero.
+        let zero = 0.0_f64.to_bits();
+        assert_eq!(zero, 0);
+        assert_eq!((-0.0_f64).to_bits(), 1 << 63);
+        for regret in [-0.0, 0.0, -f64::MIN_POSITIVE, -1.5, f64::NEG_INFINITY] {
+            assert_eq!(positive_part(regret).to_bits(), zero, "{regret}");
+        }
+        assert_eq!(positive_part(f64::NAN).to_bits(), zero);
+        assert_eq!(positive_part(-f64::NAN).to_bits(), zero);
+        for regret in [f64::from_bits(1), f64::MIN_POSITIVE, 1.5, f64::INFINITY] {
+            assert_eq!(positive_part(regret).to_bits(), regret.to_bits());
+        }
+        // The 32-bit function of an iteration has the same rule, for
+        // every stored number.
+        let stored = [
+            -0.0_f32,
+            0.0,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.25,
+            -0.25,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for regret in stored {
+            assert_eq!(
+                positive_part(f64::from(regret)).to_bits(),
+                f64::from(positive(regret)).to_bits(),
+                "{regret}"
+            );
+            assert!(!positive(regret).is_sign_negative(), "{regret}");
+        }
+        // The choice of a safe re-solve, by action and then by hand. A
+        // hand whose regrets are zeros of both signs takes both actions
+        // alike. A hand with a regret of minus zero and a positive one
+        // takes the first action with a share of plus zero.
+        let strategy = matched(&[-0.0, -0.0, 0.0, 2.0], 2, 2);
+        let bits: Vec<u64> = strategy.iter().map(|share| share.to_bits()).collect();
+        assert_eq!(bits, [0.5_f64, 0.0, 0.5, 1.0].map(f64::to_bits));
+    }
 
     #[test]
     fn a_strategy_is_the_same_by_hands_by_lanes_and_by_actions() {

@@ -540,9 +540,10 @@ pot.
   game, and it is below 0.00005 percent on the rivers that were run this
   long. Stored data has a target of 0.3 percent and a live solve one of 0.5.
 - **A solve to a target below the floor of its game runs to its iteration
-  limit and reports `converged: false`. Nothing else tells the caller.** The
-  exploitability that it reports is exact, because the best response is
-  computed with 64 bits.
+  limit and reports `converged: false`.** `reisko solve postflop` then also
+  writes a line on standard error. The library tells the caller nothing
+  else. The exploitability that it reports is exact, because the best
+  response is computed with 64 bits.
 
 Not measured: the time of a solve with compact storage, the criterion
 benchmark `targets`, an idle machine and another processor.
