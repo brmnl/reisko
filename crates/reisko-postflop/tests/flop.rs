@@ -183,7 +183,7 @@ fn the_result_does_not_depend_on_the_number_of_threads() {
         single.run(5);
         let expected = sample(&single);
         assert!(expected.iter().any(Option::is_some));
-        for threads in [2, 3, 7, 64] {
+        for threads in [2, 3, 4, 7, 8, 64] {
             let mut solver = Solver::new(game.clone(), Discount::dcfr()).with_threads(threads);
             assert_eq!(solver.threads(), threads);
             solver.run(5);

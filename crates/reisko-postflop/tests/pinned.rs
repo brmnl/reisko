@@ -28,6 +28,10 @@ use reisko_tree::{BetSizes, BetTree, NodeKind, Position, Street, TreeConfig};
 const OOP: Position = Position::OutOfPosition;
 const IP: Position = Position::InPosition;
 
+/// The numbers of threads on which a solve is repeated. Every number gives
+/// the same bits.
+const THREADS: [usize; 5] = [1, 2, 3, 4, 8];
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A 64-bit FNV-1a digest of numbers.
@@ -216,20 +220,19 @@ fn the_river_of_the_reference_game_is_solved_to_the_same_bits() -> TestResult {
 
 #[test]
 fn a_turn_is_solved_to_the_same_bits_on_any_number_of_threads() -> TestResult {
-    let mut found = Vec::new();
-    for threads in [1, 3] {
+    // The threads take the river cards from a queue. Which thread takes
+    // which card differs from run to run, and the bits do not.
+    for threads in THREADS {
         let mut solver = Solver::new(turn()?, Discount::dcfr()).with_threads(threads);
         solver.run(20);
-        found.push(digest(&solver, 5));
+        assert_eq!(digest(&solver, 5), "affae9c2935f3d2b", "{threads} threads");
     }
-    let subgame = turn()?.with_storage(Storage::Compact);
-    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(2);
-    solver.run(12);
-    found.push(digest(&solver, 5));
-    assert_eq!(
-        found,
-        ["affae9c2935f3d2b", "affae9c2935f3d2b", "4f8111f177468d15"]
-    );
+    for threads in [1, 2, 8] {
+        let subgame = turn()?.with_storage(Storage::Compact);
+        let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(threads);
+        solver.run(12);
+        assert_eq!(digest(&solver, 5), "4f8111f177468d15", "{threads} threads");
+    }
     Ok(())
 }
 
@@ -243,22 +246,22 @@ fn the_turn_of_the_reference_game_starts_with_the_same_bits() -> TestResult {
 
 #[test]
 fn a_flop_with_equivalent_cards_is_solved_to_the_same_bits() -> TestResult {
-    let mut found = Vec::new();
-    for threads in [1, 4] {
+    // The turn cards have branches of different sizes here, so the
+    // threads do not take them in the order of the cards.
+    for threads in THREADS {
         let subgame = flop()?;
         assert!(subgame.symmetry_count() > 1);
         let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(threads);
         solver.run(30);
-        found.push(digest(&solver, 7));
+        assert_eq!(digest(&solver, 7), "e2a2c4e67d976c36", "{threads} threads");
     }
     // Every card on its own.
-    let mut solver = Solver::new(flop()?.with_isomorphism(false), Discount::dcfr());
-    solver.run(10);
-    found.push(digest(&solver, 31));
-    assert_eq!(
-        found,
-        ["e2a2c4e67d976c36", "e2a2c4e67d976c36", "4234a1a96d2c4de9"]
-    );
+    for threads in [1, 3] {
+        let subgame = flop()?.with_isomorphism(false);
+        let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(threads);
+        solver.run(10);
+        assert_eq!(digest(&solver, 31), "4234a1a96d2c4de9", "{threads} threads");
+    }
     Ok(())
 }
 
@@ -273,9 +276,11 @@ fn a_re_solve_and_a_locked_decision_are_solved_to_the_same_bits() -> TestResult 
         .map(|(hand, step)| (*hand, 20.0 + 9.5 * f64::from(step)))
         .collect();
     let subgame = subgame.with_fixed_values(OOP, &values)?;
-    let mut solver = Solver::new(subgame, Discount::dcfr()).with_threads(2);
-    solver.run(40);
-    let re_solved = digest(&solver, 1);
+    for threads in [1, 2, 8] {
+        let mut solver = Solver::new(subgame.clone(), Discount::dcfr()).with_threads(threads);
+        solver.run(40);
+        assert_eq!(digest(&solver, 1), "54501f5b6dd6d665", "{threads} threads");
+    }
 
     // A locked decision: the player in position plays a fixed strategy at
     // the first decision after a check.
@@ -294,13 +299,12 @@ fn a_re_solve_and_a_locked_decision_are_solved_to_the_same_bits() -> TestResult 
     let mut locked = vec![0.0; actions.len()];
     locked[0] = 0.25;
     locked[1] = 0.75;
-    let mut solver = Solver::new(subgame, Discount::dcfr());
-    solver.lock_all_hands(after_check, &[], &locked)?;
-    solver.run(40);
-    assert!(solver.is_locked(after_check, &[]));
-    assert_eq!(
-        [re_solved, digest(&solver, 1)],
-        ["54501f5b6dd6d665", "80e1db3a11818013"]
-    );
+    for threads in [1, 4] {
+        let mut solver = Solver::new(subgame.clone(), Discount::dcfr()).with_threads(threads);
+        solver.lock_all_hands(after_check, &[], &locked)?;
+        solver.run(40);
+        assert!(solver.is_locked(after_check, &[]));
+        assert_eq!(digest(&solver, 1), "80e1db3a11818013", "{threads} threads");
+    }
     Ok(())
 }
