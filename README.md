@@ -8,7 +8,8 @@ every other solution is from equilibrium.
 
 ## Status
 
-Pre-release. Nothing is published on crates.io and the API is unstable.
+Version 0.1.0 is the first release. It is a tag and a GitHub release of the
+source. Nothing is published on crates.io and the API is unstable.
 
 Crates so far:
 
