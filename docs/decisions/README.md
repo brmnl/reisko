@@ -30,6 +30,7 @@ architecture decision records (ADRs) in the
 | [0020](0020-values-for-safe-re-solving-are-a-setting-of-the-job.md) | The values for safe re-solving are a setting of the job, off by default | accepted |
 | [0021](0021-speed-targets-refer-to-a-reference-game.md) | The speed targets refer to a reference game | accepted |
 | [0022](0022-iteration-of-preflop-and-postflop.md) | Preflop and postflop are iterated by a command with packs between the rounds | proposed |
+| [0023](0023-iterations-compute-with-32-bits.md) | An iteration of the postflop solver computes with 32 bits, and a solve predicts its checks | proposed |
 
 ## Adding a record
 

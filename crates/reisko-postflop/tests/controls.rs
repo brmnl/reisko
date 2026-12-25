@@ -165,15 +165,15 @@ fn a_solve_in_steps_equals_a_single_solve() {
     // at every limit. They end where the single call ends, or at an
     // earlier limit at which the target is reached already.
     let predicted = options.with_predicted_checks();
-    let mut single = Solver::new(river().unwrap(), Discount::dcfr());
-    let expected = single.solve(&predicted);
-    assert!(expected.converged());
+    let mut alone = Solver::new(river().unwrap(), Discount::dcfr());
+    let whole = alone.solve(&predicted);
+    assert!(whole.converged());
     for step in [20, 30, 70] {
         let (report, stepped) = in_steps(predicted, step);
-        assert!(report.iterations() <= expected.iterations(), "{step}");
-        if report.iterations() == expected.iterations() {
-            assert_eq!(report, expected);
-            assert_eq!(strategies(&stepped), strategies(&single));
+        assert!(report.iterations() <= whole.iterations(), "{step}");
+        if report.iterations() == whole.iterations() {
+            assert_eq!(report, whole);
+            assert_eq!(strategies(&stepped), strategies(&alone));
         } else {
             // An earlier end is a limit.
             assert_eq!(report.iterations() % step, 0);
@@ -181,11 +181,8 @@ fn a_solve_in_steps_equals_a_single_solve() {
     }
     // A limit behind the end of the single call changes nothing.
     let mut limited = Solver::new(river().unwrap(), Discount::dcfr());
-    let limit = expected.iterations() + 5;
-    assert_eq!(
-        limited.solve(&predicted.with_max_iterations(limit)),
-        expected
-    );
+    let limit = whole.iterations() + 5;
+    assert_eq!(limited.solve(&predicted.with_max_iterations(limit)), whole);
 
     // Iterations that were run before count toward the limit.
     let mut resumed = Solver::new(river().unwrap(), Discount::dcfr());
@@ -217,9 +214,9 @@ fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
     }
     // Toward a tight target the exploitability of this small game falls in
     // steps, faster than a check predicts. The prediction then looks past
-    // the iteration at which the target is reached: to 0.03 percent it ends
-    // at 290 iterations for 280, and to 0.02 percent at 370 for 330.
-    for (target, every_ten, predicted) in [(0.000_3, 280, 290), (0.000_2, 330, 370)] {
+    // the iteration at which the target is reached: to 0.2 percent it ends
+    // at 90 iterations for 80, and to 0.02 percent at 360 for 310.
+    for (target, every_ten, predicted) in [(0.002, 80, 90), (0.000_2, 310, 360)] {
         let options = SolveOptions::new().with_target(target);
         let late = solve(options);
         let early = solve(options.with_check_interval(10));

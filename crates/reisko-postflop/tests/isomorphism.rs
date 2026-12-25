@@ -332,23 +332,31 @@ fn solve_both(cards: &str, iterations: u64) -> Result<[Solver; 2], Box<dyn std::
 #[test]
 fn the_first_iterations_agree_with_and_without_isomorphism() {
     // Both solves run the same algorithm on the same game, so they agree up
-    // to rounding: values and exploitability within a billionth of a chip
-    // and every probability within a millionth, on a monotone, a two-tone,
-    // a rainbow and a paired flop.
+    // to rounding, on a monotone, a two-tone, a rainbow and a paired flop.
+    //
+    // An iteration computes with 32 bits, and the two solves add up the
+    // values of the cards in different orders. No value of these games is
+    // above the 400 chips of the pot and a stack. Two neighbors among the
+    // 32-bit numbers from 256 to 512 are 1/32,768 of a chip apart, about
+    // 0.00003 chips, so values and exploitability within this step are
+    // equal as far as an iteration can tell. Measured, they differ by less
+    // than a tenth of it: by 0.000002 chips at most. Every probability is
+    // within a millionth.
     //
     // This holds for the first iterations only. Later, rounding breaks a
     // tie between two actions differently somewhere, and the two solves
     // take different paths to the equilibrium. The next test covers that.
+    let step = f64::from(f32::EPSILON) * 256.0;
     for cards in ["Ks 7s 4s", "Ks 7s 4d", "Ks 7d 4c", "Ks Kd 4c"] {
         let [with, without] = solve_both(cards, 3).unwrap();
         let (values, plain) = (with.values(), without.values());
         for position in Position::ALL {
             let difference = (values[position.index()] - plain[position.index()]).abs();
-            assert!(difference < 1e-9, "{cards}: values differ by {difference}");
+            assert!(difference < step, "{cards}: values differ by {difference}");
         }
         let difference = (with.exploitability() - without.exploitability()).abs();
         assert!(
-            difference < 1e-9,
+            difference < step,
             "{cards}: exploitability differs by {difference}"
         );
         let difference = largest_strategy_difference(&with, &without);
@@ -362,7 +370,8 @@ fn the_first_iterations_agree_with_and_without_isomorphism() {
                 .iter()
                 .zip(without.hand_values(position))
             {
-                assert!((x - y).abs() < 1e-9, "{cards}: hand values {x} and {y}");
+                assert!(x.abs() < 400.0 && y.abs() < 400.0);
+                assert!((x - y).abs() < step, "{cards}: hand values {x} and {y}");
             }
         }
     }
@@ -391,16 +400,15 @@ fn equivalent_hands_stay_exactly_alike() {
     // On three spades, a hand and its mirror image with diamonds and clubs
     // swapped are in the same situation on the flop. With isomorphism they
     // have the same strategy bit for bit, after any number of iterations.
-    // Without it, rounding lets the two drift apart. That takes a while:
-    // after 20 iterations the two are still alike, and after 40 they
-    // differ in their last bits.
+    // Without it, the rounding of the 32 bits of an iteration lets the two
+    // drift apart: by 0.0002 after 12 iterations.
     let [mut with, mut without] = solve_both("Ks 7s 4s", 0).unwrap();
     assert_eq!(largest_mirror_difference(&with), Some(0.0));
     assert_eq!(largest_mirror_difference(&without), Some(0.0));
-    with.run(40);
-    without.run(40);
+    with.run(12);
+    without.run(12);
     assert_eq!(largest_mirror_difference(&with), Some(0.0));
-    assert!(largest_mirror_difference(&without).unwrap() > 0.0);
+    assert!(largest_mirror_difference(&without).unwrap() > 1e-6);
 }
 
 #[test]

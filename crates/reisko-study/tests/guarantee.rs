@@ -1005,10 +1005,10 @@ type Recorded = (Settings, f64, [f64; 2], [f64; 2]);
 /// change of the rounding of the solver, because the solves of the turn end
 /// at other equilibria of their games.
 const RECORDED: [Recorded; 4] = [
-    (ROUGH, 0.003, [0.331, 0.215], [-0.106, -0.528]),
-    (ROUGH, 0.000_02, [-0.107, -0.088], [-0.483, -0.510]),
-    (DEFAULT, 0.003, [0.553, 0.368], [0.184, 0.131]),
-    (DEFAULT, 0.000_02, [-0.018, -0.013], [0.161, 0.092]),
+    (ROUGH, 0.003, [0.251, 0.246], [-0.231, -0.536]),
+    (ROUGH, 0.000_02, [-0.149, -0.074], [-0.527, -0.600]),
+    (DEFAULT, 0.003, [0.546, 0.350], [0.217, 0.147]),
+    (DEFAULT, 0.000_02, [-0.008, -0.010], [-0.099, 0.107]),
 ];
 
 #[test]
@@ -1046,10 +1046,10 @@ fn the_change_over_all_turns_is_as_recorded() -> TestResult {
             assert!(found.iter().all(|change| *change <= allowed), "{found:?}");
         }
     }
-    // The stored solutions: 1.15 chips after 40 iterations, and 0.23
+    // The stored solutions: 1.18 chips after 40 iterations, and 0.22
     // chips at the default target of a job.
     let rough = solved_again(&open_pack("all", ROUGH)?)?.exploitability();
     let default = solved_again(&open_pack("all", DEFAULT)?)?.exploitability();
-    assert!((rough - 1.153).abs() < 0.001 && (default - 0.230).abs() < 0.001);
+    assert!((rough - 1.183).abs() < 0.001 && (default - 0.222).abs() < 0.001);
     Ok(())
 }

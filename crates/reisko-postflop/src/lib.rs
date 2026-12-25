@@ -92,6 +92,7 @@ mod control;
 mod error;
 mod hands;
 mod live;
+mod real;
 pub mod reference;
 mod simplify;
 mod solver;

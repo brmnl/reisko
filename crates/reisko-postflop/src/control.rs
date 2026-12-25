@@ -11,8 +11,8 @@ use crate::Solver;
 ///
 /// # When the exploitability is checked
 ///
-/// A check computes an exact best response, which costs about as much as
-/// an iteration. There are two schedules.
+/// A check computes an exact best response with 64-bit numbers, which costs
+/// about as much as one and a half iterations. There are two schedules.
 ///
 /// - Predicted checks, the default. A new solve is checked at its start
 ///   and after 10 iterations. Every check predicts the next one: after a
@@ -101,9 +101,9 @@ impl SolveOptions {
     /// at every multiple of this number of iterations, in place of the
     /// predicted checks. A value of 0 is treated as 1.
     ///
-    /// A check costs about as much as an iteration. A short interval stops
-    /// closer to the target, and a long interval spends less time on
-    /// checks.
+    /// A check costs about as much as one and a half iterations. A short
+    /// interval stops closer to the target, and a long interval spends less
+    /// time on checks.
     #[must_use]
     pub const fn with_check_interval(mut self, check_interval: u64) -> SolveOptions {
         self.check_interval = check_interval;
@@ -569,8 +569,8 @@ mod tests {
         // 0.5 and 0.1 percent.
         let stated: [(f64, &[u64]); 3] = [
             (0.005, &[0, 10, 80, 160, 180]),
-            (0.003, &[0, 10, 100, 210, 240]),
-            (0.001, &[0, 10, 170, 400, 470, 480, 490]),
+            (0.003, &[0, 10, 100, 220, 240, 250]),
+            (0.001, &[0, 10, 170, 410, 470, 490]),
         ];
         for (target, schedule) in stated {
             let predicted = SolveOptions::new().with_target(target);

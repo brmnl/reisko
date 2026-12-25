@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::real::Real;
+
 /// How a solver stores its numbers: the accumulated regrets and the sums of
 /// the average strategy.
 ///
@@ -168,12 +170,12 @@ impl Numbers {
     /// Returns the numbers of a block as they are stored. Compact numbers
     /// are written into `wide` instead, which has a place for every number
     /// of the block, and nothing is returned. Nothing is allocated.
-    pub(crate) fn read_into(&self, block: Range<usize>, wide: &mut [f64]) -> Option<&[f32]> {
+    pub(crate) fn read_into<R: Real>(&self, block: Range<usize>, wide: &mut [R]) -> Option<&[f32]> {
         match self {
             Numbers::Full(numbers) => Some(&numbers[block]),
             Numbers::Compact { packed, .. } => {
                 for (wide, &packed) in wide.iter_mut().zip(&packed[block]) {
-                    *wide = f64::from(unpack(packed));
+                    *wide = R::of_stored(unpack(packed));
                 }
                 None
             }
@@ -287,7 +289,7 @@ impl Sums {
     /// Returns the sums of a block as they are stored. Compact sums are
     /// written into `wide` instead, which has a place for every sum of the
     /// block, and nothing is returned. Nothing is allocated.
-    pub(crate) fn read_into(&self, block: &Block, wide: &mut [f64]) -> Option<&[f32]> {
+    pub(crate) fn read_into<R: Real>(&self, block: &Block, wide: &mut [R]) -> Option<&[f32]> {
         match self {
             Sums::Full(sums) => Some(&sums[block.numbers.clone()]),
             Sums::Compact {
@@ -296,7 +298,7 @@ impl Sums {
                 let shares = &shares[block.numbers.clone()];
                 let sums = sums_of(shares, &weights[block.weights.clone()]);
                 for (wide, sum) in wide.iter_mut().zip(sums) {
-                    *wide = f64::from(sum);
+                    *wide = R::of_stored(sum);
                 }
                 None
             }
