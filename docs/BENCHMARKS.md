@@ -158,7 +158,8 @@ The times of one iteration and the river solves are from the criterion
 benchmark `targets`. For these times the exploitability was checked every 10
 iterations with an exact best response, and the time of a solve includes the
 checks. Today a solve predicts its checks and makes 9 to 16 of them where
-these solves made 15 to 32.
+these solves made 15 to 32, see
+[checks of the exploitability](#checks-of-the-exploitability).
 
 | Subgame | Iterations to 0.5 percent | Iterations to 0.3 percent | One iteration | Solve on one thread | Solve on four threads | Memory at the peak |
 |---|---|---|---|---|---|---|
@@ -186,6 +187,91 @@ these solves made 15 to 32.
   the default test run, for the turn and for the flop in tests that are
   ignored by default. The test of the turn runs with
   `cargo test --release -p reisko-postflop --test reference -- --ignored`.
+
+### Checks of the exploitability
+
+A solve with the default options computes its exploitability at some of the
+multiples of 10 iterations, not at all of them. After a check at iteration
+`t`, counted from the start or from the last lock or unlock, the next check
+is 10 iterations later if the exploitability is within two and a half times
+the target. Else it is half the way to the iteration at which the target is
+reached if the exploitability falls with the square of the iterations, and
+at most `t` iterations later. The documentation of `SolveOptions` in
+`reisko-postflop` has the rule and states how late a solve can end against a
+check every 10 iterations:
+
+- not at all, if the exploitability falls no faster than with the square of
+  the iterations;
+- less than twice as late, however fast it falls, if it stays at or below
+  the target once it is there;
+- without a bound, if the exploitability is at or below the target at one
+  multiple of 10 iterations and above it again at the next.
+
+Measured on 2026-12-25 with the solver as it was before the folds took their
+sums from the visits around them, which changes the rounding of a solve.
+Every game was solved with a check every 10 iterations up to a limit, and
+its exploitability at every multiple of 10 was recorded. The targets are 1,
+0.5, 0.3, 0.2, 0.1, 0.05, 0.03, 0.02, 0.01, 0.005, 0.002, 0.001, 0.0005,
+0.0002 and 0.0001 percent of the pot, as far as the game reaches them within
+its limit.
+
+| Game | Limit of iterations |
+|---|---|
+| The river of the reference game, with the reference tree and with the default tree | 3,000 and 3,500 |
+| The turn of the reference game | 400 |
+| A turn with the reference tree and about 100 hands a player with uneven weights | 3,000 |
+| A river with 96 and 85 hands, with even and with uneven weights | 20,000 |
+| A river with about 100 hands a player: plain, and with rake and compact storage | 1,500 and 3,000 |
+| A river and a turn with about 200 hands a player and one bet | 600 and 1,500 |
+| A river with about 20 hands a player | 2,000 |
+| A turn on four spades with 14 and 10 hands and a raise, without isomorphism | 20,000 |
+| A turn and two flops with 10 to 14 hands a player and one bet | 5,000 and 3,000 |
+| The four flops of `docs/jobs/example.json` | 3,000 |
+| Seven of these games again after a lock: solved to a target, then the decision after a check of the first player locked to a fixed strategy for all hands, then solved on | 1,500 to 8,000 after the lock |
+
+The rule, applied to the recorded exploitability of these 312 solves: every
+one ends at the iteration at which a check every 10 iterations ends it, and
+none runs to its limit. The rule makes 8,393 checks where a check every 10
+iterations makes 24,384.
+
+Of these solves, 151 were also run in the solver with both schedules: the
+games after a lock, the last of the seven in part, the four flops of the
+job, the turn of the reference game and the turn with about 100 hands. All
+end at the same iteration. The tests of `reisko-postflop` run the river of
+the reference game and the river of about 20 hands in the same way.
+
+With checks 10 iterations apart only within twice the target, one of these
+solves ended later: the river of about 20 hands to 0.001 percent, at 1,160
+iterations for 1,060. Its exploitability went up and down between one and
+two and a half times the target for hundreds of iterations, and was at the
+target at one multiple of 10. That is the third case above, and the reason
+for the two and a half. With the sums of the folds the same solve ended at
+1,210 iterations for 1,080 with such checks. With checks 10 iterations
+apart within two and a half times the target it ends at the same iteration
+with both schedules, like the six other solves of this river that a test
+runs.
+
+The checks of solves of the reference game, as the iterations at which they
+happen. The lists of the turn and of `river` are the rule applied to the
+recorded exploitability, and the others are observed in the solver.
+
+| Solve | A check every 10 iterations | Predicted checks |
+|---|---|---|
+| `reference-river` to 0.5 percent | 19, to 180 | 12: 0, 10, 20, 40, 80, 120, then every 10 to 180 |
+| `reference-river` to 0.3 percent | 25, to 240 | 15: 0, 10, 20, 40, 80, 150, then every 10 to 240 |
+| `reference-river` to 0.1 percent | 50, to 490 | 28: 0, 10, 20, 40, 80, 160, 280, then every 10 to 490 |
+| `river` to 0.3 percent | 32, to 310 | 16: 0, 10, 20, 40, 80, 160, 220, then every 10 to 310 |
+| `reference-turn` to 0.5 percent | 15, to 140 | 9: 0, 10, 20, 40, 80, 110, 120, 130, 140 |
+| `reference-turn` to 0.3 percent | 20, to 190 | 12: 0, 10, 20, 40, 80, 130, then every 10 to 190 |
+| `reference-river` to 0.3 percent, then a lock, to 0.3 percent again | 39, from 240 to 620 | 22: 240, 250, 260, 280, 320, 390, 470, then every 10 to 620 |
+
+A check of the turn of the reference game takes 0.07 s, about as much as an
+iteration. `reisko bench` of the turn to 0.5 percent on one thread, best of
+five runs at a load average of 8 to 10, before the sums of the folds: 11.74
+s with 11.13 s of processor time, for 12.40 s with 11.71 s with a check
+every 10 iterations. The 6 checks that are left out are 0.4 s of that. The
+times of the other sections of this page were measured with a check every 10
+iterations.
 
 ### Cheaper iterations
 
