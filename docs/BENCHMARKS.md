@@ -76,7 +76,7 @@ aggressor and the big blind checks first.
 | Case of `reisko bench` | Board | Tree | Nodes | Pot | Behind | Hands | Total weight | Memory of the stored values |
 |---|---|---|---|---|---|---|---|---|
 | `reference-river` | `Ks 7d 4c 3h 2s` | Reference | 57 | 550 | 9,750 | 422 and 511 | 422 and 511 | 0.2 MB |
-| `reference-turn` | `Ks 7d 4c 3h` | Reference | 270 | 914 | 9,568 | 412 and 518 | 288.41 and 344.01 | 41.8 MB, or 24.8 MB with compact storage |
+| `reference-turn` | `Ks 7d 4c 3h` | Reference | 270 | 914 | 9,568 | 412 and 518 | 288.39 and 343.19 | 41.8 MB, or 24.8 MB with compact storage |
 | `reference-flop` | `Ks 7d 4c` | Reference | 2,106 | 550 | 9,750 | 437 and 527 | 437 and 527 | 15.4 GB, or 9.2 GB with compact storage |
 | `reference-flop-no-raises` | `Ks 7d 4c` | Reference without raises | 234 | 550 | 9,750 | 437 and 527 | 437 and 527 | 1.50 GB, or 0.90 GB with compact storage |
 
@@ -94,8 +94,8 @@ The ranges of the turn are derived, not made up. The flop without raises,
 turn card `3h` after the line. Each weight is rounded to a multiple of
 1/65,535, the precision with which a pack stores a frequency, and a hand
 with a weight of 0 is left out. The big blind keeps 412 of its 429 hands
-with a total weight of 288.41, which is 67 percent of its range. The button
-keeps all 518 hands with a total weight of 344.01, which is 66 percent.
+with a total weight of 288.39, which is 67 percent of its range. The button
+keeps all 518 hands with a total weight of 343.19, which is 66 percent.
 
 The ranges are stored in `crates/reisko-postflop/data`. The test
 `the_stored_turn_ranges_come_from_the_flop_solve` of `reisko-postflop`
@@ -108,6 +108,14 @@ cargo test --release -p reisko-postflop --lib -- --ignored
 
 The same solve reaches 0.5 percent of the pot after 100 iterations, which
 the test pins too.
+
+The ranges were renewed on 2026-12-25, when the folds of the solver began to
+take their sums from the visits around them. That changes the rounding of a
+solve, and with it the weights of the flop solve: the same hands, 109 of 412
+and 483 of 518 weights other than before, by 2,135 and 755 units of 1/65,535
+at most and by 55 and 127 units on average. The times of the turn on this
+page were measured with the ranges before. With the new ranges the turn
+needs the same 140 and 190 iterations.
 
 **The flop** of the reference game needs 15.4 GB with the reference tree,
 which the machine of this page does not have. It was not run. The flop that
@@ -326,7 +334,7 @@ Three things changed:
 - **The turn starts after betting on the flop.** The pot is 914 chips
   instead of 550, with 9,568 chips behind instead of 9,750. The ranges are
   those that reach the turn after a bet and a call, with total weights of
-  288 and 344 hands instead of 429 and 518.
+  288 and 343 hands instead of 429 and 518.
 - **The big blind checks to the raiser.** The button is the previous
   aggressor on the flop and on the turn. Before, no player was, and the big
   blind could bet first.
@@ -342,7 +350,7 @@ solves of the flop are on four threads.
 | River: iterations to 0.5 and to 0.3 percent | 210 and 310 | 180 and 240 |
 | River: solve to 0.3 percent, three runs of `reisko bench` | 0.87 to 1.19 s | 0.16 to 0.20 s |
 | Turn: pot and chips behind | 550 and 9,750 | 914 and 9,568 |
-| Turn: hands, and their total weight | 429 and 518, weight 429 and 518 | 412 and 518, weight 288.41 and 344.01 |
+| Turn: hands, and their total weight | 429 and 518, weight 429 and 518 | 412 and 518, weight 288.39 and 343.19 |
 | Turn: nodes | 1,716 | 270 |
 | Turn: memory of the stored values | 268 MB | 41.8 MB |
 | Turn: iterations to 0.5 and to 0.3 percent | 280 and 370 | 140 and 190 |

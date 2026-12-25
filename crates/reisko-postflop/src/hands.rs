@@ -371,6 +371,13 @@ impl Removal<'_> {
     }
 }
 
+/// Computes, for every hand of a player, the reach of the other player's
+/// hands that the hand faces: those that can be held at the same time.
+/// This is the value of a fold with a payoff of one chip.
+pub(crate) fn facing_reach(own: &Hands, other: &Hands, reach: &[f64], facing: &mut [f64]) {
+    fold_values(1.0, own, other, reach, facing);
+}
+
 /// Computes the value of a fold for every hand of a player: the payoff times
 /// the reach of the other player's hands that can be held at the same time.
 pub(crate) fn fold_values(
@@ -569,6 +576,79 @@ pub(crate) fn showdown_values(
         *value = win * weaker + tie * (not_stronger - weaker) + lose * (all - not_stronger);
         if all <= floor {
             *value = counted_showdown(payoffs, sweep, reach, hand, &mut reaching);
+        }
+    }
+}
+
+/// Computes the value of a showdown for every hand of a player like
+/// [`showdown_values`], and with it the reach of the other player's hands
+/// that every hand faces, like [`facing_reach`].
+///
+/// The sweep of a showdown has this reach already: it is the sum over the
+/// weaker, the equal and the stronger hands that a hand can meet. So a
+/// fold at the same place needs no pass over the hands of its own. The sum
+/// is added up in the order of the sweep, so it can differ from that of
+/// [`facing_reach`] in its last bits.
+///
+/// The body repeats that of [`showdown_values`] on purpose. One function
+/// for both, with a switch that is known when it is compiled, made an
+/// iteration of the turn of the reference game about 3 milliseconds slower.
+pub(crate) fn showdown_and_facing(
+    payoffs: [f64; 3],
+    sweep: &Sweep,
+    reach: &[f64],
+    out: (&mut [f64], &mut [f64]),
+    trail: &mut [f64],
+) {
+    let (values, facing) = out;
+    let [win, tie, lose] = payoffs;
+    // A slice of this length can be read at any place below the length
+    // without a check.
+    let trail = &mut trail[..TRAIL];
+    trail[..3].fill(0.0);
+    let mut total = 0.0;
+    for (step, swept) in sweep.order.iter().enumerate() {
+        let value = reach[usize::from(swept.hand)];
+        total += value;
+        // The running sum of each card is read where the hand before with
+        // the card wrote it.
+        let first = trail[usize::from(swept.before[0]) % TRAIL] + value;
+        let second = trail[usize::from(swept.before[1]) % TRAIL] + value;
+        let at = 3 * (step + 1);
+        trail[at % TRAIL] = total;
+        trail[(at + 1) % TRAIL] = first;
+        trail[(at + 2) % TRAIL] = second;
+    }
+    let trail = &*trail;
+
+    // The steps of the sweep whose hand has a reach, listed when the first
+    // hand is valued one by one.
+    let mut reaching: Option<Listed> = None;
+    // Without reach of the other player no hand is valued one by one.
+    let floor = if total > 0.0 {
+        total * NEARLY_CANCELED
+    } else {
+        f64::NEG_INFINITY
+    };
+    let rows = values.iter_mut().zip(facing.iter_mut()).zip(&sweep.readers);
+    for (hand, ((value, faced), reader)) in rows.enumerate() {
+        let at = |place: u16| trail[usize::from(place) % TRAIL];
+        // The reach of the hands up to a point that share no card with the
+        // player's hand.
+        let read = |hands: u16, cards: [u16; 2]| at(hands) - at(cards[0]) - at(cards[1]);
+        // The same hand in the other player's list ties. It contains both
+        // cards, so it is subtracted twice and added back.
+        let twin = *reach.get(usize::from(reader.twin)).unwrap_or(&0.0);
+        let weaker = read(reader.weaker, reader.below);
+        let not_stronger = read(reader.not_stronger, reader.up_to) + twin;
+        let all = total - at(reader.all[0]) - at(reader.all[1]) + twin;
+        *value = win * weaker + tie * (not_stronger - weaker) + lose * (all - not_stronger);
+        *faced = all;
+        if all <= floor {
+            *value = counted_showdown(payoffs, sweep, reach, hand, &mut reaching);
+            // Counted one by one, the reach that the hand faces is a
+            // showdown that pays one chip whatever the result.
+            *faced = counted_showdown([1.0; 3], sweep, reach, hand, &mut reaching);
         }
     }
 }
@@ -891,6 +971,112 @@ mod tests {
                 fold_values(-7.0, &table.own, &table.other, &reach, &mut folded);
                 assert_close(&folded, &brute_force([-7.0; 3], &table, &reach));
             }
+        }
+    }
+
+    #[test]
+    fn a_sweep_gives_the_reach_that_every_hand_faces() {
+        let deck: Vec<Card> = Card::all().collect();
+        let mut all = Vec::new();
+        for (i, &a) in deck.iter().enumerate() {
+            for &b in &deck[i + 1..] {
+                all.push(([a, b], 1.0));
+            }
+        }
+        let some: Vec<WeightedHand> = all
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| index % 3 != 0)
+            .map(|(_, &hand)| hand)
+            .collect();
+        let bits = |numbers: &[f64]| -> Vec<u64> {
+            numbers.iter().map(|number| number.to_bits()).collect()
+        };
+        for board in ["9s 8d 7c 6h 5s", "Ks Kd 7c 7h 2s", "As Ts 8s 3s 2d"] {
+            let table = table(board, &all, &some);
+            let sweep = Sweep::new(
+                (&table.own, &table.own_ranking),
+                (&table.other, &table.other_ranking),
+            );
+            // Reach of different sizes with gaps, no reach at all, and a
+            // reach of one hand only.
+            let mixed: Vec<f64> = (0..table.other.len())
+                .map(|index| {
+                    let step = u16::try_from(index * 7 % 13).unwrap();
+                    f64::from(step) / 9.0
+                })
+                .collect();
+            let none = vec![0.0; table.other.len()];
+            let mut one = none.clone();
+            one[table.other.len() / 2] = 0.3;
+            for reach in [&mixed, &none, &one] {
+                let payoffs = [3.0, 0.5, -2.0];
+                let mut values = vec![f64::NAN; table.own.len()];
+                let mut facing = vec![f64::NAN; table.own.len()];
+                let mut trail = vec![f64::NAN; TRAIL];
+                let out = (&mut values[..], &mut facing[..]);
+                showdown_and_facing(payoffs, &sweep, reach, out, &mut trail);
+                // The showdown is the same to the last bit.
+                assert_eq!(bits(&values), bits(&table.showdown(payoffs, reach)));
+                // The reach is the sum over the hands that share no card.
+                assert_close(&facing, &brute_force([1.0; 3], &table, reach));
+                let mut direct = vec![f64::NAN; table.own.len()];
+                facing_reach(&table.own, &table.other, reach, &mut direct);
+                assert_close(&facing, &direct);
+                // A fold is the reach times its payoff, to the last bit.
+                let mut folded = vec![f64::NAN; table.own.len()];
+                fold_values(-7.5, &table.own, &table.other, reach, &mut folded);
+                let scaled: Vec<f64> = direct.iter().map(|reach| -7.5 * reach).collect();
+                assert_eq!(bits(&folded), bits(&scaled));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_that_blocks_nearly_all_reach_faces_what_is_counted() {
+        // The own hand As Ks blocks every hand of the other player with a
+        // large reach. What it faces is far below the rounding of the sums,
+        // so it is counted hand by hand: exactly the small reach, and
+        // exactly nothing when that hand has no reach either.
+        let table = linked(
+            "9s 8d 7c 6h 2s",
+            &[("As Ks", 1.0), ("Qc Qd", 1.0)],
+            &[
+                ("As Qs", 1.0),
+                ("As Jd", 1.0),
+                ("Ks Qh", 1.0),
+                ("Ks Jc", 1.0),
+                ("Td Tc", 1.0),
+            ],
+        );
+        let sweep = Sweep::new(
+            (&table.own, &table.own_ranking),
+            (&table.other, &table.other_ranking),
+        );
+        let tens = table
+            .other
+            .cards
+            .iter()
+            .position(|hand| hand.iter().all(|card| card.to_string().starts_with('T')))
+            .unwrap();
+        let ace_king = table
+            .own
+            .cards
+            .iter()
+            .position(|hand| hand.iter().all(|card| card.to_string().ends_with('s')))
+            .unwrap();
+        for small in [1e-13, 0.0] {
+            let mut reach = vec![0.1 + 1.0 / 3.0; table.other.len()];
+            reach[tens] = small;
+            let mut values = vec![f64::NAN; table.own.len()];
+            let mut facing = vec![f64::NAN; table.own.len()];
+            let mut trail = vec![f64::NAN; TRAIL];
+            let out = (&mut values[..], &mut facing[..]);
+            showdown_and_facing([1.0, 0.0, -1.0], &sweep, &reach, out, &mut trail);
+            assert_eq!(facing[ace_king].to_bits(), small.to_bits());
+            // Ace high loses to the pair of tens.
+            assert_eq!(values[ace_king].abs().to_bits(), small.to_bits());
+            assert!(values[ace_king] <= 0.0);
         }
     }
 

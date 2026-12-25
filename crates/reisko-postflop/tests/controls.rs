@@ -217,9 +217,9 @@ fn a_prediction_can_end_later_than_a_check_every_ten_iterations() {
     }
     // Toward a tight target the exploitability of this small game falls in
     // steps, faster than a check predicts. The prediction then looks past
-    // the iteration at which the target is reached: to 0.1 percent it ends
-    // at 160 iterations for 150, and to 0.02 percent at 330 for 290.
-    for (target, every_ten, predicted) in [(0.001, 150, 160), (0.000_2, 290, 330)] {
+    // the iteration at which the target is reached: to 0.03 percent it ends
+    // at 290 iterations for 280, and to 0.02 percent at 370 for 330.
+    for (target, every_ten, predicted) in [(0.000_3, 280, 290), (0.000_2, 330, 370)] {
         let options = SolveOptions::new().with_target(target);
         let late = solve(options);
         let early = solve(options.with_check_interval(10));

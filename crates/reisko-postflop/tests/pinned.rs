@@ -198,7 +198,7 @@ fn the_river_of_the_reference_game_is_solved_to_the_same_bits() -> TestResult {
     solver.run(60);
     assert_eq!(
         [full, digest(&solver, 1)],
-        ["197d7924c4667c0a", "8d91ca9bd22ede4e"]
+        ["bc8216669d7f02cb", "8d91ca9bd22ede4e"]
     );
     Ok(())
 }
@@ -217,7 +217,7 @@ fn a_turn_is_solved_to_the_same_bits_on_any_number_of_threads() -> TestResult {
     found.push(digest(&solver, 5));
     assert_eq!(
         found,
-        ["486ef280cdfef3af", "486ef280cdfef3af", "5188e1b04b84016f"]
+        ["af5446fc69842ca5", "af5446fc69842ca5", "5188e1b04b84016f"]
     );
     Ok(())
 }
@@ -226,7 +226,7 @@ fn a_turn_is_solved_to_the_same_bits_on_any_number_of_threads() -> TestResult {
 fn the_turn_of_the_reference_game_starts_with_the_same_bits() -> TestResult {
     let mut solver = Solver::new(ReferenceSubgame::Turn.subgame()?, Discount::dcfr());
     solver.run(4);
-    assert_eq!(digest(&solver, 0), "bea6ce1ccfc30971");
+    assert_eq!(digest(&solver, 0), "73363116f70b59a6");
     Ok(())
 }
 
@@ -246,7 +246,7 @@ fn a_flop_with_equivalent_cards_is_solved_to_the_same_bits() -> TestResult {
     found.push(digest(&solver, 31));
     assert_eq!(
         found,
-        ["85303aa5f08bc20b", "85303aa5f08bc20b", "b7eccdf330e124af"]
+        ["ec51eb227005edd7", "ec51eb227005edd7", "d0ec89603735131b"]
     );
     Ok(())
 }
