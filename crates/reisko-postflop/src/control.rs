@@ -38,22 +38,29 @@ use crate::Solver;
 ///
 /// ## How late a solve with predicted checks can end
 ///
-/// A solve with predicted checks never ends before a solve with a check
-/// every 10 iterations, because it looks at some of the same iterations. It
-/// ends at the same iteration unless the exploitability went from more
-/// than twice the target to the target between two checks, in less than
-/// half the iterations that the first of the two predicted. If the
-/// exploitability then stays at or below the target, the solve ends at the
-/// second of the two checks, less than as many iterations late as the solve
-/// had run at the first.
+/// A solve with predicted checks looks at some of the iterations at which
+/// a check every 10 iterations looks, and both run the same iterations. So
+/// it never ends earlier, and where it ends at the same iteration it gives
+/// the same result. How much later it can end:
 ///
-/// Measured with the solver of this version on 16 games, from 3 flops of a
-/// small job to the turn of the reference game, to targets from 1 percent
-/// to 0.0001 percent of the pot, 7 of them also after a lock: of 312
-/// solves, 311 ended at the iteration of a check every 10 iterations. One
-/// ended 100 iterations later, at 1,160 for 1,060. None ran to its limit
-/// where the fixed interval reached the target. The benchmarks page has the
-/// games.
+/// - Not at all, if the exploitability falls no faster than with the
+///   square of the number of iterations since the start or the last lock
+///   or unlock. It usually falls more slowly.
+/// - By less than the number of iterations that it had run at the check
+///   before, however fast the exploitability falls, if it stays at or
+///   below the target once it is there. So the solve ends less than twice
+///   as late.
+/// - There is no bound for an exploitability that is at or below the
+///   target at one multiple of 10 iterations and above it again at the
+///   next. A check every 10 iterations ends the solve there. A predicted
+///   check that was more than 10 iterations away, after an exploitability
+///   above twice the target, can miss it. The solve then ends at the next
+///   check that finds the target reached, or at the iteration limit.
+///
+/// The third case was seen once in the solves that were measured, toward
+/// a target of 0.001 percent of the pot on a game of a few hands. The
+/// benchmarks page, `docs/BENCHMARKS.md` in the repository, has the games
+/// and the numbers.
 ///
 /// # Examples
 ///
@@ -705,6 +712,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Returns where a solve ends with a check every 10 iterations and
+    /// with predicted checks, if `curve` is its exploitability after a
+    /// number of iterations and the target is 1.
+    fn ends(curve: impl Fn(u64) -> f64) -> (u64, u64) {
+        let fixed = (0_u64..).step_by(10).find(|&at| curve(at) <= 1.0).unwrap();
+        let mut at = 0;
+        while curve(at) > 1.0 {
+            at = next_check(at, 0, curve(at), 1.0);
+        }
+        (fixed, at)
+    }
+
+    /// The number of iterations as a float.
+    fn float(iterations: u64) -> f64 {
+        f64::from(u32::try_from(iterations).unwrap())
+    }
+
+    #[test]
+    fn a_fall_with_the_square_of_the_iterations_or_slower_is_never_passed() {
+        // The first statement of the bound: an exploitability that falls
+        // no faster than with the square of the iterations ends a solve
+        // with predicted checks where a check every 10 iterations ends it.
+        // Curves from a start of 3 to 3 million times the target.
+        let mut solves = 0;
+        for start in [3.0, 17.0, 250.0, 4_000.0, 99_999.0, 3e6] {
+            // With the square root, the first power, the power of one and
+            // a half, and the square of the iterations.
+            let curves: [&dyn Fn(u64) -> f64; 4] = [
+                &|at| start / float(at).sqrt(),
+                &|at| start / float(at),
+                &|at| start / (float(at) * float(at).sqrt()),
+                &|at| start / (float(at) * float(at)),
+            ];
+            for (power, curve) in curves.into_iter().enumerate() {
+                // The slowest curves need too many iterations from a high
+                // start.
+                if (power < 2 && start > 4_000.0) || (power == 0 && start > 250.0) {
+                    continue;
+                }
+                let (fixed, predicted) = ends(curve);
+                assert_eq!(predicted, fixed, "{start} {power}");
+                solves += 1;
+            }
+        }
+        assert_eq!(solves, 19);
+    }
+
+    #[test]
+    fn a_faster_fall_is_passed_by_less_than_the_iterations_before_it() {
+        // The second statement of the bound: however fast the
+        // exploitability falls, if it stays below the target then, the
+        // solve ends less than twice as late as with a check every 10
+        // iterations.
+        let mut late = 0;
+        for start in [2.0, 3.0, 250.0, 99_999.0, 3e6, 1e12] {
+            // The fourth and the eighth power of the iterations.
+            let fourth = |at: u64| start / (float(at) * float(at)).powi(2);
+            let eighth = |at: u64| start / (float(at) * float(at)).powi(4);
+            for (fixed, predicted) in [ends(fourth), ends(eighth)] {
+                assert!(predicted >= fixed);
+                assert!(predicted - fixed < fixed.max(1), "{start}");
+                late += u32::from(predicted > fixed);
+            }
+            // A drop to nothing at once, after any number of iterations.
+            for drop in (10_u64..2_000).step_by(10) {
+                let cliff = |at: u64| if at < drop { start } else { 0.0 };
+                let (fixed, predicted) = ends(cliff);
+                assert_eq!(fixed, drop);
+                assert!(predicted >= fixed);
+                assert!(predicted - fixed < fixed, "{start} {drop}");
+                // Within twice the target the checks are 10 iterations
+                // apart, so nothing is passed.
+                if start <= 2.0 {
+                    assert_eq!(predicted, fixed);
+                }
+                late += u32::from(predicted > fixed);
+            }
+        }
+        // The bound is not empty: such solves do end late.
+        assert!(late > 500, "{late}");
+        // The latest: a drop right after a check that doubles.
+        let cliff = |at: u64| if at < 650 { 1e12 } else { 0.0 };
+        assert_eq!(ends(cliff), (650, 1_280));
     }
 
     #[test]
