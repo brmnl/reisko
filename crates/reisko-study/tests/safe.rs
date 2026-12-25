@@ -778,19 +778,23 @@ fn a_safe_re_solve_of_one_player_keeps_the_limits_of_its_options() -> TestResult
 
     // The solve ends at its target, at a check: at the same iteration and
     // with the same numbers as the solve of this player in a re-solve of
-    // both.
-    let loose = LiveOptions::new().with_solve_options(
-        SolveOptions::new()
-            .with_target(0.02)
-            .with_max_iterations(1_000),
-    );
-    let solve = solved_turn(&one, spot, &line, &loose)?;
-    let report = solve.report();
-    assert!(report.converged() && !report.stopped());
-    assert!(report.iterations() < 1_000 && report.iterations() % 10 == 0);
-    assert!(report.exploitability_share() <= 0.02);
-    let both = solved_turn(&library, spot, &line, &loose)?;
-    assert_eq!(report, &both.re_solves().ok_or("two solves")?[0]);
+    // both. It checks after every 10 iterations, as that solve does. The
+    // loose target is reached at the first check, and the tight one at
+    // the third, where a solve that predicts its checks does not look.
+    for (target, iterations) in [(0.02, 10), (0.000_01, 30)] {
+        let options = LiveOptions::new().with_solve_options(
+            SolveOptions::new()
+                .with_target(target)
+                .with_max_iterations(1_000),
+        );
+        let solve = solved_turn(&one, spot, &line, &options)?;
+        let report = solve.report();
+        assert!(report.converged() && !report.stopped());
+        assert_eq!(report.iterations(), iterations, "{target}");
+        assert!(report.exploitability_share() <= target);
+        let both = solved_turn(&library, spot, &line, &options)?;
+        assert_eq!(report, &both.re_solves().ok_or("two solves")?[0]);
+    }
     Ok(())
 }
 

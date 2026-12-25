@@ -436,9 +436,11 @@ impl Reference {
     /// The values of an evaluation of this kind are values against these
     /// hands. The smaller the share, the fewer hands the values rest on.
     /// A share close to 0 says that hardly any hand of the other player
-    /// gains by taking the line against the re-solved strategy. The
-    /// values and the loss of a selected action then say little. The
-    /// frequencies are the result in every case.
+    /// gains by taking the line against the re-solved strategy. A solve
+    /// starts with every hand playing on half the time, so a larger share
+    /// after few iterations says that the solve has not settled which
+    /// hands play on. In both cases the values and the loss of a selected
+    /// action say little. The frequencies are the result in every case.
     #[must_use]
     pub const fn plays_on_share(&self) -> Option<f64> {
         self.plays_on_share

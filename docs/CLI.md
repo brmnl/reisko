@@ -2156,8 +2156,10 @@ What does not hold, and what the result does not have:
   stored value. They are not values against a range of the stored
   solution. `plays_on_share` states how much of the range of the other
   player these hands are, and the text states it in the line
-  `values: ...`. The fewer they are, the less the values and the loss of a
-  selected action say. Actions that a hand mixes can differ in value.
+  `values: ...`. With a tight target they are few, and with a loose target
+  the solve has not settled which they are. Either way the values and the
+  loss of a selected action say little. Actions that a hand mixes can
+  differ in value.
 - With `--from-ranges`, and on a pack without the values, there is nothing
   to solve from, and the reason is `unreached`.
 

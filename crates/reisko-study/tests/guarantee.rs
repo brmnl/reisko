@@ -1443,6 +1443,36 @@ fn a_line_that_a_solution_itself_never_takes_with_one_player_is_re_solved_for_th
     Ok(())
 }
 
+#[test]
+fn a_safe_re_solve_of_one_player_with_values_of_8_bits_stays_within_its_wider_bound() -> TestResult
+{
+    // The rough solution with values of 8 bits, as in the test of the
+    // re-solve of both players: a stored value is off by up to 0.6 chips,
+    // and the bound is about 0.014 chips of a pot of 100.
+    let library = open_pack("one-coarse", COARSE)?;
+    let job = library.job();
+    assert_eq!(job.value_bits(), 8);
+    let flop = job.flops()[0];
+    let solved = solved_again(&library)?;
+    let turn: Card = "8d".parse()?;
+    for case in [NEVER_CHECKS, NEVER_CALLS] {
+        let (_, _, line, covered) = case;
+        let one = open_one_player_pack("one-coarse", COARSE, case, Values::Stored)?;
+        let (dealt_at, start) = turn_start(job.tree(), line)?;
+        let safe = solved_turn(&one, (flop, turn), line, &limits(0.000_02))?;
+        let safe = safe.ok_or("the line is taken by one player")?;
+        assert_eq!(safe.kind(), ReferenceKind::SafeResolveOfOnePlayer);
+        assert_eq!(safe.covered_player(), Some(covered));
+        let allowed = bound(&library, flop, dealt_at, &safe)?;
+        assert!(allowed > 0.005 && allowed < 0.02, "{allowed}");
+        let mut stored = Stored::new(&library, &solved, covered)?;
+        let identity = SuitPermutation::IDENTITY;
+        let change = change_on_one_turn(&mut stored, start, turn, (&safe, identity))?;
+        assert!(change <= allowed, "{covered:?}: {change} above {allowed}");
+    }
+    Ok(())
+}
+
 /// Replaces the strategy of the covered player on every turn of the line
 /// that the other player never takes by that of the safe re-solve of one
 /// player. Returns what the other player wins more with a best response
