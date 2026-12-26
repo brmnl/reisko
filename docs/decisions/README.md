@@ -32,6 +32,8 @@ architecture decision records (ADRs) in the
 | [0022](0022-iteration-of-preflop-and-postflop.md) | Preflop and postflop are iterated by a command with packs between the rounds | proposed |
 | [0023](0023-iterations-compute-with-32-bits.md) | An iteration of the postflop solver computes with 32 bits, and a solve predicts its checks | proposed |
 | [0024](0024-a-line-of-one-player-stays-not-covered.md) | A line that the stored strategy takes with one player stays not covered | accepted |
+| [0025](0025-a-fixed-check-interval-is-a-setting-of-the-job.md) | A fixed check interval is a setting of the job, written only if it is set | proposed |
+| [0026](0026-the-memory-limit-counts-the-stored-values.md) | The memory limit of a solve counts its stored values | proposed |
 
 ## Adding a record
 

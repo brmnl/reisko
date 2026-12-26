@@ -108,6 +108,10 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
         1_u64..=5_000,
         (1_u64 << 30)..=(1_u64 << 40),
         any::<bool>(),
+        prop::option::of(prop_oneof![
+            1_u64..=100,
+            any::<u64>().prop_map(|n| n.max(1))
+        ]),
     );
     let choices = (
         prop::sample::select(RANGES.to_vec()),
@@ -118,13 +122,14 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
     );
     (texts, numbers, choices, tree(), flops()).prop_map(|(texts, numbers, choices, tree, flops)| {
         let (name, description, license, generated_by) = texts;
-        let (pot, stack, rake, target, max_iterations, memory_limit, turn_values) = numbers;
+        let (pot, stack, rake, target, max_iterations, memory_limit, turn_values, interval) =
+            numbers;
         let (first, second, frequency_bits, value_bits, storage) = choices;
         let rake = match rake {
             Some((share, cap)) => json!({ "rate": share, "cap": cap }),
             None => json!({ "rate": 0.0, "cap": null }),
         };
-        let job = json!({
+        let mut job = json!({
             "schema": 1,
             "name": name,
             "description": description,
@@ -147,6 +152,11 @@ fn job() -> impl Strategy<Value = (Value, Vec<[Card; 3]>)> {
             },
             "data": { "license": license, "generated_by": generated_by }
         });
+        // A job with predicted checks does not have the field of the
+        // interval, and its full form does not either.
+        if let Some(interval) = interval {
+            job["solve"]["check_interval"] = json!(interval);
+        }
         (job, flops)
     })
 }
@@ -241,7 +251,16 @@ proptest! {
         let full = job.to_json();
         let again = Job::parse(&full);
         prop_assert_eq!(again.as_ref(), Ok(&job));
-        prop_assert_eq!(again.unwrap().to_json(), full);
+        prop_assert_eq!(&again.unwrap().to_json(), &full);
+
+        // The schedule of the checks is that of the file: a fixed interval
+        // if it has the field, and predicted checks if not.
+        let interval = written["solve"].get("check_interval").and_then(Value::as_u64);
+        prop_assert_eq!(job.check_interval(), interval);
+        let options = job.solve_options();
+        prop_assert_eq!(options.predicts_checks(), interval.is_none());
+        prop_assert_eq!(options.check_interval(), interval.unwrap_or(10));
+        prop_assert_eq!(full.contains("check_interval"), interval.is_some());
     }
 
     #[test]

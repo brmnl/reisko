@@ -1273,6 +1273,11 @@ mod tests {
             ),
             (
                 "\"flops\"",
+                "\"postflop\": { \"solve\": { \"check_interval\": 0 } }, \"flops\"",
+                "postflop.solve.check_interval",
+            ),
+            (
+                "\"flops\"",
                 "\"postflop\": { \"pack\": { \"value_bits\": 12 } }, \"flops\"",
                 "postflop.pack.value_bits",
             ),
@@ -1430,6 +1435,12 @@ mod tests {
                 "\"flops\"",
                 "\"postflop\": { \"solve\": { \"target\": 0.01 } }, \"flops\"",
             ),
+            // The schedule of the checks can end a solve at another
+            // iteration, also with the step of the predicted checks.
+            (
+                "\"flops\"",
+                "\"postflop\": { \"solve\": { \"check_interval\": 10 } }, \"flops\"",
+            ),
             ("\"flops\"", "\"rounds\": 3, \"flops\""),
             ("\"flops\"", "\"target\": 0.5, \"flops\""),
             ("\"flops\"", "\"description\": \"Another text.\", \"flops\""),
@@ -1463,6 +1474,23 @@ mod tests {
         assert_eq!(job.flops(), &iteration.flops()[..1]);
         assert_eq!(job.solve_options().target(), 0.01);
         assert_eq!(job.license(), "CC-BY-4.0");
+        // The checks are predicted unless the template sets an interval,
+        // which every job of the iteration then has.
+        assert_eq!(job.check_interval(), None);
+        let fixed = template.replace(
+            "\"target\": 0.01 }",
+            "\"target\": 0.01, \"check_interval\": 25 }",
+        );
+        assert_ne!(fixed, template);
+        let iteration = Iteration::parse(&fixed).unwrap();
+        let line = &iteration.lines()[1];
+        let job = iteration
+            .job(3, line, ["QQ+", "JJ-99"], &iteration.flops()[..1])
+            .unwrap();
+        assert_eq!(job.check_interval(), Some(25));
+        assert!(!job.solve_options().predicts_checks());
+        assert!(iteration.to_json().contains("\"check_interval\": 25"));
+        assert!(iteration.identity().contains("\"check_interval\":25"));
         // The longest name of an iteration gives a valid name of a job.
         let long = SMALL.replace("\"small\"", &format!("\"{}\"", "x".repeat(40)));
         let iteration = Iteration::parse(&long).unwrap();

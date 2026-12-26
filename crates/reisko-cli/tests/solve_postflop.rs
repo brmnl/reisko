@@ -324,6 +324,168 @@ fn a_solve_that_its_limit_ends_says_so_on_standard_error() -> TestResult {
     Ok(())
 }
 
+/// Returns the result of the half-street game with a schedule of the
+/// checks: the count of `--check-interval`, or `None` for the predicted
+/// checks. `limits` holds the target and the iteration limit.
+fn checked(interval: Option<u64>, limits: &str) -> TestResult<Value> {
+    let game = half_street("KcKd:0.5,QhJh:0.5", "100", "0.75");
+    let schedule = interval.map_or_else(String::new, |count| format!("--check-interval {count}"));
+    let run = reisko(&format!("solve {game} {limits} {schedule}"))?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    Ok(serde_json::from_str(&run.stdout)?)
+}
+
+#[test]
+fn a_check_interval_ends_the_solve_at_the_first_of_its_multiples() -> TestResult {
+    // The exploitability of the half-street game after every number of
+    // iterations up to 70, as shares of the pot: a solve with a target of 0
+    // runs to its limit and reports what it reached there. The schedule of
+    // the checks does not change an iteration.
+    const LIMIT: u64 = 70;
+    const TARGET: f64 = 0.01;
+    let mut curve = Vec::new();
+    for iterations in 1..=LIMIT {
+        let result = checked(
+            Some(1),
+            &format!("--target 0 --max-iterations {iterations}"),
+        )?;
+        assert_eq!(result["report"]["iterations"], json!(iterations));
+        curve.push(result["report"]["exploitability_share"].clone());
+    }
+    let share = |iterations: u64| -> TestResult<f64> {
+        let index = usize::try_from(iterations)? - 1;
+        Ok(curve[index].as_f64().ok_or("a share")?)
+    };
+    // The game is above the target at its start, reaches it within the
+    // limit, and does so between two multiples of 10.
+    let first = (1..=LIMIT)
+        .find(|&iterations| share(iterations).is_ok_and(|share| share <= TARGET))
+        .ok_or("the target is reached")?;
+    assert!(first > 1 && first % 10 != 0, "{first}");
+
+    let limits = format!("--target {TARGET} --max-iterations {LIMIT}");
+    let predicted = checked(None, &limits)?;
+    assert_eq!(predicted["settings"]["check_interval"], Value::Null);
+    for interval in [1, 2, 3, 7, 10, 20, 25, 64, 69, 70, 71, 5_000, u64::MAX] {
+        let result = checked(Some(interval), &limits)?;
+        assert_eq!(result["settings"]["check_interval"], json!(interval));
+        // The first multiple of the interval at which the exploitability
+        // is at most the target, or the limit.
+        let multiples = (1..=LIMIT / interval).map(|step| step * interval);
+        let mut end = LIMIT;
+        for iterations in multiples {
+            if share(iterations)? <= TARGET {
+                end = iterations;
+                break;
+            }
+        }
+        let report = &result["report"];
+        assert_eq!(report["iterations"], json!(end), "{interval}");
+        assert_eq!(
+            report["exploitability_share"],
+            curve[usize::try_from(end)? - 1],
+            "{interval}"
+        );
+        assert_eq!(
+            report["converged"],
+            json!(share(end)? <= TARGET),
+            "{interval}"
+        );
+        // Nothing but the schedule differs in the settings.
+        let mut settings = result["settings"].clone();
+        settings["check_interval"] = Value::Null;
+        assert_eq!(settings, predicted["settings"], "{interval}");
+    }
+    // A check after every iteration ends the solve where the target is
+    // first reached.
+    let every = checked(Some(1), &limits)?;
+    assert_eq!(every["report"]["iterations"], json!(first));
+
+    // The predicted checks are at multiples of 10. This solve ends where
+    // a check every 10 iterations ends it, with the same numbers, and
+    // later than a check after every iteration.
+    let tenth = checked(Some(10), &limits)?;
+    let end = number(&tenth, "/report/iterations")?;
+    assert!(end > 0.0 && end % 10.0 == 0.0, "{end}");
+    assert_eq!(predicted["report"], tenth["report"]);
+    assert_eq!(predicted["hands"], tenth["hands"]);
+    assert_eq!(predicted["decisions"], tenth["decisions"]);
+    assert_ne!(predicted["report"], every["report"]);
+    assert_ne!(predicted["decisions"], every["decisions"]);
+    Ok(())
+}
+
+#[test]
+fn a_check_interval_checks_at_the_start_and_at_the_limit() -> TestResult {
+    // An interval above the limit leaves the check at the limit. A solve
+    // that is at its target there says so, and one that is not gets the
+    // line on standard error.
+    let game = half_street("KcKd:0.5,QhJh:0.5", "100", "0.75");
+    let line = format!("solve {game} --max-iterations 30 --check-interval 31");
+    let run = reisko(&format!("{line} --target 0.01"))?;
+    assert_eq!((run.status, run.stderr.as_str()), (Some(0), ""));
+    let reached = run.json()?;
+    assert_eq!(reached["report"]["iterations"], json!(30));
+    assert_eq!(reached["report"]["converged"], json!(true));
+    assert_eq!(reached["settings"]["check_interval"], json!(31));
+    let run = reisko(&format!("{line} --target 0"))?;
+    let missed = at_limit(&run, "0.000 percent")?;
+    assert_eq!(missed["report"]["iterations"], json!(30));
+    assert_eq!(missed["settings"]["check_interval"], json!(31));
+    // The same iterations ran, with the same numbers.
+    assert_eq!(
+        missed["report"]["exploitability_share"],
+        reached["report"]["exploitability_share"]
+    );
+    assert_eq!(missed["decisions"], reached["decisions"]);
+
+    // The start is a multiple of every interval: a game without bets is
+    // at its target before the first iteration.
+    let flat = "postflop --board Ks7d4c3h2s --oop AA --ip QQ --pot 100 --stack 200 \
+                --bet-sizes none --raise-sizes none --no-all-in";
+    for schedule in ["", "--check-interval 1", "--check-interval 7"] {
+        let result = solve(&format!("{flat} {schedule}"))?;
+        assert_eq!(result["report"]["iterations"], json!(0), "{schedule}");
+        assert_eq!(result["report"]["converged"], json!(true), "{schedule}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_check_interval_does_not_depend_on_the_threads_or_the_output() -> TestResult {
+    let line = format!("solve {TURN} --check-interval 7");
+    let run = reisko(&line)?;
+    let result = run.json()?;
+    assert_eq!(result["settings"]["check_interval"], json!(7));
+    let iterations = result["report"]["iterations"].as_u64().ok_or("a count")?;
+    assert!(iterations > 0 && iterations % 7 == 0, "{iterations}");
+    assert_eq!(result["report"]["converged"], json!(true));
+    // The same bytes again, and with three threads.
+    assert_eq!(reisko(&line)?.stdout, run.stdout);
+    assert_eq!(reisko(&format!("{line} --threads 3"))?.stdout, run.stdout);
+    let root_only = solve(&format!("{TURN} --check-interval 7 --root-only"))?;
+    assert_eq!(root_only["settings"], result["settings"]);
+    assert_eq!(root_only["report"], result["report"]);
+
+    // The field is the last one of the settings, after the iteration
+    // limit, with and without an interval.
+    let plain = format!("solve {TURN}");
+    for (line, written) in [
+        (
+            &line,
+            "\"max_iterations\":1000,\"check_interval\":7},\"report\":",
+        ),
+        (
+            &plain,
+            "\"max_iterations\":1000,\"check_interval\":null},\"report\":",
+        ),
+    ] {
+        let run = reisko(line)?;
+        assert!(run.stdout.contains(written), "{line}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_solve_above_the_memory_limit_is_refused() -> TestResult {
     let solved = solve(TURN)?;
@@ -408,6 +570,50 @@ fn invalid_spots_are_rejected() -> TestResult {
         assert!(run.stderr.contains(message), "{line}: {run:?}");
         assert_eq!(run.stderr.lines().count(), 1, "{line}: {run:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_check_interval_that_is_no_count_of_at_least_1_is_rejected() -> TestResult {
+    let spot = "solve postflop --board Ks7d4c --oop AA --ip QQ --pot 100 --stack 200";
+    let invalid = |value: &str| format!("invalid value '{value}' for '--check-interval <COUNT>'");
+    let cases = [
+        (
+            "--check-interval 0",
+            format!("{}: 0 is not in 1..", invalid("0")),
+        ),
+        ("--check-interval -10", invalid("-10")),
+        ("--check-interval 2.5", invalid("2.5")),
+        ("--check-interval 10.0", invalid("10.0")),
+        ("--check-interval ten", invalid("ten")),
+        ("--check-interval predicted", invalid("predicted")),
+        // One above the largest count.
+        (
+            "--check-interval 18446744073709551616",
+            invalid("18446744073709551616"),
+        ),
+        (
+            "--check-interval",
+            String::from("a value is required for '--check-interval <COUNT>'"),
+        ),
+        (
+            "--check-interval 10 --check-interval 20",
+            String::from("the argument '--check-interval <COUNT>' cannot be used multiple times"),
+        ),
+    ];
+    for (option, message) in &cases {
+        let run = reisko(&format!("{spot} {option}"))?;
+        assert_eq!(run.status, Some(2), "{option}: {run:?}");
+        assert_eq!(run.stdout, "", "{option}");
+        assert!(run.stderr.starts_with("error: "), "{option}: {run:?}");
+        assert!(run.stderr.contains(message), "{option}: {run:?}");
+    }
+    // An empty count.
+    let mut arguments: Vec<&str> = spot.split_whitespace().collect();
+    arguments.extend(["--check-interval", ""]);
+    let run = reisko_args(&arguments)?;
+    assert_eq!(run.status, Some(2), "{run:?}");
+    assert!(run.stderr.contains(&invalid("")), "{run:?}");
     Ok(())
 }
 

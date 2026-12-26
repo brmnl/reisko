@@ -29,10 +29,13 @@ pub enum PostflopError {
     /// A player has no hands left after removing the board cards.
     #[error("the {0} range has no hands left after removing the board cards")]
     EmptyRange(Position),
-    /// The solver would need more memory than the given limit.
+    /// The stored values of the solve would need more memory than the
+    /// given limit. The working memory of a solve is not counted: see
+    /// `Subgame::memory_bytes`.
     #[error("the solve needs {needed} bytes, above the limit of {limit} bytes")]
     MemoryLimit {
-        /// The number of bytes the solver would allocate.
+        /// The number of bytes that the solver would allocate for its
+        /// stored values.
         needed: u64,
         /// The limit in bytes.
         limit: u64,

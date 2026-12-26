@@ -44,12 +44,16 @@
 //! cannot be exploited more than the stored solution.
 //!
 //! A live solve has budgets: an iteration limit in [`SolveOptions`], a
-//! memory limit with [`Solver::with_memory_limit`], and a check that the
-//! caller passes to [`Solver::solve_until`] for a time limit or to cancel.
-//! A [`LiveKey`] names a live solve, so that results can be cached.
+//! limit of the memory of its stored values with
+//! [`Solver::with_memory_limit`], and a check that the caller passes to
+//! [`Solver::solve_until`] for a time limit or to cancel. A [`LiveKey`]
+//! names a live solve, so that results can be cached.
 //!
-//! [`Subgame::memory_bytes`] reports the memory of a solve before it starts,
-//! and [`Solver::with_memory_limit`] refuses a subgame above a limit.
+//! [`Subgame::memory_bytes`] reports the memory of the stored values of a
+//! solve before it starts, and [`Solver::with_memory_limit`] refuses a
+//! subgame whose stored values are above a limit. A solve holds working
+//! memory on top, which the limit does not count:
+//! [`Subgame::memory_bytes`] says how much.
 //! [`Subgame::with_storage`] selects [`Storage::Compact`], which needs a
 //! little more than half the memory and more time per iteration.
 //!

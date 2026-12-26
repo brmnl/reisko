@@ -203,6 +203,10 @@ fn the_calibration_times_iterations_on_this_machine() -> TestResult {
         "{method}"
     );
     assert!(method.contains("need 50 to 120 iterations"), "{method}");
+    assert!(
+        method.contains("with a check at the start and after every 10 iterations;"),
+        "{method}"
+    );
     assert!(method.contains("limit of 200 iterations"), "{method}");
 
     // The memory and the storage do not depend on the calibration.
@@ -344,6 +348,75 @@ fn the_threads_of_the_calibration_can_be_set() -> TestResult {
     let failed = run(&job("small"), "--threads 0")?;
     assert_eq!(failed.status, Some(2));
     assert!(failed.stderr.contains("'--threads <COUNT>'"), "{failed:?}");
+    Ok(())
+}
+
+#[test]
+fn the_time_counts_the_checks_of_the_interval_of_the_job() -> TestResult {
+    // The small job with a check every 25 iterations.
+    let fixed = SMALL.replace(
+        "\"max_iterations\": 200",
+        "\"max_iterations\": 200, \"check_interval\": 25",
+    );
+    assert_ne!(fixed, SMALL);
+    let path = temporary("estimate-interval.json", fixed.as_bytes())?;
+    let result = run(&path.to_string_lossy(), "--iterations 50,120")?.json()?;
+    assert_eq!(result["job"]["solve"]["check_interval"], json!(25));
+    let mut per_flop = Vec::new();
+    for measurement in list(&result, "/flops/measurements")? {
+        let iteration = number(measurement, "/seconds_per_iteration")?;
+        let check = number(measurement, "/seconds_per_check")?;
+        per_flop.push((iteration, check));
+    }
+    // The iterations, one check at the start and one after every 25
+    // iterations, the last one at the end: 3 checks for 50 iterations, 6
+    // for 120 and 9 for 200.
+    for (pointer, iterations, checks) in [
+        ("/time/seconds/low", 50.0, 3.0),
+        ("/time/seconds/high", 120.0, 6.0),
+        ("/time/seconds/limit", 200.0, 9.0),
+    ] {
+        let expected: f64 = per_flop
+            .iter()
+            .map(|(iteration, check)| iterations * iteration + checks * check)
+            .sum();
+        let found = number(&result, pointer)?;
+        assert!(
+            (found - expected).abs() <= 1e-9 * expected,
+            "{pointer}: {found} and {expected}"
+        );
+    }
+    let method = text(&result, "/time/method")?;
+    assert!(
+        method.contains("with a check at the start and after every 25 iterations;"),
+        "{method}"
+    );
+
+    // Nothing but the time and the manifest with its job depends on the
+    // schedule, and the job of the small job does not name the field.
+    let plain = estimate("small", "--no-calibration")?;
+    assert_eq!(plain["job"]["solve"].get("check_interval"), None);
+    assert_eq!(result["memory"], plain["memory"]);
+    assert_eq!(result["tree"], plain["tree"]);
+    assert_eq!(
+        result["storage"]["bytes_per_flop"],
+        plain["storage"]["bytes_per_flop"]
+    );
+
+    // An interval of 0 is refused before anything runs, with its field.
+    let zero = SMALL.replace(
+        "\"max_iterations\": 200",
+        "\"max_iterations\": 200, \"check_interval\": 0",
+    );
+    let path = temporary("estimate-interval-zero.json", zero.as_bytes())?;
+    let run = run(&path.to_string_lossy(), "--no-calibration")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.stderr
+            .ends_with(": solve.check_interval: the interval is at least 1 iteration\n"),
+        "{run:?}"
+    );
     Ok(())
 }
 

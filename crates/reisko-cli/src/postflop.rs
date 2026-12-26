@@ -118,6 +118,9 @@ struct Settings {
     rake_cap: Option<u32>,
     target: f64,
     max_iterations: u64,
+    /// The fixed interval of the checks of the exploitability. `None`
+    /// when the checks were predicted.
+    check_interval: Option<u64>,
 }
 
 /// The bet and raise sizes of one player.
@@ -256,6 +259,27 @@ fn tree(args: &PostflopArgs, sizes: &PerPlayer<Sizes>) -> Result<BetTree, CliErr
     Ok(BetTree::build(&config)?)
 }
 
+/// Returns when the solve of the arguments stops and when it checks its
+/// exploitability: at predicted checks, or at every multiple of the
+/// interval of `--check-interval`.
+fn options(args: &PostflopArgs) -> SolveOptions {
+    let options = SolveOptions::new()
+        .with_target(args.target)
+        .with_max_iterations(args.max_iterations);
+    match args.check_interval {
+        Some(interval) => options.with_check_interval(interval),
+        None => options,
+    }
+}
+
+/// Returns the fixed interval of the checks of the exploitability that a
+/// solve ran with, as the settings of a result write it, or `None` for a
+/// solve with predicted checks. It is read from the options of the solve,
+/// so the result states the schedule that was used.
+fn fixed_interval(options: &SolveOptions) -> Option<u64> {
+    (!options.predicts_checks()).then(|| options.check_interval())
+}
+
 /// Solves the subgame that the arguments describe.
 pub(crate) fn solve(args: &PostflopArgs) -> Result<PostflopOutput, CliError> {
     let sizes = PerPlayer {
@@ -283,9 +307,7 @@ pub(crate) fn solve(args: &PostflopArgs) -> Result<PostflopOutput, CliError> {
         },
     )?;
     let mut solver = solver.with_threads(usize::try_from(args.threads).unwrap_or(usize::MAX));
-    let options = SolveOptions::new()
-        .with_target(args.target)
-        .with_max_iterations(args.max_iterations);
+    let options = options(args);
     let reached = solver.solve(&options);
 
     let settings = Settings {
@@ -304,6 +326,7 @@ pub(crate) fn solve(args: &PostflopArgs) -> Result<PostflopOutput, CliError> {
         rake_cap: args.rake_cap,
         target: args.target,
         max_iterations: args.max_iterations,
+        check_interval: fixed_interval(&options),
     };
     let report = Report {
         iterations: reached.iterations(),
@@ -407,7 +430,71 @@ fn decisions(solver: &Solver, root_only: bool) -> Vec<Decision> {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser as _;
+
     use super::*;
+    use crate::cli::{Cli, Command, Spot};
+
+    /// Parses the arguments of a river spot with more arguments.
+    fn arguments(more: &[&str]) -> PostflopArgs {
+        let spot = [
+            "reisko",
+            "solve",
+            "postflop",
+            "--board",
+            "Ks7d4c3h2s",
+            "--oop",
+            "KK",
+            "--ip",
+            "AK",
+            "--pot",
+            "100",
+            "--stack",
+            "200",
+        ];
+        let cli = Cli::try_parse_from(spot.iter().chain(more)).unwrap();
+        let Command::Solve {
+            spot: Spot::Postflop(args),
+        } = cli.command
+        else {
+            panic!("expected a postflop spot");
+        };
+        *args
+    }
+
+    #[test]
+    fn the_checks_are_predicted_unless_an_interval_is_given() {
+        // Without the option the options are the defaults of the solver,
+        // with its predicted checks.
+        let default = options(&arguments(&[]));
+        assert_eq!(default, SolveOptions::new());
+        assert!(default.predicts_checks());
+        assert_eq!(fixed_interval(&default), None);
+
+        let limits = ["--target", "0.01", "--max-iterations", "70"];
+        let predicted = options(&arguments(&limits));
+        let expected = SolveOptions::new()
+            .with_target(0.01)
+            .with_max_iterations(70);
+        assert_eq!(predicted, expected);
+        assert_eq!(fixed_interval(&predicted), None);
+
+        // An interval of 10 is a fixed interval too: the predicted checks
+        // have a step of 10 and are another schedule.
+        for interval in [1, 7, 10, 25, u64::MAX] {
+            let count = interval.to_string();
+            let mut more = limits.to_vec();
+            more.extend(["--check-interval", &count]);
+            let fixed = options(&arguments(&more));
+            assert_eq!(fixed, expected.with_check_interval(interval));
+            assert!(!fixed.predicts_checks());
+            assert_ne!(fixed, predicted);
+            assert_eq!(fixed_interval(&fixed), Some(interval));
+        }
+        // The predicted checks can be asked for after an interval.
+        let again = expected.with_check_interval(25).with_predicted_checks();
+        assert_eq!(fixed_interval(&again), None);
+    }
 
     #[test]
     fn a_small_share_is_written_with_three_digits() {

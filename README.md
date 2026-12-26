@@ -173,7 +173,8 @@ target/release/reisko solve preflop --stack 2000
 A result holds the settings, the strategy, the values and the
 exploitability that was reached. `solve pushfold` and `solve postflop` print
 JSON. `solve preflop` prints text, or JSON with `--json`. A postflop solve
-checks its memory against `--memory-limit` before it starts.
+checks the memory of its stored values against `--memory-limit` before it
+starts.
 
 The command `estimate` reads a job file, which describes one situation that
 is solved on a set of flops and stored as one pack. It checks the job and

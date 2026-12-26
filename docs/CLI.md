@@ -131,7 +131,8 @@ reisko solve postflop --board Ks7d4c3h --oop "QQ+,AK" --ip "JJ-88,AQ" \
 | `--rake-cap <CHIPS>` | no cap | Largest rake in chips. Needs `--rake`. |
 | `--target <SHARE>` | 0.003 | Target exploitability as a share of the starting pot. |
 | `--max-iterations <COUNT>` | 1000 | Largest number of iterations. |
-| `--memory-limit <SIZE>` | 1GiB | Largest memory of the solve. |
+| `--check-interval <COUNT>` | predicted checks | Check the exploitability every `COUNT` iterations, at least 1, in place of the predicted checks. |
+| `--memory-limit <SIZE>` | 1GiB | Largest memory of the stored values of the solve. See [memory](#memory). |
 | `--threads <COUNT>` | 1 | Number of threads. The result does not depend on it. |
 | `--root-only` | off | Print only the first decision. |
 | `--pretty` | off | Indent the JSON. |
@@ -158,6 +159,29 @@ where it ends with a check every 10 iterations. The documentation of
 end, and the [benchmarks](BENCHMARKS.md#checks-of-the-exploitability) have
 what was measured.
 
+`--check-interval <COUNT>` asks for a fixed interval in place of these
+predicted checks. The exploitability is then computed at every multiple of
+`COUNT` iterations, which includes the start, and at the iteration limit.
+The solve ends at the first of these checks that finds the exploitability
+at most the target. A count of 0 is refused. With a count above the
+iteration limit the solve is checked at its start and at its limit only.
+
+- The predicted checks have no bound for a solve whose exploitability is at
+  most the target at one multiple of 10 iterations and above it again at
+  the next: they can miss that iteration and end the solve later. A check
+  every 10 iterations ends the solve there.
+- A check costs about as much as one and a half iterations, so a short
+  interval costs time. A solve with `--check-interval 1` ends at the first
+  iteration that reaches the target, and it makes a check after every
+  iteration.
+- A solve with `--check-interval 10` runs the same iterations as the solve
+  with predicted checks. Where both end at the same iteration, their
+  results are the same in every number.
+
+The field `settings.check_interval` of the result states the schedule: the
+count, or `null` for predicted checks. A [job file](#job-files) has the
+same setting as `solve.check_interval`.
+
 A solve that its iteration limit ends before the exploitability is at most
 the target is no failure. The result is written, its `report.converged` is
 `false`, and the exit status is 0. One line on standard error says so, with
@@ -177,9 +201,10 @@ reaches its target writes nothing to standard error.
 A size is a number of bytes with an optional unit. `kB`, `MB` and `GB` count
 in powers of 1,000. `KiB`, `MiB` and `GiB` count in powers of 1,024.
 
-The memory of a solve is computed before it starts: 8 bytes for every
-action, hand and board of every decision. A spot that needs more than the
-limit is refused with exit status 1, and the message names the needed bytes:
+The limit counts the stored values of a solve: 8 bytes for every action,
+hand and board of every decision. They are computed before the solve
+starts. A spot whose stored values need more than the limit is refused with
+exit status 1, and the message names their bytes:
 
 ```text
 error: the solve needs 1535120 bytes, above the memory limit of 1000000 bytes; raise --memory-limit or use fewer sizes, fewer raises or narrower ranges
@@ -188,6 +213,40 @@ error: the solve needs 1535120 bytes, above the memory limit of 1000000 bytes; r
 The betting tree itself is checked first. Its nodes are counted without
 building it, and a tree whose nodes alone would exceed the limit, at an
 estimated 128 bytes per node, is refused in the same way.
+
+The limit does not count what a solve holds on top of its stored values:
+
+- the subgame itself, with the prepared showdowns of both players for every
+  set of five board cards: up to 48 sets for a turn and 1,176 for a flop;
+- the working memory of the iterations: a stack of numbers for every
+  thread, and the values below every first dealt card for all lines of the
+  starting street at once;
+- the working memory of a check of the exploitability, which a check
+  allocates and frees.
+
+The working memory grows with `--threads` and with the lines of the starting
+street. A job has no number of threads, and its limit is checked when the
+job is read, so a limit that counted the working memory would accept a job
+on one machine and refuse it on another.
+
+Against the stored values of a large subgame this memory is small, and
+against those of a small one it is not. The largest memory that the process
+held, less the stored values, as `reisko bench` measured it on one machine
+for the [reference game](BENCHMARKS.md#the-reference-game):
+
+| Subgame | Stored values | On one thread | On four threads |
+|---|---|---|---|
+| The river | 0.2 MiB | 5.7 to 6.1 MiB | 6.2 to 6.6 MiB |
+| The turn | 39.9 MiB | 10.5 to 11.4 MiB | 11.2 to 13.8 MiB |
+| The flop without raises | 1,428.7 MiB | 38.0 to 39.0 MiB | 39.4 to 40.8 MiB |
+
+These numbers include the memory of the process itself, which the row of
+the river shows. A machine or a container with a budget for the whole
+process needs this room above the limit. The same holds for
+`solve.memory_limit` of a job file and for `--memory-limit` of `verify`,
+`evaluate` and `bench`.
+[The benchmarks](BENCHMARKS.md#memory-on-top-of-the-stored-values) have the
+runs and their conditions.
 
 A river subgame is small. A flop subgame with wide ranges and raises can
 need many gigabytes and hours. See [the benchmarks](BENCHMARKS.md).
@@ -390,8 +449,9 @@ solves in seconds. The commands of the readme use it.
 | `flops` | `"all"` | The flops: `"all"` for the 1,755 strategically distinct flops, or a list of flops such as `"As Kd 2c"`. |
 | `solve.target` | `0.003` | Target exploitability of a flop as a share of the pot. |
 | `solve.max_iterations` | `1000` | Largest number of iterations of a flop. |
+| `solve.check_interval` | `null` | When the exploitability of a flop is checked. `null` is the default schedule of predicted checks. A whole number of at least 1 is a fixed interval: a check at every multiple of that number of iterations, as with `--check-interval` of [`reisko solve postflop`](#reisko-solve-postflop). See [the schedule of the checks](#the-schedule-of-the-checks). |
 | `solve.storage` | `"full"` | How the solver stores its numbers: `"full"`, or `"compact"` with about 55 to 65 percent of the memory and more time per iteration. |
-| `solve.memory_limit` | `1073741824` | Largest memory of the solve of one flop in bytes. The default is 1 GiB. |
+| `solve.memory_limit` | `1073741824` | Largest memory of the stored values of the solve of one flop, in bytes. The default is 1 GiB. A solve holds working memory on top, which the limit does not count: see [memory](#memory). |
 | `pack.frequency_bits` | `16` | Bits of a stored action frequency: 8 or 16. |
 | `pack.value_bits` | `16` | Bits of a stored action value: 8 or 16. |
 | `pack.turn_values` | `false` | Whether the pack also holds the values of the hands at the start of the turn, which a safe re-solve of the turn needs. They are stored with the bits of `pack.value_bits` and make the pack many times larger. See [the values at the start of the turn](#the-values-at-the-start-of-the-turn). |
@@ -434,7 +494,7 @@ the field:
 error: jobs/button.json: ranges.in_position: cannot parse range token "AQx"
 error: jobs/button.json: flops[4]: the flop is the same as flops[1] after the suits are renamed: 2cKdAh
 error: jobs/button.json: solve.memory_limit: the flop 4c7dKh needs 9197776 bytes, above the limit of 9000000 bytes
-error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `storage`, `memory_limit` at line 8 column 42
+error: jobs/button.json: the job file cannot be read: unknown field `time_limit`, expected one of `target`, `max_iterations`, `check_interval`, `storage`, `memory_limit` at line 8 column 42
 error: jobs/button.json: ranges: expected an object with named fields
 ```
 
@@ -460,8 +520,10 @@ These are rejected:
   more than 16 sizes, an invalid
   rake, threshold or smallest bet, a cap without a rate, and a betting tree
   of more than 10,000,000 nodes;
-- a target below 0, a limit of 0 and a precision other than 8 or 16 bits;
-- a job whose largest flop needs more memory than `solve.memory_limit`.
+- a target below 0, a limit of 0, a check interval of 0 and a precision
+  other than 8 or 16 bits;
+- a job whose largest flop needs more memory for its stored values than
+  `solve.memory_limit`.
 
 A job holds no number of threads. That number belongs to the machine that
 solves the job, and `--threads` of `generate`, `resume`, `estimate` and
@@ -475,18 +537,65 @@ file is still 1: no version was released with the field, and
 [decision record 0019](decisions/0019-format-numbers-count-from-the-first-release.md)
 says why the number does not rise for such a change.
 
-The memory of a flop is 8 bytes for every action, hand and board of every
-decision with the full storage. With the compact storage it is 4 bytes, plus
-2 bytes for every hand and board of every decision. Without suit symmetry
-there are 49 boards on the turn and 2,352 on the river. This gives an upper
-bound for every flop without setting up its subgame. Only for a flop whose
-bound is above the limit is the subgame set up, which gives the exact number
-and can take up to a second per flop.
+The limit counts the stored values of a flop. They are 8 bytes for every
+action, hand and board of every decision with the full storage. With the
+compact storage they are 4 bytes, plus 2 bytes for every hand and board of
+every decision. Without suit symmetry there are 49 boards on the turn and
+2,352 on the river. This gives an upper bound for every flop without setting
+up its subgame. Only for a flop whose bound is above the limit is the
+subgame set up, which gives the exact number and can take up to a second per
+flop. The working memory of a solve comes on top of the stored values and
+is not counted: see [memory](#memory).
 
 A betting tree that cannot fit with any ranges is rejected before it is
 built: one whose nodes alone exceed the limit, at an estimated 128 bytes
 each, and one whose solve would exceed it with a single hand for each player
 and the most suit symmetry.
+
+### The schedule of the checks
+
+The solve of a flop computes its exploitability with an exact best response
+at the checks of a schedule, and it ends at the first check that finds the
+exploitability at most the target, or at the iteration limit. A job has one
+of two schedules:
+
+- Without `solve.check_interval`, or with `null`, the checks are predicted,
+  as [`reisko solve postflop`](#reisko-solve-postflop) describes them. This
+  is the default.
+- With a whole number of at least 1, the exploitability is checked at every
+  multiple of that number of iterations and at the iteration limit:
+
+```json
+"solve": { "target": 0.003, "max_iterations": 1000, "check_interval": 10 }
+```
+
+The two schedules can end the solve of a flop at different iterations, and
+the pack then holds other numbers. So the schedule is a setting of the job
+like the target:
+
+- The manifest of a pack holds the job, and with it the interval. `inspect`
+  shows it, and `diff` lists `solve.check_interval` among the settings that
+  differ between two packs.
+- The work directory of `generate` holds the full job, and every part
+  records a checksum of it. `resume` reads the job from the work directory
+  and takes no job file, so it goes on with the schedule that the job
+  started with. A part of the job with another schedule is not a part of
+  this job and is solved again, and `generate` refuses a work directory
+  that holds the job with another schedule.
+- `merge` refuses the pack of a part whose job has another schedule than
+  the job that was given, and names the field.
+- `verify` solves a flop again with the schedule of the job in the
+  manifest.
+- `estimate` counts a check after every interval of the job, and a check
+  after every 10 iterations for a job with predicted checks, which is the
+  most that such a solve makes.
+
+The full job states the interval only if the job sets one. The full form of
+a job with predicted checks is therefore the same text as before the field
+existed, and so is the manifest of its pack. A version of the tool from
+before the field refuses a job file and a pack with a fixed interval, and
+names the field `check_interval`. It reads a pack of a job with predicted
+checks as before.
 
 ### The values at the start of the turn
 
@@ -538,6 +647,10 @@ same job, and it is what the manifest of a pack records as its settings.
 in canonical form, and `"all"` stays `"all"`. Everything else is as it was
 given.
 
+One field is not filled in: `solve.check_interval` is written only if the
+job sets an interval. A full job without it has predicted checks. See
+[the schedule of the checks](#the-schedule-of-the-checks).
+
 ## `reisko estimate`
 
 Predicts the memory, the storage and the time of a job on this machine
@@ -571,9 +684,10 @@ The job is read and checked as described above. Then:
   are extrapolated with the mean of their type. The result lists the flops
   that were measured.
 - **Memory.** The subgame of each measured flop is set up, which gives the
-  exact memory of its solve. The result also states the upper bound over
-  all flops of the job. Flops are solved one at a time, so the largest flop
-  decides.
+  exact memory of the stored values of its solve. The result also states
+  the upper bound over all flops of the job. Flops are solved one at a time,
+  so the largest flop decides. The working memory of a solve comes on top
+  and is not estimated: see [memory](#memory).
 - **Storage.** A pack holds, for every flop and every decision of the flop
   street, a block of frequencies and a block of values for all 1,176 hands,
   each with an entry in the index, plus a header and the manifest. Their
@@ -588,7 +702,9 @@ The job is read and checked as described above. Then:
   check of the exploitability are timed, with all cores or the number of
   `--threads`. The
   time of a flop is then the iterations times the time of one, plus a check
-  at the start and after every tenth iteration. How many iterations a
+  at the start and after every tenth iteration, or after every interval of
+  a job with `solve.check_interval`. A solve with predicted checks makes at
+  most that many checks. How many iterations a
   target needs is not known before a solve, so the time is a range for the
   assumed `LOW` and `HIGH`, capped at the iteration limit of the job, and
   the time at the iteration limit. The default range is what the flop and
@@ -597,8 +713,9 @@ The job is read and checked as described above. Then:
   be solved one after another. The field `time.method` of the result says
   all this in words with the numbers that were used.
 
-The calibration allocates the memory of one measured flop at a time, within
-the memory limit of the job. With a large tree one iteration can take
+The calibration solves one measured flop at a time. It allocates the stored
+values of the flop, which are within the memory limit of the job, and the
+working memory of a solve on top. With a large tree one iteration can take
 minutes. `--no-calibration` skips it.
 
 ## `reisko generate`
@@ -1432,9 +1549,9 @@ leave it as it is. It does not protect against an edit that also writes a
 new checksum.
 
 **Memory.** Before anything is solved, the command checks the memory of
-the largest job that a round can ask for: the job of every line that can
-be solved, with every hand class in both ranges, against
-`postflop.solve.memory_limit`. The ranges of a line grow from round to
+the stored values of the largest job that a round can ask for: the job of
+every line that can be solved, with every hand class in both ranges,
+against `postflop.solve.memory_limit`. The ranges of a line grow from round to
 round at most to that, so a run that passes does not fail on memory in a
 later round. Without a started iteration at the path of the directory,
 the check runs before a directory is created. A directory with a started
@@ -1660,7 +1777,7 @@ reisko verify packs/button.pack --sample 10 --seed 7 --json
 | `--threads <COUNT>` | all cores | Number of threads that work on a flop. |
 | `--allow-missed` | off | Accept flops that are above the target of the job. |
 | `--max-iterations <COUNT>` | 1000 | The largest iteration limit of a job whose flops are solved again. |
-| `--memory-limit <SIZE>` | 1GiB | The largest memory of the solve of a flop, as a number of bytes with an optional unit as for `solve postflop`. |
+| `--memory-limit <SIZE>` | 1GiB | The largest memory of the stored values of the solve of a flop, as a number of bytes with an optional unit as for `solve postflop`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
 The sample is picked with the seed, so the default checks the same two
@@ -1732,15 +1849,16 @@ version of the solver holds the revision of its results, see
 
 The job that is solved again comes from the manifest of the pack, and a
 pack can come from anywhere. So the manifest does not decide how long
-`verify` runs or how much memory it takes:
+`verify` runs or how much memory the stored values of its solves take:
 
 - If the job allows more iterations for a flop than `--max-iterations`,
   that is a problem, and no flop is solved again. The default is the
   default of a job file, 1,000.
-- If the solve of a sampled flop needs more memory than `--memory-limit`,
-  that is a problem, and no flop is solved again. The memory is computed
-  before anything is solved, as `generate` computes it. The default is the
-  default of a job file, 1 GiB.
+- If the solve of a sampled flop needs more memory for its stored values
+  than `--memory-limit`, that is a problem, and no flop is solved again.
+  The memory is computed before anything is solved, as `generate` computes
+  it. The default is the default of a job file, 1 GiB. The working memory
+  of a solve is not counted: see [memory](#memory).
 
 The message of the problem names the option. A pack of a job with higher
 limits is checked with these options set as high as the job needs.
@@ -1962,7 +2080,7 @@ reisko evaluate packs/button.pack --flop Ks7d4c --hand QhQd --line check,check \
 | `--river-line <ACTIONS>` | the start of the river | The actions of the river that lead to the decision. |
 | `--target <SHARE>` | 0.003 | The target exploitability of the solve of the turn, as a share of the pot. |
 | `--max-iterations <COUNT>` | 1000 | The largest number of iterations of that solve. |
-| `--memory-limit <SIZE>` | 1GiB | The largest memory of that solve. |
+| `--memory-limit <SIZE>` | 1GiB | The largest memory of the stored values of that solve. |
 | `--from-ranges` | off | Solve the turn from the ranges alone, also if the pack holds the values for a safe re-solve. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
@@ -2089,8 +2207,10 @@ as the kind of its reference, and the text says it in words.
 Values are counted from the start of the turn, with the pot at that point.
 
 The solve stops at its target or at the iteration limit, and it is refused
-if it needs more than the memory limit. A safe re-solve holds three games
-at a time, and the limit is for their sum. The command sets no time limit.
+if its stored values need more than the memory limit. A safe re-solve holds
+three games at a time, and the limit is for the sum of their stored values.
+The working memory of the solves is not counted: see [memory](#memory). The
+command sets no time limit.
 
 With `--river`, the line of the turn must lead to the river. A line of the
 turn that stops at a decision does not. The result then has the reason
@@ -2337,7 +2457,7 @@ reisko bench --memory-limit 4GiB --json
 | `--case <CASE>` | all | A case to run: `reference-river`, `reference-turn`, `reference-flop`, `reference-flop-no-raises`, `river`, `turn`, `flop` or `lookup`. It can be given more than once. |
 | `--threads <COUNT>` | all cores | Number of threads that work on a subgame. |
 | `--target <SHARE>` | 0.003 | Target exploitability of a solve as a share of the pot. |
-| `--memory-limit <SIZE>` | 1GiB | Largest memory of the solve of a subgame, as for `solve postflop`. |
+| `--memory-limit <SIZE>` | 1GiB | Largest memory of the stored values of a subgame, as for `solve postflop`. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
 The cases are the subgames of [the benchmarks](BENCHMARKS.md) and lookups
@@ -2369,12 +2489,13 @@ A live solve has a default of 0.5 percent, which is `--target 0.005`. With
 iterations and one check are timed instead, and the result gives the time
 of one iteration and of one check.
 
-The memory of a solve is computed before it starts. A subgame that needs
-more than `--memory-limit` is not run, and the result says what it needs.
-The three flops need more than the default limit, so they do not run with
-it. Solved to the target, the turn of the reference game takes tens of
-seconds, the turn with the default tree and the flops without raises take
-minutes. See [the benchmarks](BENCHMARKS.md) for the times on one machine.
+The memory of the stored values of a solve is computed before it starts. A
+subgame that needs more than `--memory-limit` for them is not run, and the
+result says what they need. The three flops need more than the default
+limit, so they do not run with it. Solved to the target, the turn of the
+reference game takes seconds to tens of seconds, the turn with the default
+tree and the flops without raises take minutes. See
+[the benchmarks](BENCHMARKS.md) for the times on one machine.
 
 The pack of the lookups goes into a directory that the run creates:
 `reisko-bench-<number>-<counter>`, with the number of the process. A name
@@ -2395,7 +2516,9 @@ logical processors. On a system without these files the processor and the
 memory are unknown. The
 peak memory of the process after each subgame comes from
 `/proc/self/status`. It never falls, so after the first subgame it is the
-largest of the cases so far.
+largest of the cases so far. It is the memory of the whole process: the
+stored values of the solve and what the solve holds on top of them, which
+`--memory-limit` does not count. See [memory](#memory).
 
 The times are those of the machine at that moment. A machine that does
 other work at the same time gives longer times. Use a build with
@@ -2406,29 +2529,30 @@ with three significant digits, and the JSON has the full numbers.
 machine: Intel(R) N95, 4 logical processors, 14.86 GiB of memory
 reisko 0.1.0, quick run, 2 threads, memory limit 1.00 GiB
 reference-river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 57 nodes, 0.2 MiB of stored values
-  solved to 0.283 percent of the pot in 250 iterations and 0.0807 s, 0.000323 s per iteration with its checks
-  peak memory of the process so far: 6.4 MiB
+  solved to 0.283 percent of the pot in 250 iterations and 0.0695 s, 0.000278 s per iteration with its checks
+  peak memory of the process so far: 6.2 MiB
 reference-turn: board Ks7d4c3h, pot 914 and 9568 behind, 412 and 518 hands, 270 nodes, 39.9 MiB of stored values
-  0.0844 s per iteration and 0.110 s per check of the exploitability, from 2 iterations
-  peak memory of the process so far: 48.0 MiB
+  0.0690 s per iteration and 0.0723 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 51.0 MiB
 reference-flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 2106 nodes, 14.35 GiB of stored values
   not run: the solve needs 15405382840 bytes, above the memory limit of 1073741824 bytes
 reference-flop-no-raises: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 234 nodes, 1.40 GiB of stored values
   not run: the solve needs 1498135976 bytes, above the memory limit of 1073741824 bytes
 river: board Ks7d4c3h2s, pot 550 and 9750 behind, 422 and 511 hands, 207 nodes, 0.7 MiB of stored values
-  solved to 0.293 percent of the pot in 300 iterations and 0.509 s, 0.00170 s per iteration with its checks
-  peak memory of the process so far: 48.0 MiB
+  solved to 0.293 percent of the pot in 300 iterations and 0.469 s, 0.00156 s per iteration with its checks
+  peak memory of the process so far: 51.0 MiB
 turn: board Ks7d4c3h, pot 550 and 9750 behind, 429 and 518 hands, 1716 nodes, 255.4 MiB of stored values
-  0.628 s per iteration and 0.731 s per check of the exploitability, from 2 iterations
-  peak memory of the process so far: 286.5 MiB
+  0.420 s per iteration and 0.507 s per check of the exploitability, from 2 iterations
+  peak memory of the process so far: 307.4 MiB
 flop: board Ks7d4c, pot 550 and 9750 behind, 437 and 527 hands, 459 nodes, 2.78 GiB of stored values
   not run: the solve needs 2982936048 bytes, above the memory limit of 1073741824 bytes
-lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 227 microseconds
-  51.4 microseconds per lookup of frequencies and 31.7 of values, from 2000 lookups each
+lookup: pack of 3.3 MiB with 480 blocks of 60 flops, opened in 154 microseconds
+  41.7 microseconds per lookup of frequencies and 41.9 of values, from 2000 lookups each
 ```
 
-This run was on a machine that did much other work. It is here for the form
-of the output, not for its numbers.
+This is the output of one run of `reisko bench --quick --threads 2` on
+2026-12-26, on a machine that did much other work, at a load average of 13.
+It is here for the form of the output, not for its numbers.
 
 ## Result format
 
@@ -2528,7 +2652,8 @@ sampled deals. On other deals they are larger, more so with few deals.
     "rake": 0.0,
     "rake_cap": null,
     "target": 0.003,
-    "max_iterations": 1000
+    "max_iterations": 1000,
+    "check_interval": null
   },
   "report": {
     "iterations": 40,
@@ -2576,6 +2701,7 @@ The example is shortened where it shows `"..."`.
 |---|---|
 | `kind` | `"postflop"`. |
 | `settings` | The settings that the result depends on. `street` follows from the number of board cards. `ranges` holds the notation as it was given. `rake_cap` is `null` without a cap. The memory limit and the number of threads are not listed, because the result does not depend on them. |
+| `settings.check_interval` | When the exploitability was checked: the count of `--check-interval` for a check at every multiple of that number of iterations, or `null` for the predicted checks, which are the default. Both schedules also check at the iteration limit. |
 | `report.iterations` | The number of iterations that were run. |
 | `report.converged` | `true` if the target was reached. `false` if the iteration limit ended the solve first: the command then also writes a line on standard error. |
 | `report.exploitability` | The mean of the two gains, in chips. |
@@ -2780,12 +2906,12 @@ The example is shortened where it shows `"..."`.
 | `flops.types[].type` | `"rainbow"`, `"two_tone"`, `"monotone"`, `"paired"` or `"trips"`. Only types that the job has are listed. |
 | `flops.types[].count` | The number of flops of the type in the job. |
 | `flops.types[].measured` | The number of them that were measured. |
-| `flops.types[].memory_bytes` | The mean memory of the measured flops of the type. |
+| `flops.types[].memory_bytes` | The mean memory of the stored values of the measured flops of the type. |
 | `flops.types[].seconds_per_iteration`, `seconds_per_check` | The mean time of one iteration and of one check of the exploitability on the measured flops of the type. `null` without calibration. |
-| `flops.measurements[]` | Each measured flop in the order of the job, with its type, the hands of each player that hold no card of the flop, the memory of its solve and the times that were measured. |
+| `flops.measurements[]` | Each measured flop in the order of the job, with its type, the hands of each player that hold no card of the flop, the memory of the stored values of its solve and the times that were measured. |
 | `memory.limit_bytes` | The memory limit of the job. |
-| `memory.largest_measured_bytes`, `largest_measured_flop` | The largest memory among the measured flops and its flop. |
-| `memory.upper_bound_bytes` | The largest upper bound over all flops of the job. No flop needs more. |
+| `memory.largest_measured_bytes`, `largest_measured_flop` | The largest memory of the stored values among the measured flops, and its flop. |
+| `memory.upper_bound_bytes` | The largest upper bound over all flops of the job. No flop stores more. |
 | `storage.frequency_bits`, `storage.value_bits` | The precision of the pack. |
 | `storage.blocks_per_flop` | The number of blocks of one flop: two for every decision of the flop street, and one for every line to the turn if the job asks for the values at the start of the turn. |
 | `storage.bytes_per_flop` | The bytes of these blocks and of their entries in the index. |
@@ -3490,10 +3616,10 @@ The kind is `decision_report`. The kind `report` is that of the
         "iterations": 300,
         "converged": true,
         "exploitability_share": 0.00293,
-        "seconds": 0.423,
-        "seconds_per_iteration": 0.00141
+        "seconds": 0.38,
+        "seconds_per_iteration": 0.00127
       },
-      "peak_memory_bytes": 9121792
+      "peak_memory_bytes": 7221248
     }
   ],
   "lookup": {
@@ -3501,14 +3627,17 @@ The kind is `decision_report`. The kind `report` is that of the
     "flops": 60,
     "blocks": 480,
     "lookups": 2000,
-    "open_microseconds": 1537.0,
-    "frequencies_microseconds": 207.5,
-    "values_microseconds": 209.2
+    "open_microseconds": 189.6,
+    "frequencies_microseconds": 39.4,
+    "values_microseconds": 50.3
   }
 }
 ```
 
-The numbers of the example are shortened.
+The example is the result of
+`reisko bench --quick --threads 2 --case river --case lookup --pretty` on
+the same day and machine. Its numbers are shortened, and the objects of the
+machine, the hands and the weights are written on one line each.
 
 | Field | Meaning |
 |---|---|

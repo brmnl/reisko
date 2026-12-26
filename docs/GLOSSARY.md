@@ -84,8 +84,8 @@ it names a [decision](#decision) without the number of the node.
 A solve that an application runs when it needs the answer, as opposed to a
 solve whose result is stored in a pack. Packs hold the decisions of the flop
 only, so the turn and the river are solved live. A live solve has budgets:
-an iteration limit, a memory limit, and a time limit that the caller
-enforces.
+an iteration limit, a limit of the memory of its stored values, and a time
+limit that the caller enforces.
 
 A live solve of the turn is a [safe re-solve](#safe-re-solve) if the pack
 holds the [values at the start of the turn](#values-at-the-start-of-the-turn),

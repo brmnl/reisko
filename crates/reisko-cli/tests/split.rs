@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, job_with_a_miss, list,
-    reisko_args, result, solver_version, with_suffix, with_unknown_encoding,
+    reisko_args, result, solver_version, tiny_checked_every, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::canonical_flops;
 use reisko_cli::Job;
@@ -282,6 +282,67 @@ fn merged_parts_equal_a_single_run_byte_for_byte() -> TestResult {
         "bare.pack exists already; give --overwrite to replace it",
     );
     result(&merge(&[&packs[0], &packs[1]], &bare, "--overwrite")?)?;
+    Ok(())
+}
+
+#[test]
+fn the_parts_of_a_job_keep_its_check_interval() -> TestResult {
+    let directory = directory("merge-interval")?;
+    let every = tiny_checked_every(&directory, 1)?;
+    let whole = directory.join("whole.pack");
+    result(&generate(&every, &whole, "")?)?;
+
+    // The job files of the parts hold the interval of the job.
+    let jobs = directory.join("every-parts");
+    let run = reisko_on(
+        "split",
+        &[Path::new(&every)],
+        &[("--out-dir", &jobs)],
+        "--parts 2",
+    )?;
+    result(&run)?;
+    let mut packs = Vec::new();
+    for part in 1..=2 {
+        let job = jobs.join(format!("tiny.part-{part}-of-2.json"));
+        let text = fs::read_to_string(&job)?;
+        assert_eq!(Job::parse(&text)?.check_interval(), Some(1), "{text}");
+        let pack = directory.join(format!("every-{part}.pack"));
+        result(&generate(&job.to_string_lossy(), &pack, "")?)?;
+        packs.push(pack);
+    }
+
+    // The merged parts are the pack of one run of the job.
+    let merged = directory.join("merged.pack");
+    let files = [Path::new(&every), &packs[0], &packs[1]];
+    result(&reisko_on("merge", &files, &[("--out", &merged)], "")?)?;
+    assert_eq!(fs::read(&merged)?, fs::read(&whole)?);
+    assert_eq!(
+        fs::read(with_suffix(&merged, ".report.json"))?,
+        fs::read(with_suffix(&whole, ".report.json"))?
+    );
+
+    // The parts of the job with a fixed interval are no parts of the job
+    // with predicted checks, and the other way around. The field is named,
+    // and nothing is written.
+    let message = "the pack is of another job: the field solve.check_interval of its job differs";
+    let out = directory.join("mixed.pack");
+    refused(&merge(&[&packs[0], &packs[1]], &out, "")?, message);
+    let predicted = part_packs(&directory)?;
+    let files = [Path::new(&every), &predicted[0], &predicted[1]];
+    refused(
+        &reisko_on("merge", &files, &[("--out", &out)], "")?,
+        message,
+    );
+    // One part of each schedule.
+    refused(&merge(&[&predicted[0], &packs[1]], &out, "")?, message);
+    let other = tiny_checked_every(&directory, 10)?;
+    let files = [Path::new(&other), &packs[0], &packs[1]];
+    refused(
+        &reisko_on("merge", &files, &[("--out", &out)], "")?,
+        message,
+    );
+    assert!(!out.exists());
+    assert!(!with_suffix(&out, ".report.json").exists());
     Ok(())
 }
 

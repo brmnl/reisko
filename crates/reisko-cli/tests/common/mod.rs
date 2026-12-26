@@ -317,3 +317,21 @@ pub(crate) fn job_with_a_miss(directory: &Path) -> TestResult<String> {
     fs::write(&path, text)?;
     Ok(path.to_string_lossy().into_owned())
 }
+
+/// Writes a variant of the tiny job with a fixed interval of the checks of
+/// the exploitability, and returns its path. The file has the name of the
+/// tiny job, in a directory of its own below `directory`, so that its pack
+/// states the same origin as a pack of the tiny job.
+pub(crate) fn tiny_checked_every(directory: &Path, interval: u64) -> TestResult<String> {
+    let text = TINY_TEXT.replace(
+        "\"max_iterations\": 200 }",
+        &format!("\"max_iterations\": 200, \"check_interval\": {interval} }}"),
+    );
+    assert_ne!(text, TINY_TEXT);
+    assert_eq!(Job::parse(&text)?.check_interval(), Some(interval));
+    let own = directory.join(format!("every-{interval}"));
+    fs::create_dir_all(&own)?;
+    let path = own.join("tiny.json");
+    fs::write(&path, text)?;
+    Ok(path.to_string_lossy().into_owned())
+}

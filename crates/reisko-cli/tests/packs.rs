@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DATE, Run, TINY, TestResult, directory, generate, job_with_a_miss, list, number, reisko_args,
-    restated, result, solver_version, with_suffix, with_unknown_encoding,
+    restated, result, solver_version, tiny_checked_every, with_suffix, with_unknown_encoding,
 };
 use reisko_cards::Card;
 use reisko_reader::PackReader;
@@ -1233,6 +1233,134 @@ fn inspect_tells_a_missing_flop_from_a_missing_node() -> TestResult {
     // The node 0 of the flop is still there.
     let shown = reisko_on("inspect", &[&path], "--flop Ks7d4c")?;
     assert_eq!(shown.status, Some(0), "{shown:?}");
+    Ok(())
+}
+
+/// Generates the tiny job, and the tiny job with a check of the
+/// exploitability after every iteration, into a directory. Returns the
+/// paths of the two packs.
+fn packs_of_both_schedules(directory: &Path) -> TestResult<[PathBuf; 2]> {
+    let tiny = tiny_pack(directory)?;
+    let pack = directory.join("every.pack");
+    result(&generate(&tiny_checked_every(directory, 1)?, &pack, "")?)?;
+    Ok([tiny, pack])
+}
+
+#[test]
+fn the_check_interval_of_a_pack_is_shown_and_compared() -> TestResult {
+    let directory = directory("pack-interval")?;
+    let [tiny, pack] = packs_of_both_schedules(&directory)?;
+
+    // `inspect` shows the job of the manifest with its interval, as JSON
+    // and as text. The job of the tiny pack does not have the field.
+    let shown = reisko_on("inspect", &[&pack], "--json")?.json()?;
+    assert_eq!(shown["job"]["solve"]["check_interval"], json!(1));
+    let text = reisko_on("inspect", &[&pack], "")?;
+    let lines = "\n      \"max_iterations\": 200,\n      \"check_interval\": 1,\n";
+    assert!(text.stdout.contains(lines), "{}", text.stdout);
+    let plain = reisko_on("inspect", &[&tiny], "--json")?.json()?;
+    assert_eq!(plain["job"]["solve"].get("check_interval"), None);
+    assert!(
+        !reisko_on("inspect", &[&tiny], "")?
+            .stdout
+            .contains("check_interval")
+    );
+
+    // `diff` lists the interval among the settings that differ. The two
+    // packs state the same name of their job file.
+    let value = reisko_on("diff", &[&tiny, &pack], "--json")?.json()?;
+    assert_eq!(value["identical"], json!(false));
+    assert_eq!(value["manifest"], json!([]));
+    assert_eq!(
+        value["settings"],
+        json!([{ "field": "solve.check_interval", "a": null, "b": 1 }])
+    );
+    assert_eq!(
+        value["flops"]["other_exploitability"],
+        json!(["2c9cTc", "3c8d8h", "4c7dKh"])
+    );
+
+    // A manifest with an interval of 0 holds no job.
+    let bytes = fs::read(&pack)?;
+    let info = Pack::parse(&bytes)?.manifest().info().clone();
+    let mut settings = info.settings().clone();
+    settings["solve"]["check_interval"] = json!(0);
+    let zero = directory.join("zero.pack");
+    fs::write(&zero, rebuilt(&bytes, &info.with_settings(settings), keep)?)?;
+    let run = reisko_on("inspect", &[&zero], "")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("solve.check_interval: the interval is at least 1 iteration"),
+        "{run:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn verify_solves_a_flop_again_with_the_check_interval_of_its_job() -> TestResult {
+    let directory = directory("verify-interval")?;
+    let [tiny, pack] = packs_of_both_schedules(&directory)?;
+
+    // `verify` solves the flops again with the interval of the job in the
+    // manifest, and finds what is stored.
+    let (run, value) = verify(&pack, "--all")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    assert_eq!(problems(&value)?, []);
+    for flop in list(&value, "/accuracy/flops")? {
+        let iterations = number(flop, "/iterations")?;
+        assert!((1.0..10.0).contains(&iterations), "{flop}");
+    }
+
+    // The same blocks under a manifest without the interval: the job of
+    // that manifest has predicted checks, whose solves end later with
+    // other numbers. Every flop is found.
+    let bytes = fs::read(&pack)?;
+    let info = Pack::parse(&bytes)?.manifest().info().clone();
+    let mut settings = info.settings().clone();
+    settings["solve"]
+        .as_object_mut()
+        .ok_or("an object")?
+        .remove("check_interval");
+    let without = directory.join("without.pack");
+    let restated = info.clone().with_settings(settings.clone());
+    fs::write(&without, rebuilt(&bytes, &restated, keep)?)?;
+    // The flops whose new solve reaches another exploitability than the
+    // manifest states. Their frequencies and values differ too.
+    let inaccurate = |value: &Value| -> TestResult<Vec<String>> {
+        let found = problems(value)?;
+        assert!(found.iter().all(|(check, _, _)| check == "accuracy"));
+        Ok(found
+            .into_iter()
+            .filter(|(_, _, reason)| reason.starts_with("the manifest states an exploitability"))
+            .map(|(_, flop, _)| flop)
+            .collect())
+    };
+    let (run, value) = verify(&without, "--all")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(inaccurate(&value)?, ["2c9cTc", "3c8d8h", "4c7dKh"]);
+
+    // And the blocks of the tiny pack under a manifest with an interval
+    // of 1 are not what that job computes either.
+    let tiny_bytes = fs::read(&tiny)?;
+    let tiny_info = Pack::parse(&tiny_bytes)?.manifest().info().clone();
+    let claimed = directory.join("claimed.pack");
+    let restated = tiny_info.clone().with_settings(info.settings().clone());
+    fs::write(&claimed, rebuilt(&tiny_bytes, &restated, keep)?)?;
+    let (run, value) = verify(&claimed, "--all")?;
+    assert_eq!(run.status, Some(1), "{run:?}");
+    assert_eq!(inaccurate(&value)?, ["2c9cTc", "3c8d8h", "4c7dKh"]);
+
+    // An interval of 10 ends the solves of this job where the predicted
+    // checks end them, with the same numbers. So the blocks of the tiny
+    // pack are what the job with that interval computes.
+    settings["solve"]["check_interval"] = json!(10);
+    let tenth = directory.join("tenth.pack");
+    let restated = tiny_info.with_settings(settings);
+    fs::write(&tenth, rebuilt(&tiny_bytes, &restated, keep)?)?;
+    let (run, value) = verify(&tenth, "--all")?;
+    assert_eq!(run.status, Some(0), "{run:?}");
+    assert_eq!(problems(&value)?, []);
     Ok(())
 }
 

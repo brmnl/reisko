@@ -44,7 +44,8 @@
 //! assert!(job.to_json().contains("\"4c7dKh\""));
 //! assert_eq!(job.memory_limit(), 1 << 30);
 //!
-//! // The solve of the flop fits into the default memory limit of 1 GiB.
+//! // The stored values of the solve of the flop fit into the default
+//! // memory limit of 1 GiB.
 //! job.check_memory()?;
 //!
 //! // An unknown field is an error.

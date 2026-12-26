@@ -209,6 +209,12 @@ check every 10 iterations:
 - without a bound, if the exploitability is at or below the target at one
   multiple of 10 iterations and above it again at the next.
 
+A solve can ask for a check at every multiple of a number of iterations in
+place of the predicted checks: with `--check-interval` of
+`reisko solve postflop`, and with `solve.check_interval` of a job file. A
+result and the manifest of a pack state the interval. See
+[the command-line tool](CLI.md#the-schedule-of-the-checks).
+
 Measured on 2026-12-25 with the solver of today, with 32-bit working values.
 Every game was solved with a check every 10 iterations up to a limit, and
 its exploitability at every multiple of 10 was recorded. The targets are 1,
@@ -775,6 +781,92 @@ load average of 8 to 10, first with the build before the change:
   too.
 - Other processors were not measured.
 
+### Memory on top of the stored values
+
+The memory limit of a solve counts its stored values: a regret and a part
+of the average strategy for every action, hand and board of every decision.
+`Subgame::memory_bytes` computes them before a solve allocates, and every
+command states them. A process that solves holds more:
+
+- **The process itself**, with the tool and its libraries.
+- **The subgame.** It prepares the showdowns of both players for every set
+  of five board cards, with an entry for every hand: one set for a river,
+  48 for the turn of the reference game and 1,176 for its flop. They are
+  prepared when the subgame is set up, before a number of threads is known.
+- **The working memory of the iterations.** Every thread has a stack of
+  32-bit numbers for the visits of the nodes. The values below every first
+  dealt card are kept for all lines of the starting street at once, since
+  the threads take the cards from [a queue](#a-queue-for-the-branches).
+- **The working memory of a check of the exploitability.** A check
+  allocates its own lists and frees them: the same as an iteration, with
+  64-bit numbers and two values for every hand.
+
+None of this is counted by the limit. The working memory depends on the
+number of threads, and a job has none: its limit is checked when the job is
+read, on any machine.
+
+Measured on 2026-12-26 at a load average of 9 to 20, in three batches of
+runs within two hours. `reisko bench` reports the largest resident memory of
+the process after a case, as `/proc/self/status` gives it. Every run had one
+case, so the number is that of the case. A run with `--quick` times two
+iterations and one check of a turn or a flop, and a run without it solves
+to the target. A river is always solved:
+
+```sh
+target/release/reisko bench --quick --case reference-river --threads 1
+target/release/reisko bench --quick --case reference-turn --threads 1
+target/release/reisko bench --case reference-turn --threads 4 --target 0.005
+target/release/reisko bench --quick --case reference-flop-no-raises --threads 4 --memory-limit 2GiB
+target/release/reisko bench --case reference-flop-no-raises --threads 1 --memory-limit 2GiB
+```
+
+| Subgame | Stored values | Threads | Peak with `--quick` | Peak of a solve | On top of the stored values |
+|---|---|---|---|---|---|
+| `reference-river` | 0.2 MiB | 1 | 5.9 to 6.3 MiB, 5 runs | The same runs | 5.7 to 6.1 MiB |
+| `reference-river` | 0.2 MiB | 4 | 6.4 to 6.8 MiB, 3 runs | The same runs | 6.2 to 6.6 MiB |
+| `reference-turn` | 39.9 MiB | 1 | 50.4 to 51.0 MiB, 8 runs | 50.7 to 51.2 MiB, 8 runs to 0.5 percent | 10.5 to 11.4 MiB, 26 to 28 percent |
+| `reference-turn` | 39.9 MiB | 4 | 51.1 to 51.6 MiB, 8 runs | 53.2 to 53.7 MiB, 8 runs to 0.5 percent | 11.2 to 13.8 MiB, 28 to 35 percent |
+| `reference-flop-no-raises` | 1,428.7 MiB | 1 | 1,466.7 to 1,467.4 MiB, 4 runs | 1,467.5 to 1,467.8 MiB, 2 runs to 0.3 percent | 38.0 to 39.0 MiB, 2.7 percent |
+| `reference-flop-no-raises` | 1,428.7 MiB | 4 | 1,468.1 to 1,468.7 MiB, 4 runs | 1,468.9 to 1,469.5 MiB, 2 runs to 0.3 percent | 39.4 to 40.8 MiB, 2.8 to 2.9 percent |
+
+A subgame that is above the limit of a run is set up and not solved, and
+the peak of the next case shows what it held. Three runs with
+`--quick --threads 1 --memory-limit 1MB`, in which the river with the
+default tree is the only case that is solved:
+
+| Cases | Peak after `river` |
+|---|---|
+| `river` alone | 6.6 MiB |
+| `reference-turn`, set up and not solved, then `river` | 6.9 MiB |
+| `reference-flop-no-raises`, set up and not solved, then `river` | 36.1 MiB |
+
+- **The memory on top is small against a flop and not against a turn.** It
+  is under 3 percent of the stored values of the flop, and 26 to 35 percent
+  of those of the turn. For the river it is about 30 times the stored
+  values.
+- **Most of it is there before a solve for the flop, and not for the
+  turn.** The process with the flop set up holds 36.1 MiB before a solver
+  exists, of the 38.0 to 40.8 MiB that it holds on top of the stored values
+  at its peak. The process with the turn set up holds at most 6.9 MiB, of
+  10.5 to 13.8 MiB.
+- **Four threads hold more than one:** 2 to 3 MiB more in a solve of the
+  turn and 1 to 2 MiB more in a solve of the flop. More than four threads
+  were not measured.
+- **The parts of a solve were not measured one by one.** The numbers are
+  the peak of the whole process. How much of what a solve adds is the
+  working memory of the iterations and how much that of a check was not
+  measured.
+- The peaks of the second batch are about 0.5 MiB below those of the first
+  and of the third for the turn. The ranges hold all three.
+- **A tree with more lines holds more.** `turn`, the turn with the default
+  tree, has 39 lines that reach the river where `reference-turn` has 7. In
+  two runs of all cases with `--quick` on two threads the process peaked at
+  306.3 and 307.4 MiB after it, with 255.4 MiB of stored values: 50.9 to
+  52.0 MiB on top, 20 percent.
+- The solves took 140 iterations for the turn and 130 for the flop, as in
+  every other section. The times of these runs are not listed: the machine
+  was busier than for the sections above.
+
 ### Against the targets
 
 The targets are those of
@@ -791,7 +883,7 @@ threads got [a queue for the branches](#a-queue-for-the-branches).
 |---|---|---|
 | River subgame of the reference game, to 0.3 percent of the pot: under 1 s on one core | 0.05 s. Before: 0.10 s. At first: 0.14 s | Met |
 | Turn-and-river subgame of the reference game, to 0.5 percent of the pot: under 5 s on one core | 7.4 s on the busy machine, with 6.8 s of CPU time. Before: 12.4 s, with 11.7 s of CPU time. At first: 17.5 s, with 16.8 s of CPU time | Missed by a factor of 1.4 to 1.5. Before: 2.3 to 2.5. At first: 3.5 |
-| The same subgame: under 512 MB | 50 MB | Met |
+| The same subgame: under 512 MB | 53.2 to 53.7 MB on one thread and 55.8 to 56.3 MB on four, as the peak of the process on 2026-12-26: see [memory on top of the stored values](#memory-on-top-of-the-stored-values). Before the threads took the branches from a queue: 50 MB | Met |
 | Flop subgame of the reference game without raises, to 0.3 percent of the pot: about a minute on 4 cores | 1.6 minutes on four busy cores, at a load average of 4 to 5. 4.8 minutes of CPU time, so at best 1.2 minutes on four idle cores. Without the queue for the branches: 1.9 minutes in a run next to that one, and 2.6 minutes at a load average of 11 to 14, with 4.6 minutes of CPU time. Before: 4.2 minutes in a run next to that one, with 7.7 minutes of CPU time. At first: 7.9 minutes, with 11.5 minutes of CPU time | Missed by a factor of 1.2 to 1.6. Without the queue: 1.2 to 2.6. Before: 1.9 to 4.2. At first: 3 to 8 |
 | The same subgame: under 2 GB | 1.54 GB | Met |
 | Flop subgame of the reference game with its raise: no target on this hardware | Needs 15.4 GB of stored values. Not run | Does not fit |
@@ -909,8 +1001,8 @@ nodes. A test pins these numbers.
   storage brings it to 9.2 GB, but the tree has 9 times the nodes of the
   flop without raises, and compact storage takes more time per iteration.
   By its size a solve would take hours of CPU time. It was not run. The
-  solver reports the memory before it allocates and refuses to start above
-  a limit.
+  solver reports the memory of its stored values before it allocates them
+  and refuses to start above a limit.
 - **The flop without raises meets its memory target and misses its time
   target.** It needs 1.50 GB, or 0.90 GB with compact storage. To 0.3
   percent of the pot it took 1.6 minutes on four busy cores on 2026-12-25,
