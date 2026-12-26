@@ -523,7 +523,7 @@ other number of the pack. Every answer of a solve of the turn says whether
 it is a safe re-solve with the values or a solve from the ranges alone.
 [Decisions of the turn and the river](#decisions-of-the-turn-and-the-river)
 says what a safe re-solve guarantees, with which slack, and what it does
-not do yet.
+not do.
 
 A reader of a version that does not know this kind of block skips it, and
 its lookups of decisions give the same numbers. The commands of such a
@@ -2037,7 +2037,7 @@ answers with a nearby spot instead.
 | `selected` | The selected action is not an action of the decision. |
 | `unsupported` | The pack holds the decision in an encoding that this version does not read. |
 | `unreached` | With `--turn`: no hand of a player takes the line of the flop. |
-| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy takes the line of the flop with one player and never with the other. The player who takes the line could be re-solved alone, with the stored values of the other. Such a re-solve is not built yet. With `--from-ranges` the reason is `unreached`. |
+| `unreached_by_one_player` | With `--turn`, on a pack with the values at the start of the turn: the stored strategy takes the line of the flop with one player and never with the other. The pack holds no range of the other player there. A safe re-solve of the one player is not made, because the stored strategy below such a line is not learned and the re-solve would only hand it back: see [what a safe re-solve does not do](#what-a-safe-re-solve-does-not-do). With `--from-ranges` the reason is `unreached`. |
 | `ended` | With `--turn`: the line ends the hand, or goes on where the tree has no decision. |
 | `river` | With `--turn`: the decision is on the river, and `--river` was not given. |
 
@@ -2150,9 +2150,18 @@ For a solve from ranges the two are the same game, and
 
 - If the stored strategy takes the line of the flop with one player and
   never with the other, the spot is not covered, with the reason
-  `unreached_by_one_player`. The player who takes the line could be
-  re-solved alone, with that player's range and the stored values of the
-  other. This version does not do that.
+  `unreached_by_one_player`. The pack holds no range of the other player
+  there. It does hold what a safe re-solve of the one player needs, and
+  that re-solve is not made, because it has no use. On every pack that
+  was measured, the stored strategy below such a line is the uniform one:
+  every action with the same frequency, which is what a solver holds where
+  it has learned nothing. The stored values of the other player are best
+  response values against that strategy. A re-solve
+  starts with the uniform strategy, which meets these values at once, and
+  it would hand that strategy back as a safe re-solve that reached its
+  target.
+  [Decision record 0024](decisions/0024-a-line-of-one-player-stays-not-covered.md)
+  has the numbers.
 - A pack whose job states the values and that lacks the block of a line is
   damaged. The command fails with a message that says so, and does not
   fall back to a solve from ranges. `--from-ranges` still solves.

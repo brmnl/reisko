@@ -249,9 +249,21 @@ impl LaterSpot {
 ///
 /// If the stored strategy takes the line of the flop with one player and
 /// never with the other, the result is
-/// [`NotCovered::UnreachedByOnePlayer`]. The player who takes the line
-/// could be re-solved alone, with the stored values of the other. This
-/// version does not do that.
+/// [`NotCovered::UnreachedByOnePlayer`]. The pack holds no range of the
+/// other player there, so both players cannot be solved.
+///
+/// The pack does hold what a safe re-solve of the one player needs: the
+/// range of that player and the stored values of the other. It is not
+/// made, because it has no use there. On every pack that was measured,
+/// the stored strategy below such a line is the uniform one: every action
+/// with the same frequency, which is what a solver holds where it has
+/// learned nothing. The stored values of the other player are best
+/// response values against that strategy. A re-solve starts with the
+/// uniform strategy, which
+/// meets these values at once, and it would hand that strategy back as a
+/// safe re-solve that reached its target. Its guarantee, not to be worse
+/// than the stored strategy, would hold and say nothing. Decision record
+/// 0024 of the repository has the numbers.
 ///
 /// ### A pack that does not hold what it states
 ///
@@ -1323,7 +1335,9 @@ impl Library {
         let safe = locks.is_empty() && !options.ranges_only && self.job().turn_values();
         // A line that the stored strategy never takes with a player has no
         // ranges to solve from. With the values, the player who does take
-        // the line could be re-solved alone, which is not built.
+        // the line could be re-solved alone. That is not done: the stored
+        // strategy below such a line is not learned, and the re-solve
+        // would only hand it back.
         let never = [ranges[0].is_empty(), ranges[1].is_empty()];
         if never[0] || never[1] {
             let reason = if safe && never[0] != never[1] {

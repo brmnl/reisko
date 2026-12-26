@@ -679,8 +679,9 @@ fn a_line_that_one_player_never_takes_is_named_by_evaluate() -> TestResult {
     let shown = evaluate_turn(&path, "check,bet:50,call", "")?;
     assert_eq!(shown.status, Some(0), "{shown:?}");
     let reason = "not covered: the stored strategy takes the line of the flop with one player \
-                  and never with the other; the pack holds the values at the start of the turn, \
-                  but a safe re-solve for one player alone is not built yet\n";
+                  and never with the other, so the pack holds no range of the other player; \
+                  the stored strategy below such a line is not learned, so a safe re-solve \
+                  of the one player would only hand it back\n";
     assert!(shown.stdout.contains(reason), "{shown:?}");
     // A solve from the ranges has nothing to start from.
     let found = evaluate_turn(&path, "check,bet:50,call", "--from-ranges --json")?.json()?;

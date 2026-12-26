@@ -12,7 +12,7 @@ use reisko_postflop::{SolveOptions, Solver, Subgame};
 use reisko_reader::{Lookup, PackReader};
 use reisko_store::{BlockKind, Key, Precision, ValueBlock};
 use reisko_study::{
-    Evaluated, LaterSpot, Library, LiveOptions, ReferenceKind, TurnSolve, TurnSolved,
+    Evaluated, LaterSpot, Library, LiveOptions, NotCovered, ReferenceKind, TurnSolve, TurnSolved,
 };
 use reisko_tree::{Action, BetTree, NodeId, NodeKind, Position, Street};
 
@@ -1051,5 +1051,269 @@ fn the_change_over_all_turns_is_as_recorded() -> TestResult {
     let rough = solved_again(&open_pack("all", ROUGH)?)?.exploitability();
     let default = solved_again(&open_pack("all", DEFAULT)?)?.exploitability();
     assert!((rough - 1.183).abs() < 0.001 && (default - 0.222).abs() < 0.001);
+    Ok(())
+}
+
+/// A job whose solution itself takes a line of the flop with one player.
+/// The player out of position holds pairs below the king and the player in
+/// position holds a king or better, so no hand calls a bet after a check.
+/// The player in position still bets, so the line of a check, a bet and a
+/// call has a range for that player and none for the other. The settings
+/// are those of [`DEFAULT`], and no block of the pack is changed.
+fn open_pack_with_a_line_of_one_player(test: &str) -> Fallible<Library> {
+    let (name, target, iterations, value_bits) = DEFAULT;
+    let parts = ["\"QQ, AJs, 98s\"", "\"TT, AQs\"", "\"Ks 7s 4s\""];
+    if !parts.iter().all(|part| JOB.contains(part)) {
+        return Err("the job has another form".into());
+    }
+    let job = JOB
+        .replace(parts[0], "\"QQ-JJ, 66-55\"")
+        .replace(parts[1], "\"AA, AKs, KQs\"")
+        .replace(parts[2], "\"Ks 7d 4c\"")
+        .replace("NAME", name)
+        .replace("TARGET", target)
+        .replace("ITERATIONS", &iterations.to_string())
+        .replace("VALUE_BITS", &value_bits.to_string());
+    let (path, _) = generated(&format!("guarantee-{test}-own-line"), &job)?;
+    Ok(Library::new(PackReader::open(&path)?)?)
+}
+
+/// Returns the number of hands of a range that take an action at a
+/// decision of the flop at least once in the frequencies of a pack, and
+/// the number of hands of the range on the flop.
+fn hands_that_take(library: &Library, at: &[Action], action: Action) -> Fallible<(usize, usize)> {
+    let flop = library.job().flops()[0];
+    let point = library.decision(at).ok_or("a decision")?;
+    let node = u32::try_from(point.node())?;
+    let index = point.actions().iter().position(|found| *found == action);
+    let index = index.ok_or("an action of the decision")?;
+    let (mut taking, mut held) = (0, 0);
+    for (hand, _) in library.job().range(point.player()).iter() {
+        if hand.iter().any(|card| flop.contains(card)) {
+            continue;
+        }
+        let Lookup::Found(read) = library.reader().frequencies(flop, node, hand)? else {
+            return Err("the pack holds the decision".into());
+        };
+        held += 1;
+        taking += usize::from(read[index] > 0.0);
+    }
+    Ok((taking, held))
+}
+
+/// Returns, for every hand that a player can hold at a decision on a
+/// board, whether its strategy is uniform: every action within 1e-12 of
+/// one over the number of actions. The result is the number of hands and
+/// the number of them with a uniform strategy.
+fn uniform_at(solver: &Solver, node: NodeId, dealt: &[Card]) -> Fallible<(usize, usize)> {
+    let found = solver.strategy_at(node, dealt).ok_or("a strategy")?;
+    let even = 1.0 / f64::from(u32::try_from(found.actions().len())?);
+    let hands = solver.subgame().hands(found.player());
+    let (mut held, mut uniform) = (0, 0);
+    for (index, hand) in hands.iter().enumerate() {
+        // A hand with a dealt card cannot be held on this board.
+        if hand.iter().any(|card| dealt.contains(card)) {
+            continue;
+        }
+        let row = found.hand(index).ok_or("a hand")?;
+        held += 1;
+        uniform += usize::from(row.iter().all(|share| (share - even).abs() < 1e-12));
+    }
+    Ok((held, uniform))
+}
+
+/// Adds the decisions with a choice below a node of a tree to a list.
+fn decisions_below(tree: &BetTree, node: NodeId, found: &mut Vec<NodeId>) {
+    match tree.nodes()[node].kind() {
+        NodeKind::Decision { children, .. } => {
+            if children.len() > 1 {
+                found.push(node);
+            }
+            for &child in children {
+                decisions_below(tree, child, found);
+            }
+        }
+        NodeKind::Chance { child } => decisions_below(tree, *child, found),
+        _ => {}
+    }
+}
+
+/// Counts the answers of the solution of a job below the start of a turn
+/// of its tree: one for every decision with a choice on the turn and the
+/// river, every board and every hand that the player to act can hold.
+/// Returns the number of answers and the number of uniform ones, for the
+/// player out of position and then for the player in position.
+fn uniform_below(solved: &Solver, start: NodeId) -> Fallible<[(usize, usize); 2]> {
+    let tree = solved.subgame().tree();
+    let board = solved.subgame().board();
+    let flop = [board[0], board[1], board[2]];
+    let mut decisions = Vec::new();
+    decisions_below(tree, start, &mut decisions);
+    let mut counts = [(0, 0); 2];
+    for node in decisions {
+        let NodeKind::Decision { player, .. } = tree.nodes()[node].kind() else {
+            continue;
+        };
+        let on_river = tree.nodes()[node].street() == Street::River;
+        for turn in free_cards(flop, &[]) {
+            let rivers: Vec<Option<Card>> = if on_river {
+                free_cards(flop, &[turn]).into_iter().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            for river in rivers {
+                let dealt: Vec<Card> = std::iter::once(turn).chain(river).collect();
+                let (held, uniform) = uniform_at(solved, node, &dealt)?;
+                counts[player.index()].0 += held;
+                counts[player.index()].1 += uniform;
+            }
+        }
+    }
+    Ok(counts)
+}
+
+#[test]
+fn a_line_that_a_solution_takes_with_one_player_is_not_learned_below_and_stays_not_covered()
+-> TestResult {
+    let library = open_pack_with_a_line_of_one_player("unlearned")?;
+    let job = library.job();
+    let flop = job.flops()[0];
+    let line = [Check, Bet(75), Call];
+
+    // The pack: after a check the player in position bets with every
+    // hand at times, and the player out of position never calls.
+    assert_eq!(hands_that_take(&library, &[Check], Bet(75))?, (12, 12));
+    assert_eq!(hands_that_take(&library, &[Check, Bet(75)], Call)?, (0, 24));
+
+    // So the line has the range of one player, and no turn of it is
+    // covered. The reason names that case.
+    let from_ranges = LiveOptions::new().with_ranges_only(true);
+    for turn in free_cards(flop, &[]) {
+        let found = library.solve_turn(flop, &line, turn, &LiveOptions::new(), |_| false)?;
+        assert!(
+            matches!(
+                found,
+                TurnSolved::NotCovered(NotCovered::UnreachedByOnePlayer)
+            ),
+            "{turn}"
+        );
+        let found = library.solve_turn(flop, &line, turn, &from_ranges, |_| false)?;
+        assert!(matches!(
+            found,
+            TurnSolved::NotCovered(NotCovered::Unreached)
+        ));
+    }
+
+    // The solution of the job below that line: the strategy of both
+    // players is uniform at every decision of the turn and the river, on
+    // every board and for every hand. It is what a solver holds where it
+    // has learned nothing. The player in position has 564 answers at the
+    // one decision of the turn and 25,944 at each of the two of the
+    // river. The other player has twice as many hands.
+    let solved = solved_again(&library)?;
+    let (_, start) = turn_start(job.tree(), &line)?;
+    let below = uniform_below(&solved, start)?;
+    assert_eq!(below, [(104_904, 104_904), (52_452, 52_452)]);
+
+    // Below a line that both players take, the same solution has
+    // learned: after two checks most answers are not uniform.
+    let (_, start) = turn_start(job.tree(), &[Check, Check])?;
+    for (answers, uniform) in uniform_below(&solved, start)? {
+        assert!(answers > 50_000 && 2 * uniform < answers, "{uniform}");
+    }
+    Ok(())
+}
+
+/// The game of the turn after a check, a bet and a call in the pack of
+/// [`open_pack_with_a_line_of_one_player`], built from what the pack
+/// holds: the hands of the player in position with the weights of the
+/// line, and every hand of the range of the other player. Returns the
+/// game from these ranges, and the same game as a safe re-solve of the
+/// player in position, in which the other player may take the stored
+/// value of a hand in place of playing.
+fn games_of_the_line(library: &Library, turn: Card) -> Fallible<[Subgame; 2]> {
+    let job = library.job();
+    let flop = job.flops()[0];
+    let (covered, other) = (Position::InPosition, Position::OutOfPosition);
+    let (dealt_at, start) = turn_start(job.tree(), &[Check, Bet(75), Call])?;
+    let bets = library.decision(&[Check]).ok_or("a decision")?;
+    let bet = bets.actions().iter().position(|found| *found == Bet(75));
+    let bet = bet.ok_or("a bet")?;
+    let fits = |hand: &[Card; 2]| !hand.iter().any(|card| flop.contains(card) || *card == turn);
+    let mut own = Vec::new();
+    for (hand, weight) in job.range(covered).iter().filter(|(hand, _)| fits(hand)) {
+        let node = u32::try_from(bets.node())?;
+        let Lookup::Found(read) = library.reader().frequencies(flop, node, hand)? else {
+            return Err("the pack holds the decision".into());
+        };
+        own.push((hand, weight * read[bet]));
+    }
+    let range = job.range(other);
+    let held: Vec<([Card; 2], f64)> = range.iter().filter(|(hand, _)| fits(hand)).collect();
+    let cards: Vec<[Card; 2]> = held.iter().map(|(hand, _)| *hand).collect();
+    let node = u32::try_from(dealt_at)?;
+    let Lookup::Found(found) = library.reader().turn_values_of(flop, node, turn, &cards)? else {
+        return Err("the pack holds the values".into());
+    };
+    let values: Vec<([Card; 2], f64)> = cards
+        .iter()
+        .zip(&found)
+        .map(|(hand, pair)| (*hand, pair[other.index()]))
+        .collect();
+    let tree = BetTree::build(&job.tree().config_at(start).ok_or("a street starts")?)?;
+    let board = [flop[0], flop[1], flop[2], turn];
+    let plain = Subgame::new(&board, &held, &own, tree)?;
+    let safe = plain.clone().with_fixed_values(other, &values)?;
+    Ok([plain, safe])
+}
+
+#[test]
+fn a_safe_re_solve_of_the_one_player_would_hand_the_unlearned_strategy_back() -> TestResult {
+    // Why the line of one player stays not covered. The pack holds what
+    // a safe re-solve of the player in position needs. But the stored
+    // values of the other player are best response values against the
+    // uniform strategy below the line, and a solve starts with the
+    // uniform strategy. So the start already meets the values.
+    let library = open_pack_with_a_line_of_one_player("handed-back")?;
+    let flop = library.job().flops()[0];
+    let other = Position::OutOfPosition;
+    let mut counts = (0, 0);
+    for turn in free_cards(flop, &[]) {
+        let [plain, safe] = games_of_the_line(&library, turn)?;
+        // The re-solve with the default settings ends at its first check
+        // and says that it reached its target.
+        let mut re_solved = Solver::new(safe, Discount::dcfr());
+        let report = re_solved.solve(&SolveOptions::new());
+        assert!(report.converged(), "{turn}");
+        assert_eq!(report.iterations(), 10, "{turn}");
+        // Its strategy at the decision of the player in position, after
+        // a check, is the uniform one for every hand.
+        let NodeKind::Decision { children, .. } = plain.tree().nodes()[0].kind() else {
+            return Err("the turn starts with a decision".into());
+        };
+        let (held, uniform) = uniform_at(&re_solved, children[0], &[])?;
+        counts = (counts.0 + held, counts.1 + uniform);
+
+        // What that is worth, on two turns with a pot of 250. The other
+        // player holds every hand of the job and plays a best response.
+        let expected = match turn.to_string().as_str() {
+            "2h" => (48.22, 0.0),
+            "Qc" => (79.25, 38.97),
+            _ => continue,
+        };
+        // Against the uniform strategy, which a game holds before its
+        // first iteration, and against the re-solved one: the same.
+        let unlearned = Solver::new(plain.clone(), Discount::dcfr());
+        let against_uniform = unlearned.best_response_values()[other.index()];
+        let against_re_solved = re_solved.best_response_values()[other.index()];
+        assert!((against_uniform - expected.0).abs() < 0.01, "{turn}");
+        assert!((against_re_solved - against_uniform).abs() < 0.01, "{turn}");
+        // Against a solution of the game from these ranges: far less.
+        let mut solved = Solver::new(plain, Discount::dcfr());
+        solved.solve(&limits(0.000_02).solve_options());
+        let against_solved = solved.best_response_values()[other.index()];
+        assert!((against_solved - expected.1).abs() < 0.1, "{turn}");
+    }
+    assert_eq!(counts, (564, 564));
     Ok(())
 }

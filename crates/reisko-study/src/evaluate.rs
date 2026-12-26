@@ -153,10 +153,12 @@ pub enum NotCovered {
     Unreached,
     /// A live solve on a pack with the values at the start of the turn:
     /// the stored strategy takes the line of the flop with one player and
-    /// never with the other. A safe re-solve for the player who takes the
-    /// line needs the range of that player and the stored values of the
-    /// other, and the pack holds both. This version does not make a
-    /// re-solve for one player alone, so the spot is not covered.
+    /// never with the other. The pack holds no range of the other player
+    /// there, so there is nothing to solve both players from. A safe
+    /// re-solve of the one player is not made either: the stored strategy
+    /// below such a line is not learned, and the re-solve would only hand
+    /// it back. See the section on a line that one player never takes of
+    /// [`TurnSolve`](crate::TurnSolve).
     UnreachedByOnePlayer,
     /// A live solve: the line ends the hand, or goes on where the solved
     /// streets have no decision.
