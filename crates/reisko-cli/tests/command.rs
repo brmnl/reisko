@@ -150,7 +150,7 @@ const PUSHFOLD: [&str; 11] = [
 ];
 
 /// The arguments of `solve postflop` as the help lists them.
-const POSTFLOP: [&str; 21] = [
+const POSTFLOP: [&str; 22] = [
     "--board <CARDS>",
     "--oop <RANGE>",
     "--ip <RANGE>",
@@ -168,6 +168,7 @@ const POSTFLOP: [&str; 21] = [
     "--rake-cap <CHIPS>",
     "--target <SHARE>",
     "--max-iterations <COUNT>",
+    "--check-interval <COUNT>",
     "--memory-limit <SIZE>",
     "--threads <COUNT>",
     "--root-only",

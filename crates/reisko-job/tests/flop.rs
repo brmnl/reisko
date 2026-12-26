@@ -235,6 +235,66 @@ fn the_solve_stops_at_the_target_or_at_the_iteration_limit() -> TestResult {
 }
 
 #[test]
+fn the_solve_checks_at_the_interval_of_the_job() -> TestResult {
+    // The predicted checks are at multiples of 10 iterations.
+    let job = job_with("solve", "max_iterations", json!(200))?;
+    let flop = job.flops()[2];
+    let predicted = job.solve_flop(flop, 1)?;
+    assert!(predicted.converged());
+    assert!(predicted.iterations() > 0 && predicted.iterations() % 10 == 0);
+
+    // A check after every iteration ends the solve at the first iteration
+    // that reaches the target. On this flop that is between two multiples
+    // of 10, so the solve ends earlier and with other numbers.
+    let mut value = job_value();
+    value["solve"] = json!({ "target": 0.005, "max_iterations": 200, "check_interval": 1 });
+    let every = Job::parse(&value.to_string())?;
+    let first = every.solve_flop(flop, 1)?;
+    assert!(first.converged());
+    assert!(first.exploitability_share() <= 0.005);
+    assert!(first.iterations() > 1 && first.iterations() % 10 != 0);
+    assert!(first.iterations() < predicted.iterations());
+    assert_ne!(first.tables(), predicted.tables());
+    check_against_the_solver(&every, flop, &first)?;
+    // One iteration less is not enough.
+    value["solve"]["max_iterations"] = json!(first.iterations() - 1);
+    let short = Job::parse(&value.to_string())?.solve_flop(flop, 1)?;
+    assert!(!short.converged());
+    assert_eq!(short.iterations(), first.iterations() - 1);
+
+    for interval in [3_u64, 7, 10] {
+        value["solve"] = json!({
+            "target": 0.005, "max_iterations": 200, "check_interval": interval
+        });
+        let job = Job::parse(&value.to_string())?;
+        let solved = job.solve_flop(flop, 2)?;
+        // The solve ends at a multiple of the interval, not before the
+        // target is first reached, and with the numbers of a solver that
+        // checks at that interval.
+        assert!(solved.converged(), "{interval}");
+        assert_eq!(solved.iterations() % interval, 0, "{interval}");
+        assert!(solved.iterations() >= first.iterations(), "{interval}");
+        check_against_the_solver(&job, flop, &solved)?;
+        if interval == 10 {
+            // The predicted checks are some of the checks of this
+            // schedule, so they do not end the solve earlier. Here both
+            // end it at the same iteration, with the same numbers.
+            assert_eq!(solved, predicted);
+        }
+    }
+
+    // An interval above the limit: the solve runs to the limit and is
+    // checked there.
+    let limit = first.iterations() + 1;
+    value["solve"] = json!({
+        "target": 0.005, "max_iterations": limit, "check_interval": limit + 1
+    });
+    let solved = Job::parse(&value.to_string())?.solve_flop(flop, 1)?;
+    assert_eq!(solved.iterations(), limit);
+    Ok(())
+}
+
+#[test]
 fn a_solve_above_the_memory_limit_is_refused() -> TestResult {
     let job = job_with("solve", "memory_limit", json!(20_000))?;
     let flop = job.flops()[0];

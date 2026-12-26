@@ -2,7 +2,7 @@
 
 use reisko_cards::Card;
 use reisko_job::{JOB_SCHEMA, Job, JobError, MAX_JOB_BYTES};
-use reisko_postflop::Storage;
+use reisko_postflop::{SolveOptions, Storage};
 use reisko_tree::{Position, Street};
 use serde_json::{Value, json};
 
@@ -80,6 +80,11 @@ fn a_minimal_job_gets_the_documented_defaults() -> TestResult {
     assert_eq!(job.flops().len(), 1_755);
     assert_eq!(job.solve_options().target().to_bits(), 0.003_f64.to_bits());
     assert_eq!(job.solve_options().max_iterations(), 1_000);
+    // The checks of the exploitability are predicted, as in the default
+    // options of the solver, and the full job does not name the field.
+    assert_eq!(job.check_interval(), None);
+    assert_eq!(job.solve_options(), SolveOptions::new());
+    assert!(!MINIMAL_RESOLVED.contains("check_interval"));
     assert_eq!(job.storage(), Storage::Full);
     assert_eq!(job.memory_limit(), 1 << 30);
     assert_eq!((job.frequency_bits(), job.value_bits()), (16, 16));
@@ -454,6 +459,12 @@ fn invalid_flops_and_limits_are_rejected_with_their_field() -> TestResult {
             "at least 1",
         ),
         (
+            "/solve/check_interval",
+            json!(0),
+            "solve.check_interval",
+            "the interval is at least 1 iteration",
+        ),
+        (
             "/solve/memory_limit",
             json!(0),
             "solve.memory_limit",
@@ -569,6 +580,12 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         ("/tree/sizes/flop/both", "unknown field `both`"),
         ("/tree/sizes/flop/in_position/bet", "unknown field `bet`"),
         ("/solve/time_limit", "unknown field `time_limit`"),
+        // The interval of the checks under names that it does not have.
+        ("/solve/check_intervals", "unknown field `check_intervals`"),
+        ("/solve/check-interval", "unknown field `check-interval`"),
+        ("/solve/checkInterval", "unknown field `checkInterval`"),
+        ("/check_interval", "unknown field `check_interval`"),
+        ("/tree/check_interval", "unknown field `check_interval`"),
         // A job has no number of threads. An earlier form of the job file
         // had this field.
         ("/solve/threads", "unknown field `threads`"),
@@ -596,6 +613,15 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         ("/solve/storage", json!("tiny")),
         ("/solve/storage", json!(16)),
         ("/solve/memory_limit", json!("1GiB")),
+        ("/solve/check_interval", json!("10")),
+        ("/solve/check_interval", json!("predicted")),
+        ("/solve/check_interval", json!(10.0)),
+        ("/solve/check_interval", json!(2.5)),
+        ("/solve/check_interval", json!(-1)),
+        ("/solve/check_interval", json!(true)),
+        ("/solve/check_interval", json!([10])),
+        ("/solve/check_interval", json!({ "every": 10 })),
+        ("/solve/check_interval", json!(18_446_744_073_709_551_616.0)),
         ("/pack/value_bits", json!(16.0)),
         ("/pack/turn_values", json!("yes")),
         ("/pack/turn_values", json!(1)),
@@ -606,6 +632,12 @@ fn texts_that_are_not_job_files_are_rejected() -> TestResult {
         assert_ne!(message, "", "{pointer} = {value}");
     }
     assert!(syntax_error(&small_with("/flops", json!("some"))?)?.contains("\"all\" or a list"));
+    // The message of an unknown field of the solve names the fields that
+    // there are, the interval of the checks among them.
+    let message = syntax_error(&small_with("/solve/time_limit", json!(1))?)?;
+    let fields = "expected one of `target`, `max_iterations`, `check_interval`, `storage`, \
+                  `memory_limit`";
+    assert!(message.contains(fields), "{message}");
 
     // A field that is written twice.
     let twice = SMALL.replacen("\"pot\": 100,", "\"pot\": 100, \"pot\": 200,", 1);
@@ -811,6 +843,64 @@ fn errors_have_messages() {
         JobError::TooLong.to_string(),
         "the job file is longer than 1048576 bytes"
     );
+}
+
+#[test]
+fn a_job_can_ask_for_a_fixed_check_interval() -> TestResult {
+    let plain = Job::parse(SMALL)?;
+    assert_eq!(plain.check_interval(), None);
+    assert!(plain.solve_options().predicts_checks());
+    // The full form of a job without the field does not name it, as a
+    // value and as text.
+    assert_eq!(plain.to_value()["solve"].get("check_interval"), None);
+    assert!(!plain.to_json().contains("check_interval"));
+
+    for interval in [1, 7, 10, 25, 1_000_000, u64::MAX] {
+        let job = Job::parse(&small_with("/solve/check_interval", json!(interval))?)?;
+        assert_eq!(job.check_interval(), Some(interval));
+        // The options are those of the job without the field, with the
+        // fixed interval in place of the predicted checks. An interval of
+        // 10 is a fixed interval too.
+        let options = job.solve_options();
+        assert!(!options.predicts_checks(), "{interval}");
+        assert_eq!(options.check_interval(), interval);
+        assert_eq!(options, plain.solve_options().with_check_interval(interval));
+        assert_ne!(options, plain.solve_options());
+        assert_ne!(job, plain, "{interval}");
+
+        // The interval is a field of the full job, so the manifest of a
+        // pack states it. Nothing else of the full job changes, and the
+        // full job reads back to the same job.
+        let mut value = job.to_value();
+        assert_eq!(value["solve"]["check_interval"], json!(interval));
+        value["solve"]
+            .as_object_mut()
+            .ok_or("an object")?
+            .remove("check_interval");
+        assert_eq!(value, plain.to_value());
+        let full = job.to_json();
+        let again = Job::parse(&full)?;
+        assert_eq!(again, job);
+        assert_eq!(again.to_json(), full);
+        assert_eq!(serde_json::from_str::<Value>(&full)?, job.to_value());
+        // The field follows the iteration limit, as in docs/CLI.md.
+        let written = format!(
+            "    \"max_iterations\": 200,\n    \"check_interval\": {interval},\n    \"storage\":"
+        );
+        assert!(full.contains(&written), "{full}");
+    }
+
+    // `null` is the default written out: the predicted checks. The full
+    // job leaves the field out again.
+    let null = Job::parse(&small_with("/solve/check_interval", Value::Null)?)?;
+    assert_eq!(null, plain);
+    assert_eq!(null.to_json(), plain.to_json());
+
+    // The other limits of a job do not bound the interval: one above the
+    // iteration limit leaves the checks at the start and at the limit.
+    let text = small_with("/solve/check_interval", json!(201))?;
+    assert_eq!(Job::parse(&text)?.check_interval(), Some(201));
+    Ok(())
 }
 
 #[test]

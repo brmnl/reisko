@@ -60,6 +60,11 @@ impl LiveOptions {
 
     /// Sets the memory limit of the solve in bytes. A safe re-solve holds
     /// three games at a time, and the limit is for their sum.
+    ///
+    /// The limit counts the stored values of the games, as
+    /// `Subgame::memory_bytes` of `reisko-postflop` gives them. It does
+    /// not count the working memory of the solves, whose size the
+    /// documentation of that function states.
     #[must_use]
     pub const fn with_memory_limit(mut self, memory_limit: u64) -> LiveOptions {
         self.memory_limit = memory_limit;

@@ -373,7 +373,19 @@ impl Solver {
         }
     }
 
-    /// Creates a solver if its memory stays within a limit.
+    /// Creates a solver if the memory of its stored values stays within a
+    /// limit.
+    ///
+    /// The limit counts [`Subgame::memory_bytes`], the stored values of
+    /// the solve, and nothing else. It does not count what a solve holds on
+    /// top of them: the tables of the subgame, which exist before this
+    /// call, and the working memory of the iterations and of the checks of
+    /// the exploitability. The working memory grows with the number of
+    /// threads, which [`Solver::with_threads`] sets after this call, so the
+    /// same subgame and limit are accepted for every number of threads.
+    /// [`Subgame::memory_bytes`] says what comes on top and has measured
+    /// sizes. A caller with a budget for the whole process leaves room for
+    /// it.
     ///
     /// # Errors
     ///

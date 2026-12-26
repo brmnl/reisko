@@ -474,17 +474,51 @@ impl Subgame {
         (numbers, hands)
     }
 
-    /// Returns the memory in bytes that a solver allocates for this subgame:
-    /// a regret and a part of the average strategy for every action, hand
-    /// and board of every decision node. With suit isomorphism only the
-    /// boards that are solved count.
+    /// Returns the memory in bytes that a solver allocates for the stored
+    /// values of this subgame: a regret and a part of the average strategy
+    /// for every action, hand and board of every decision node. With suit
+    /// isomorphism only the boards that are solved count.
     ///
     /// With [`Storage::Full`] that is 8 bytes per action, hand and board.
     /// With [`Storage::Compact`] it is 4 bytes, plus 2 bytes per hand and
     /// board for the weight of the hand.
     ///
-    /// The working memory of a visit comes on top. It is small in
-    /// comparison.
+    /// # What a solve holds on top
+    ///
+    /// This number is what a memory limit counts: see
+    /// [`Solver::with_memory_limit`](crate::Solver::with_memory_limit). A
+    /// solve holds more memory than its stored values, and none of it is in
+    /// this number:
+    ///
+    /// - The subgame: its hands, its boards and its betting tree, and for
+    ///   every set of five board cards the prepared showdowns of both
+    ///   players, with an entry for every hand. A flop has up to 1,176
+    ///   such sets and a turn up to 48.
+    /// - The working memory of the iterations: for every thread a stack of
+    ///   32-bit numbers for the visits of the nodes, and the values below
+    ///   every first dealt card, for all lines of the starting street that
+    ///   reach it at once.
+    /// - The working memory of a check of the exploitability, which a
+    ///   check allocates and frees: the same lists with 64-bit numbers and
+    ///   two values for every hand.
+    ///
+    /// The working memory grows with the number of threads and with the
+    /// lines of the starting street. It does not depend on the storage.
+    /// Against the stored values of a large subgame it is small, and
+    /// against those of a small one it is not.
+    ///
+    /// Measured on one machine as the largest memory that the process
+    /// held, less the stored values:
+    ///
+    /// | Subgame | Stored values | On one thread | On four threads |
+    /// |---|---|---|---|
+    /// | The river of the reference game | 0.2 MiB | 5.7 to 6.1 MiB | 6.2 to 6.6 MiB |
+    /// | Its turn | 39.9 MiB | 10.5 to 11.4 MiB | 11.2 to 13.8 MiB |
+    /// | Its flop without raises | 1,428.7 MiB | 38.0 to 39.0 MiB | 39.4 to 40.8 MiB |
+    ///
+    /// These numbers include the memory of the process itself, which the
+    /// row of the river shows. The benchmarks page, `docs/BENCHMARKS.md`
+    /// in the repository, has the runs and their conditions.
     #[must_use]
     pub fn memory_bytes(&self) -> u64 {
         let (numbers, hands) = self.entries();

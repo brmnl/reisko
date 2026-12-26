@@ -231,7 +231,7 @@ The targets for postflop subgames refer to a reference game and to reference har
 | Library lookup of one decision point | under 1 ms | 23 to 33 microseconds: met |
 | River subgame of the reference game, to 0.3% of the pot | under 1 s on one core | 0.05 s: met. Before: 0.10 s |
 | Turn-and-river subgame of the reference game, to 0.5% of the pot, the accuracy of a live solve | goal: under 5 s on one core | 6.8 s of processor time and 7.4 s by the clock of the busy machine: a factor of 1.4 to 1.5 above the goal. Four threads took 3.7 to 6.1 s in nine runs, since they take the river cards from a shared queue, and 5.6 to 11.5 s without the queue in runs next to those. Before: 11.7 s and 12.4 s, a factor of 2.3 to 2.5 |
-| The same subgame, memory | under 512 MB | 50 MB: met |
+| The same subgame, memory | under 512 MB | 53 to 54 MB on one thread and 56 MB on four, as the peak of the process on 2026-12-26: met. Before the threads shared a queue: 50 MB |
 | Flop subgame of the reference game without raises, to 0.3% of the pot | goal: about a minute on 4 cores | 1.6 minutes on four busy cores, with 4.8 minutes of processor time: a factor of 1.2 to 1.6 above the goal. Without the shared queue of the threads: 1.9 minutes in a run next to that one. Before: 4.2 minutes, with 7.7 minutes of processor time |
 | The same subgame, memory | under 2 GB | 1.5 GB: met |
 | Flop subgame of the reference game with its raise | no target on the reference hardware: it needs 15.4 GB | not run |

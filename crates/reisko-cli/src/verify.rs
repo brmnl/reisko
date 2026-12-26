@@ -20,9 +20,10 @@
 //!    be those that the manifest and the report state.
 //!
 //! The job comes from the manifest of the pack, so it does not decide how
-//! long this command runs or how much memory it takes: a job that allows
-//! more iterations than `--max-iterations`, or a flop that needs more than
-//! `--memory-limit`, is a problem, and no flop is solved again.
+//! long this command runs or how much memory its stored values take: a job
+//! that allows more iterations than `--max-iterations`, or a flop whose
+//! stored values need more than `--memory-limit`, is a problem, and no flop
+//! is solved again.
 
 use std::collections::BTreeSet;
 use std::fs;

@@ -33,7 +33,8 @@
     "rake": 0.0,
     "rake_cap": null,
     "target": 0.0,
-    "max_iterations": 100
+    "max_iterations": 100,
+    "check_interval": null
   },
   "report": {
     "iterations": 100,

@@ -325,8 +325,8 @@ impl Job {
     ///
     /// The flop can have any suits. It is solved in its canonical form.
     /// The solve runs Discounted CFR with the target, the iteration limit,
-    /// the storage and the memory limit of the job, on the given number of
-    /// threads. A number of 0 counts as 1.
+    /// the schedule of the checks, the storage and the memory limit of the
+    /// job, on the given number of threads. A number of 0 counts as 1.
     ///
     /// The solver uses no clock and no randomness, and its result does not
     /// depend on the number of threads. So the same job and flop give the

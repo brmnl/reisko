@@ -212,8 +212,8 @@ pub(crate) fn bench(args: &BenchArgs) -> Result<BenchOutput, CliError> {
 ///
 /// A river is always solved to the target. A turn and a flop are solved to
 /// the target unless the run is quick. A quick run times a few iterations
-/// and one check of the exploitability instead. A subgame that needs more
-/// than the memory limit is not run.
+/// and one check of the exploitability instead. A subgame whose stored
+/// values need more than the memory limit is not run.
 fn subgame_case(
     reference: ReferenceSubgame,
     args: &BenchArgs,

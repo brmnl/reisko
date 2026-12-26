@@ -28,8 +28,11 @@ use crate::generate::threads;
 use crate::input;
 use crate::work::flop_name;
 
-/// The solver computes the exploitability after this many iterations, as
-/// the default of `reisko_postflop::SolveOptions` says.
+/// The time of a job with predicted checks counts a check of the
+/// exploitability after this many iterations: the step of the predicted
+/// checks of `reisko_postflop::SolveOptions`. A solve with predicted checks
+/// makes at most that many checks. A job with a fixed interval counts its
+/// own interval.
 const CHECK_INTERVAL: u64 = 10;
 
 /// The result of `estimate` as it is written.
@@ -107,7 +110,8 @@ struct PerPlayer {
     in_position: usize,
 }
 
-/// The memory of the solve of one flop. Flops are solved one at a time.
+/// The memory of the stored values of the solve of one flop. Flops are
+/// solved one at a time.
 #[derive(Debug, Serialize)]
 struct Memory {
     limit_bytes: u64,
@@ -203,10 +207,11 @@ pub(crate) fn estimate<'a>(
     let limit = job.solve_options().max_iterations();
     let [low, high] = args.iterations.0.map(|count| count.min(limit));
     let assumed = Range { low, high, limit };
+    let interval = check_interval(job);
     let seconds = (iterations > 0).then(|| Range {
-        low: seconds(&types, assumed.low),
-        high: seconds(&types, assumed.high),
-        limit: seconds(&types, assumed.limit),
+        low: seconds(&types, assumed.low, interval),
+        high: seconds(&types, assumed.high, interval),
+        limit: seconds(&types, assumed.limit, interval),
     });
     let time = Time {
         calibrated: iterations > 0,
@@ -330,11 +335,19 @@ fn summarize(flops: &[[Card; 3]], measurements: &[Measurement]) -> Vec<TypeSumma
         .collect()
 }
 
+/// Returns the number of iterations between two checks of the
+/// exploitability that the time of a job counts: the fixed interval of the
+/// job, or [`CHECK_INTERVAL`] for a job with predicted checks.
+fn check_interval(job: &Job) -> u64 {
+    job.check_interval().unwrap_or(CHECK_INTERVAL)
+}
+
 /// Returns the seconds of the whole job if every flop runs the given
 /// number of iterations: the iterations, one check of the exploitability at
-/// the start and one after every tenth iteration.
-fn seconds(types: &[TypeSummary], iterations: u64) -> f64 {
-    let checks = 1 + iterations.div_ceil(CHECK_INTERVAL);
+/// the start and one after every `interval` iterations, the last one at the
+/// end.
+fn seconds(types: &[TypeSummary], iterations: u64, interval: u64) -> f64 {
+    let checks = 1 + iterations.div_ceil(interval.max(1));
     types
         .iter()
         .map(|summary| {
@@ -373,7 +386,7 @@ fn method(
     }
     format!(
         "Timed {} and one check of the exploitability with {} on {sample}. A flop is assumed to \
-         need {} to {} iterations, with a check at the start and after every {CHECK_INTERVAL} \
+         need {} to {} iterations, with a check at the start and after every {} \
          iterations; `limit` is the time if every flop runs to the limit of {} iterations. The \
          flops are assumed to be solved one after another. The number of iterations that a \
          target needs is not known before a solve.",
@@ -384,6 +397,7 @@ fn method(
         plural(threads, "thread"),
         assumed.low,
         assumed.high,
+        check_interval(job),
         assumed.limit
     )
 }
@@ -537,8 +551,8 @@ mod tests {
             seconds_per_iteration: Some(0.5),
             seconds_per_check: Some(0.0),
         }];
-        let low = seconds(&types, 4_294_967_295);
-        let high = seconds(&types, 8_589_934_590);
+        let low = seconds(&types, 4_294_967_295, CHECK_INTERVAL);
+        let high = seconds(&types, 8_589_934_590, CHECK_INTERVAL);
         assert_eq!(low.to_bits(), (3.0 * 0.5 * 4_294_967_295.0_f64).to_bits());
         assert_eq!(high.to_bits(), (2.0 * low).to_bits());
     }
@@ -722,10 +736,23 @@ mod tests {
         // 3 flops with 100 iterations of 2 s and 11 checks of 4 s, and 1
         // flop with 100 iterations of 1 s and 11 checks of 1 s.
         let types = [summary(3, 2.0, 4.0), summary(1, 1.0, 1.0)];
-        let total = seconds(&types, 100);
+        let total = seconds(&types, 100, CHECK_INTERVAL);
         assert!((total - (3.0 * (200.0 + 44.0) + 111.0)).abs() < 1e-9);
         // 95 iterations have a check at the start and ten more.
-        let total = seconds(&types[1..], 95);
+        let total = seconds(&types[1..], 95, CHECK_INTERVAL);
         assert!((total - (95.0 + 11.0)).abs() < 1e-9);
+        // With a check every 25 iterations, 100 iterations have five
+        // checks, and 95 iterations too: the last one is at the end.
+        let total = seconds(&types[1..], 100, 25);
+        assert!((total - (100.0 + 5.0)).abs() < 1e-9);
+        let total = seconds(&types[1..], 95, 25);
+        assert!((total - (95.0 + 5.0)).abs() < 1e-9);
+        // An interval above the iterations leaves the check at the start
+        // and the one at the end, and an interval of 1 checks after every
+        // iteration.
+        let total = seconds(&types[1..], 95, 1_000);
+        assert!((total - (95.0 + 2.0)).abs() < 1e-9);
+        let total = seconds(&types[1..], 95, 1);
+        assert!((total - (95.0 + 96.0)).abs() < 1e-9);
     }
 }

@@ -347,11 +347,18 @@ enum StorageSpec {
 struct SolveSpec {
     target: f64,
     max_iterations: u64,
+    /// The fixed interval of the checks of the exploitability, or `None`
+    /// for predicted checks. It is written only if it is set, so the full
+    /// form of a job without it is the text that it was before the field
+    /// existed, and with it the manifest of its pack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_interval: Option<u64>,
     storage: StorageSpec,
     memory_limit: u64,
 }
 
-/// The default target and iteration limit are those of `reisko-postflop`.
+/// The default target, iteration limit and schedule of the checks are those
+/// of `reisko-postflop`: the checks of the exploitability are predicted.
 /// The defaults are the full storage and a memory limit of 1 GiB. A job
 /// has no number of threads: that is a matter of the machine that solves
 /// it, and [`Job::solve_flop`](crate::Job::solve_flop) takes it.
@@ -361,6 +368,7 @@ impl Default for SolveSpec {
         SolveSpec {
             target: options.target(),
             max_iterations: options.max_iterations(),
+            check_interval: None,
             storage: StorageSpec::Full,
             memory_limit: 1 << 30,
         }
@@ -443,7 +451,9 @@ struct Spec {
 /// which can take longer.
 ///
 /// [`Job::to_json`] writes the job with every default filled in. The result
-/// is a valid job file that parses to the same job.
+/// is a valid job file that parses to the same job. One field is written
+/// only if the job sets it: `solve.check_interval`, see
+/// [`Job::check_interval`].
 ///
 /// # Examples
 ///
@@ -494,8 +504,8 @@ impl Job {
     /// name that is not a plain file name, a range that is not range
     /// notation, that does not treat all suits alike or that has no hands
     /// on a flop, an invalid or repeated flop, an invalid betting tree or
-    /// a tree above the node limit, an invalid limit or precision, or an
-    /// empty license or origin.
+    /// a tree above the node limit, an invalid limit, interval or
+    /// precision, or an empty license or origin.
     pub fn parse(json: &str) -> Result<Job, JobError> {
         if json.len() > MAX_JOB_BYTES {
             return Err(JobError::TooLong);
@@ -566,7 +576,8 @@ impl Job {
     }
 
     /// Writes the job as an indented JSON object with every default filled
-    /// in and the flops in canonical form.
+    /// in and the flops in canonical form. The field `solve.check_interval`
+    /// is written only if the job sets it: see [`Job::check_interval`].
     ///
     /// The text is a valid job file, and [`Job::parse`] reads it back to
     /// the same job. The fields are in the order in which `docs/CLI.md`
@@ -621,12 +632,60 @@ impl Job {
         &self.tree
     }
 
-    /// Returns the target and the iteration limit of the solve of a flop.
+    /// Returns the target, the iteration limit and the schedule of the
+    /// checks of the solve of a flop. The checks are predicted unless the
+    /// job sets a fixed interval: see [`Job::check_interval`].
     #[must_use]
     pub const fn solve_options(&self) -> SolveOptions {
-        SolveOptions::new()
+        let options = SolveOptions::new()
             .with_target(self.spec.solve.target)
-            .with_max_iterations(self.spec.solve.max_iterations)
+            .with_max_iterations(self.spec.solve.max_iterations);
+        match self.spec.solve.check_interval {
+            Some(interval) => options.with_check_interval(interval),
+            None => options,
+        }
+    }
+
+    /// Returns the fixed interval of the checks of the exploitability: the
+    /// solve of a flop computes its exploitability at every multiple of
+    /// this number of iterations. `None` is the default, the predicted
+    /// checks of `reisko_postflop::SolveOptions`.
+    ///
+    /// The two schedules can end a solve at different iterations, and the
+    /// numbers of a pack differ then. The interval is a field of the job,
+    /// `solve.check_interval`, so the manifest of a pack states it.
+    /// [`Job::to_json`] writes the field only if it is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use reisko_job::Job;
+    ///
+    /// let text = r#"{
+    ///     "schema": 1,
+    ///     "name": "example",
+    ///     "ranges": { "out_of_position": "KK+", "in_position": "QQ-JJ" },
+    ///     "pot": 100,
+    ///     "stack": 100,
+    ///     "flops": ["Ks 7d 4c"],
+    ///     "solve": { "check_interval": 25 },
+    ///     "data": { "license": "CC-BY-4.0", "generated_by": "Example Lab" }
+    /// }"#;
+    /// let job = Job::parse(text)?;
+    /// assert_eq!(job.check_interval(), Some(25));
+    /// assert!(!job.solve_options().predicts_checks());
+    /// assert_eq!(job.solve_options().check_interval(), 25);
+    ///
+    /// // Without the field the checks are predicted.
+    /// let job = Job::parse(&text.replace(r#""check_interval": 25"#, ""))?;
+    /// assert_eq!(job.check_interval(), None);
+    /// assert!(job.solve_options().predicts_checks());
+    /// assert!(!job.to_json().contains("check_interval"));
+    /// # Ok::<(), reisko_job::JobError>(())
+    /// ```
+    #[must_use]
+    pub const fn check_interval(&self) -> Option<u64> {
+        self.spec.solve.check_interval
     }
 
     /// Returns how the solver of a flop stores its numbers: in full, or in
@@ -640,7 +699,9 @@ impl Job {
     }
 
     /// Returns the largest memory in bytes that the solve of a flop may
-    /// allocate for its stored values.
+    /// allocate for its stored values. The limit does not count the
+    /// working memory of a solve: see `Subgame::memory_bytes` of
+    /// `reisko-postflop` for what comes on top.
     #[must_use]
     pub const fn memory_limit(&self) -> u64 {
         self.spec.solve.memory_limit
@@ -768,8 +829,8 @@ impl Job {
         bytes
     }
 
-    /// Checks that the solve of every flop stays within the memory limit of
-    /// the job.
+    /// Checks that the stored values of the solve of every flop stay within
+    /// the memory limit of the job.
     ///
     /// A flop whose [`Job::memory_bound`] is within the limit is accepted
     /// without setting up its subgame. Only for a flop with a bound above
@@ -882,6 +943,12 @@ fn check_limits(spec: &Spec) -> Result<(), JobError> {
     }
     if solve.max_iterations == 0 {
         return Err(invalid("solve.max_iterations", "the limit is at least 1"));
+    }
+    if solve.check_interval == Some(0) {
+        return Err(invalid(
+            "solve.check_interval",
+            "the interval is at least 1 iteration",
+        ));
     }
     if solve.memory_limit == 0 {
         return Err(invalid(

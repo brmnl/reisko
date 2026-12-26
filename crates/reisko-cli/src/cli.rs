@@ -274,9 +274,9 @@ pub(crate) enum Command {
     /// the flops a few iterations and one check of the exploitability are
     /// timed. A quick run takes less than a minute.
     ///
-    /// A subgame that needs more memory than --memory-limit is not run, and
-    /// the result says what it needs. The flops need 1.5 GB to 15.4 GB, so
-    /// they do not run with the default limit.
+    /// A subgame whose stored values need more memory than --memory-limit
+    /// is not run, and the result says what they need. The flops need
+    /// 1.5 GB to 15.4 GB, so they do not run with the default limit.
     ///
     /// The result states the processor, the logical processors and the
     /// memory of the machine.
@@ -502,9 +502,10 @@ pub(crate) struct BenchArgs {
     )]
     pub(crate) target: f64,
 
-    /// Largest memory of the solve of a subgame
+    /// Largest memory of the stored values of a subgame
     ///
-    /// A number of bytes with an optional unit, as for solve postflop.
+    /// A number of bytes with an optional unit, as for solve postflop. A
+    /// solve holds working memory on top, which the limit does not count.
     #[arg(
         long,
         value_name = "SIZE",
@@ -581,12 +582,13 @@ pub(crate) struct VerifyArgs {
     )]
     pub(crate) max_iterations: u64,
 
-    /// Largest memory of the solve of a flop
+    /// Largest memory of the stored values of a flop
     ///
     /// A number of bytes with an optional unit: kB, MB and GB count in
     /// powers of 1000, and KiB, MiB and GiB in powers of 1024. A flop that
     /// needs more is a problem, and no flop is solved again. The default is
-    /// the default limit of a job file.
+    /// the default limit of a job file. A solve holds working memory on
+    /// top, which the limit does not count.
     #[arg(
         long,
         value_name = "SIZE",
@@ -1141,12 +1143,31 @@ pub(crate) struct PostflopArgs {
     )]
     pub(crate) max_iterations: u64,
 
-    /// Largest memory of the solve
+    /// Check the exploitability every COUNT iterations [default: predicted]
+    ///
+    /// Without this option the checks are predicted: they are at some of
+    /// the multiples of 10 iterations, and far from the target they are
+    /// further apart. With it the exploitability is computed at every
+    /// multiple of COUNT iterations. Both schedules also check at the
+    /// start and at the iteration limit. A check costs about as much as
+    /// one and a half iterations.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(u64).range(1..),
+        verbatim_doc_comment,
+    )]
+    pub(crate) check_interval: Option<u64>,
+
+    /// Largest memory of the stored values of the solve
     ///
     /// A number of bytes with an optional unit: kB, MB and GB count in
     /// powers of 1000, and KiB, MiB and GiB in powers of 1024. The
-    /// memory is computed before the solve starts. A spot that needs
-    /// more is refused with a message that names the needed bytes.
+    /// memory of the stored values is computed before the solve starts.
+    /// A spot that needs more is refused with a message that names the
+    /// needed bytes. A solve holds working memory on top, which the
+    /// limit does not count and which grows with the threads.
     #[arg(
         long,
         value_name = "SIZE",
@@ -1503,6 +1524,7 @@ mod tests {
         assert_eq!(args.rake_cap, None);
         assert_eq!(args.target.to_bits(), 0.003_f64.to_bits());
         assert_eq!(args.max_iterations, 1_000);
+        assert_eq!(args.check_interval, None);
         assert_eq!(args.memory_limit, 1 << 30);
         assert_eq!(args.threads, 1);
         assert!(!args.root_only);
@@ -1646,7 +1668,7 @@ pub(crate) struct EvaluateArgs {
     )]
     pub(crate) max_iterations: Option<u64>,
 
-    /// Largest memory of the live solve, such as 512MiB [default: 1GiB]
+    /// Memory limit of the stored values of the live solve [default: 1GiB]
     #[arg(long, value_name = "SIZE", requires = "turn", value_parser = parse::memory)]
     pub(crate) memory_limit: Option<u64>,
 

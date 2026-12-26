@@ -8,7 +8,7 @@ use std::path::Path;
 
 use common::{
     DATE, Run, TINY, TINY_TEXT, TestResult, directory, generate, generate_in, job_with_a_miss,
-    list, number, reisko_args, result, solver_version, with_suffix,
+    list, number, reisko_args, result, solver_version, tiny_checked_every, with_suffix,
 };
 use reisko_cards::{Card, canonical_flop};
 use reisko_cfr::Discount;
@@ -484,6 +484,156 @@ fn a_damaged_part_is_solved_again() -> TestResult {
     Ok(())
 }
 
+/// Returns the iterations of every flop of a report, in its order.
+fn report_iterations(report: &[u8]) -> TestResult<Vec<u64>> {
+    let report: Value = serde_json::from_slice(report)?;
+    list(&report, "/flops")?
+        .iter()
+        .map(|flop| Ok(flop["iterations"].as_u64().ok_or("a count")?))
+        .collect()
+}
+
+#[test]
+fn a_pack_states_a_fixed_check_interval() -> TestResult {
+    let directory = directory("check-interval")?;
+    let every = tiny_checked_every(&directory, 1)?;
+
+    // The tiny job with predicted checks: a flop is checked at its start
+    // and next after 10 iterations, where every flop is at the target.
+    let (predicted_pack, predicted_report) = uninterrupted(&directory)?;
+    assert_eq!(report_iterations(&predicted_report)?, [10, 10, 10]);
+
+    // The same job with a check after every iteration, in one run. Every
+    // flop ends at the first iteration that reaches the target, which is
+    // an earlier one, so the pack holds other numbers.
+    let whole = directory.join("every.pack");
+    let output = result(&generate(&every, &whole, "")?)?;
+    assert_eq!(output["complete"], json!(true));
+    let whole_pack = fs::read(&whole)?;
+    let whole_report = fs::read(with_suffix(&whole, ".report.json"))?;
+    let iterations = report_iterations(&whole_report)?;
+    assert_eq!(iterations.len(), 3);
+    assert!(
+        iterations.iter().all(|count| (1..10).contains(count)),
+        "{iterations:?}"
+    );
+    let fixed = Pack::parse(&whole_pack)?;
+    let predicted = Pack::parse(&predicted_pack)?;
+    assert_ne!(
+        fixed.manifest().blocks_sha256(),
+        predicted.manifest().blocks_sha256()
+    );
+
+    // The manifest of the pack states the interval. The manifest of the
+    // tiny job does not have the field, and nothing else differs in the
+    // settings of the two.
+    let mut settings = fixed.manifest().info().settings().clone();
+    assert_eq!(settings["solve"]["check_interval"], json!(1));
+    let plain = predicted.manifest().info().settings();
+    assert_eq!(plain["solve"].get("check_interval"), None);
+    assert_eq!(
+        plain["solve"],
+        json!({
+            "target": 0.005, "max_iterations": 200, "storage": "full", "memory_limit": 1 << 30
+        })
+    );
+    settings["solve"]
+        .as_object_mut()
+        .ok_or("an object")?
+        .remove("check_interval");
+    assert_eq!(&settings, plain);
+    Ok(())
+}
+
+#[test]
+fn a_resumed_job_keeps_its_check_interval() -> TestResult {
+    let directory = directory("check-interval-resumed")?;
+    let every = tiny_checked_every(&directory, 1)?;
+    let whole = directory.join("every.pack");
+    result(&generate(&every, &whole, "")?)?;
+    let whole_pack = fs::read(&whole)?;
+    let whole_report = fs::read(with_suffix(&whole, ".report.json"))?;
+    let (predicted_pack, _) = uninterrupted(&directory)?;
+
+    // A run that stops after one flop: the work directory holds the job
+    // with its interval.
+    let pack = directory.join("resumed.pack");
+    let work = with_suffix(&pack, ".work");
+    result(&generate(&every, &pack, "--max-flops 1")?)?;
+    let job: Value = serde_json::from_str(&fs::read_to_string(work.join("job.json"))?)?;
+    assert_eq!(job["solve"]["check_interval"], json!(1));
+    let before = files(&work)?;
+    assert!(before.contains(&String::from("4c7dKh.part")), "{before:?}");
+
+    // The job with another schedule is another job: it is not started in
+    // this work directory, with predicted checks or with another interval.
+    for other in [TINY.to_owned(), tiny_checked_every(&directory, 10)?] {
+        let run = generate(&other, &pack, "")?;
+        refused(
+            &run,
+            1,
+            "the directory holds another job, tiny; give another directory with --work, or \
+             remove it",
+        );
+        assert_eq!(files(&work)?, before);
+        assert!(!pack.exists());
+    }
+    // The same job is not started twice.
+    refused(
+        &generate(&every, &pack, "")?,
+        1,
+        "this job was started before; go on with `reisko resume ",
+    );
+
+    // A part of the job with predicted checks, put into the directory
+    // under the name of its flop, is not a part of this job. Its flop is
+    // solved again.
+    let other = directory.join("predicted.pack");
+    let other_work = with_suffix(&other, ".work");
+    result(&generate(TINY, &other, "--max-flops 2")?)?;
+    fs::copy(other_work.join("3c8d8h.part"), work.join("3c8d8h.part"))?;
+
+    // `resume` takes no job file: it goes on with the schedule of the job
+    // in the work directory, and gives the pack and the report of one run.
+    let run = resume(&work, "")?;
+    let output = result(&run)?;
+    assert_eq!(output["complete"], json!(true));
+    assert_eq!(output["flops"]["solved_in_this_run"], json!(2));
+    assert_eq!(
+        run.stderr.lines().next(),
+        Some(
+            "3c8d8h: the part in the work directory cannot be used (it is the part of another \
+             job); the flop is solved again"
+        )
+    );
+    assert_eq!(fs::read(&pack)?, whole_pack);
+    assert_eq!(fs::read(with_suffix(&pack, ".report.json"))?, whole_report);
+
+    // The other way around: a part with a fixed interval in the work
+    // directory of the job with predicted checks.
+    result(&generate(
+        &every,
+        &directory.join("third.pack"),
+        "--max-flops 3 --keep-work",
+    )?)?;
+    let third_work = directory.join("third.pack.work");
+    fs::copy(
+        third_work.join("2c9cTc.part"),
+        other_work.join("2c9cTc.part"),
+    )?;
+    let run = resume(&other_work, "")?;
+    let output = result(&run)?;
+    assert_eq!(output["flops"]["solved_in_this_run"], json!(1));
+    assert!(
+        run.stderr
+            .starts_with("2c9cTc: the part in the work directory cannot be used (it is the part"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fs::read(&other)?, predicted_pack);
+    Ok(())
+}
+
 #[test]
 fn a_work_directory_of_another_job_is_refused() -> TestResult {
     let directory = directory("other-job")?;
@@ -770,7 +920,7 @@ fn invalid_jobs_and_command_lines_are_rejected() -> TestResult {
     fs::write(&old, with_threads)?;
     let old = old.to_string_lossy().into_owned();
     let unknown = "old.json: the job file cannot be read: unknown field `threads`, expected one \
-                   of `target`, `max_iterations`, `storage`, `memory_limit`";
+                   of `target`, `max_iterations`, `check_interval`, `storage`, `memory_limit`";
     let run = generate(&old, &pack, "")?;
     refused(&run, 1, unknown);
     assert_eq!(run.stderr.lines().count(), 1, "{run:?}");
