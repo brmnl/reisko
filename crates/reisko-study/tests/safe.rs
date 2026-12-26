@@ -453,8 +453,9 @@ fn a_line_that_one_player_never_takes_is_named_and_not_solved() -> TestResult {
     let changed = rewritten(&pack_path()?, "safe-one-player", never_bets)?;
     let one = Library::new(PackReader::open(&changed)?)?;
 
-    // A safe re-solve of the player who takes the line is possible and is
-    // not built: the reason says so.
+    // The pack holds what a safe re-solve of the player who takes the line
+    // needs. It is not made, and the reason names the case: see decision
+    // record 0024.
     assert_eq!(
         not_covered(&one, spot, &line, &limits(40))?,
         NotCovered::UnreachedByOnePlayer

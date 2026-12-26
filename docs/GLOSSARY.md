@@ -132,6 +132,11 @@ other. So a safe re-solve states two numbers: the accuracy of the re-solve
 in its own game, and the [exploitability](#exploitability) of the two
 strategies against each other from the ranges, which can be much larger.
 
+A safe re-solve is only as good as the stored solution that it starts
+from. Below a line that the stored strategy takes with one player and never
+with the other, the solver has learned nothing, and a safe re-solve would
+hand the stored strategy back. Such a line is not covered.
+
 ## Situation
 
 What a [pack](#pack) covers: the ranges of the two players, the pot, the
