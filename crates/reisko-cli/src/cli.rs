@@ -1449,7 +1449,10 @@ pub(crate) struct PreflopArgs {
     /// Largest memory, for three or more players [default: 2GiB]
     ///
     /// A number of bytes with an optional unit: kB, MB and GB count in
-    /// powers of 1000, and KiB, MiB and GiB in powers of 1024.
+    /// powers of 1000, and KiB, MiB and GiB in powers of 1024. The limit
+    /// covers the tables of the solver and its deals. It does not cover
+    /// the table of 17 MB that the model keeps for flops of three or more
+    /// players.
     #[arg(
         long,
         value_name = "SIZE",

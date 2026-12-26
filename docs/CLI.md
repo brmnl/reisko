@@ -36,8 +36,9 @@ their defaults with `--help`, and a short form with `-h`.
 | 2 | The command line is invalid: an unknown or missing argument, or a value that cannot be read. The message names the argument. |
 
 The same arguments give the same output on every run of `solve`. It reads
-no clock and no file. Its only randomness is the seeded sample of deals of a
-push/fold game or a preflop tree of three or more players. `estimate` reads its job file, and
+no clock and no file. Its only randomness is seeded: the sample of deals of a
+push/fold game or a preflop tree of three or more players, and the deals with
+which the model values a flop of three or more players. `estimate` reads its job file, and
 it reads the clock to time a few iterations unless `--no-calibration` is
 given. Without the clock its output is the same on every run too.
 `generate` and `resume` read the clock for the date of the generation,
@@ -301,9 +302,9 @@ reisko solve preflop --stacks 1500,2500,4000 --deals 20000 --seed 1 --threads 4
 | `--target <BLINDS>` | 0.001 for two players, 0.01 for more | The target in big blinds: the exploitability for two players, and the largest gain of a seat from deviating for more. |
 | `--max-iterations <COUNT>` | 5000 for two players, 300 for more | Largest number of iterations. |
 | `--deals <COUNT>` | 50000 | Number of sampled deals. Only for three or more players. |
-| `--seed <NUMBER>` | 0 | Seed of the sample of deals. Only for three or more players. |
+| `--seed <NUMBER>` | 0 | Seed of the sample of deals that the tree is solved on. Only for three or more players. The deals with which the model values a flop of three or more players do not depend on it. |
 | `--threads <COUNT>` | 1 | Number of threads, from 1 to 1,024. The result does not depend on it. Only for three or more players. |
-| `--memory-limit <SIZE>` | 2GiB | Largest memory of the solve, as a number of bytes with an optional unit as for `solve postflop`. A solve that needs more is refused before it starts. Only for three or more players. |
+| `--memory-limit <SIZE>` | 2GiB | Largest memory of the solve, as a number of bytes with an optional unit as for `solve postflop`. A solve that needs more is refused before it starts. Only for three or more players. The limit covers the tables of the solver and its deals. It does not cover the table of 17 MB that the model keeps for flops of three or more players. |
 | `--line <ACTIONS>` | none | Show the decision after these actions and no other. |
 | `--json`, `--pretty` | off | Write the result as JSON, on one line or indented. |
 
@@ -322,6 +323,20 @@ at a showdown against the ranges of the other players, with the settings
 `--position-edge`, `--rake` and `--rake-cap`. This is a model and not a
 solution. It knows nothing of the betting after the flop, in which strong
 ranges and position win more than their equity.
+
+For a flop of two players the share is exact. For a flop of three or more
+players the model samples it: 1,000 deals for each player of the flop,
+drawn from the ranges of the others with a fixed seed. The same command
+gives the same result on every machine and with any number of threads.
+With all hands in every range, a sampled share is 0.013 to 0.014 from a
+reference with 100,000 deals, on average over the hand classes and eight
+seeds, and 0.07 at most, for 3, 6 and 9 players. A hand class whose cards
+the other players hold, and any class against many players with narrow
+ranges, rests on fewer deals and has a larger error. The documentation of
+`EquityModel` in `reisko-values` has the numbers, and the
+[benchmarks](BENCHMARKS.md#the-equity-model-for-three-or-more-players) state
+what the sample costs. The command has no option for the number of these
+deals or for their seed yet. The library has both.
 
 The result says how the ends of the lines were valued: the numbers of
 lines that are exact, solved and modeled, and one word for the flops.

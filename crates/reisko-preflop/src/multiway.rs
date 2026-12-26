@@ -103,7 +103,10 @@ impl MultiwayOptions {
     }
 
     /// Sets the memory limit in bytes. It covers the tables of the solver
-    /// and the sample of deals, which hold nearly all of the memory.
+    /// and the sample of deals, which hold nearly all of the memory of the
+    /// solver. It does not cover what the source of the position values
+    /// holds: the equity model of `reisko-values` keeps a table of 17 MB
+    /// for flops of three or more players.
     #[must_use]
     pub const fn with_memory_limit(mut self, memory_limit: usize) -> MultiwayOptions {
         self.memory_limit = memory_limit;

@@ -19,6 +19,7 @@ The numbers come from the criterion benchmarks in the repository and from
 cargo bench -p reisko-postflop --bench targets
 cargo bench -p reisko-pushfold
 cargo bench -p reisko-preflop
+cargo bench -p reisko-values
 cargo build --release -p reisko-cli
 target/release/reisko bench --case reference-river --case reference-turn --threads 1
 ```
@@ -1184,27 +1185,38 @@ job are known from a few of its flops.
 The PRD sets no targets for the preflop solver. The numbers are from the
 benchmarks `heads_up` and `multiway` of `reisko-preflop` in quick mode, at
 100 big blinds with the default raise sizes, with showdown equity as the
-value of a flop. The machine was under a load average of 4 to 6.
+value of a flop. The row of two players was measured under a load average
+of 4 to 6. The rows of three and of six players were measured again on
+2026-12-26 under a load average of 10 to 11, after the model began to
+sample the flops of three or more players
+([the equity model](#the-equity-model-for-three-or-more-players)). With the
+product model before, they took 37 ms, and 5.1 s on one thread and 2.6 s on
+four, under a load average of 4 to 6.
 
 | Solve | Measured |
 |---|---|
 | Two players, 23 nodes, to 0.001 big blinds on the exact table of hand classes | 0.23 s for 110 iterations |
-| Three players, 153 nodes, 2,000 sampled deals, 10 iterations and one evaluation | 37 ms |
-| Six players, 71,985 nodes, 500 sampled deals, 5 iterations and one evaluation | 5.1 s on one thread, 2.6 s on four threads |
+| Three players, 153 nodes, 2,000 sampled deals, 10 iterations and one evaluation | 0.15 s |
+| Six players, 71,985 nodes, 500 sampled deals, 5 iterations and one evaluation | 20.2 s on one thread, 10.7 s on four threads |
 
-For three or more players the time grows with the number of nodes times the
-number of deals, because in the first iterations most deals reach most
-nodes. A probe outside the benchmarks, six players with 2,000 deals, took
-10.4 s for 10 iterations on one thread and 5.0 s on four. A solve of six
-players with a sample large enough for stable strategies, tens of thousands
-of deals and a few hundred iterations, therefore takes on the order of an
-hour on this machine. This has not been run to the end.
+For three or more players the time of the solver grows with the number of
+nodes times the number of deals, because in the first iterations most deals
+reach most nodes. The time of the model does not depend on the deals of the
+solver: every flop of three or more players that a deal reaches costs the
+same in every iteration. With few deals, as in these benchmarks, the model
+takes most of the time. With the product model, a probe outside the
+benchmarks, six players with 2,000 deals, took 10.4 s for 10 iterations on
+one thread and 5.0 s on four. A solve of six players with a sample large
+enough for stable strategies, tens of thousands of deals and a few hundred
+iterations, takes on the order of an hour on this machine. The runs below
+stop earlier.
 
 The multiway trees above leave out the all-in as an option at every
 decision. With it the six-player tree has 82,247 nodes.
 
 Two runs of the command with six players, with the all-in, 50,000 sampled
-deals and four threads, on 2026-12-24 under a load average of about 10:
+deals and four threads, on 2026-12-24 under a load average of about 10, with
+the product model:
 
 ```sh
 target/release/reisko solve preflop --players 6 --stack 2000
@@ -1218,7 +1230,113 @@ target/release/reisko solve preflop --players 6 --stack 10000 --max-iterations 1
 
 Neither run reached the default target of 0.01 big blinds. The times are
 upper bounds for this machine, because of the other work. A solve at 100
-big blinds to the target has still not been run.
+big blinds to the target has still not been run. The next section has runs
+with the sampled model.
+
+### The equity model for three or more players
+
+A flop of three or more players is valued by sampled showdown equities:
+1,000 deals for each player of the flop
+([decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)).
+Before, the model multiplied the equities of a hand against each range.
+The sample is closer to the equity and costs more time for an edge.
+
+#### One edge
+
+The time for the values of one edge, with the same range for every player:
+all hands, or about a fifth of the hands. The columns "before" and "after"
+were measured once, on 2026-12-26 on the Intel N95, by a program that is
+not in the repository. It holds the product model of the commit before
+next to the new model and calls them in turn, 30 times each, so that both
+saw the same load. The product model is not in the tree any more, so the
+tree cannot repeat these two columns. The load average was 14 to 15, so
+the least of the 30 times is stated next to the median. The last column
+can be repeated: it is the mean of the benchmark `model` of
+`reisko-values`, run with `cargo bench -p reisko-values` under a load
+average of 11 to 14.
+
+| Players | Ranges | Product, before: median and least | Sample of 1,000 deals, after: median and least | Benchmark `model` |
+|---|---|---|---|---|
+| 3 | all hands | 0.69 and 0.67 ms | 0.83 and 0.74 ms | 2.0 ms |
+| 4 | all hands | 2.01 and 0.90 ms | 1.40 and 1.14 ms | 1.9 ms |
+| 5 | all hands | 1.12 and 1.06 ms | 1.93 and 1.61 ms | not in the benchmark |
+| 6 | all hands | 1.32 and 1.28 ms | 2.65 and 2.46 ms | 3.5 ms |
+| 9 | all hands | 4.22 and 2.14 ms | 28.0 and 12.5 ms | 18.1 ms |
+| 3 | a fifth of the hands | 0.28 and 0.26 ms | 0.77 and 0.67 ms | 0.92 ms |
+| 4 | a fifth of the hands | 0.36 and 0.35 ms | 1.19 and 1.07 ms | 1.7 ms |
+| 5 | a fifth of the hands | 0.44 and 0.42 ms | 1.69 and 1.54 ms | not in the benchmark |
+| 6 | a fifth of the hands | 0.53 and 0.50 ms | 2.65 and 2.45 ms | 3.2 ms |
+| 9 | a fifth of the hands | 0.86 and 0.82 ms | 33.0 and 22.8 ms | 28.0 ms |
+
+By the least times, an edge of three to six players takes 1.1 to 1.9 times
+as long as before with all hands and 2.6 to 4.9 times as long with a fifth
+of the hands. An edge of nine players takes 6 to 28 times as long.
+
+The product took longer for wide ranges, because it summed over the
+classes of every range. The sample takes longer for many players, because
+a deal of the others is drawn again when two hands share a card. With
+eight others and all hands, each next hand must avoid the cards before it:
+the chance is 1,225 of 1,326 for the second hand, then 1,128, 1,035, 946,
+861, 780 and 703 of 1,326. The product is 0.0886, so one draw in 11.3 is
+kept and 10.3 of 11.3 draws are dealt again. The test
+`a_draw_of_eight_hands_is_dealt_again_as_often_as_the_cards_say` of
+`reisko-values` computes the product and counts the draws. With narrow
+ranges that share many hands a deal is dealt again more often still, and
+after 128 draws it is left out:
+[decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)
+has the numbers.
+
+The first edge of three or more players in a process builds the table of
+the boards: 4,096 boards with the strength of every hand, 17 MB. It took
+0.4 s in the program and 0.6 s in the benchmark, under these loads.
+
+#### A whole solve
+
+Solves with `reisko solve preflop` before and after, in turn, on 2026-12-26.
+"Before" is the command built from the commit before the sampled model.
+The CPU time is the user time of the command. The machine ran other work
+the whole time, and the tests of this change ran next to some of the
+solves, so the times are upper bounds and not clean measurements. The
+solves of three and of six players also wrote their result with `--json`,
+which is 1 MB to 430 MB of text and part of the time.
+
+```sh
+reisko solve preflop --players 3 --stack 10000
+reisko solve preflop --players 3 --stack 10000 --max-iterations 1000
+reisko solve preflop --players 6 --stack 2000 --threads 4
+reisko solve preflop --players 9 --stack 1500 --deals 10000 --max-iterations 30 --threads 4
+reisko solve preflop --players 6 --stack 10000 --max-iterations 100 --threads 4
+```
+
+| Solve | Nodes and flops | Before | After | Load average |
+|---|---|---|---|---|
+| Three players, 100 big blinds, one thread | 223 and 28 | 270 iterations to the target: 7.2 s of CPU, 8.3 s by the clock | 300 iterations, the limit: 9.9 s of CPU, 12.2 s by the clock | 11 to 12 |
+| The same with a limit of 1,000 iterations | | | 570 iterations to the target: 16.8 s of CPU, 18.9 s by the clock | 10 |
+| Six players, 20 big blinds, four threads | 14,135 and 765 | 300 iterations, the limit: 314 s of CPU, 5.8 minutes by the clock | 300 iterations, the limit: 490 s of CPU, 10.0 minutes by the clock | 12 to 17 |
+| Nine players, 15 big blinds, 10,000 deals, four threads | 295,135 and 6,180 | 30 iterations: 356 s of CPU, 3.1 minutes by the clock | 30 iterations: 510 s of CPU, 4.4 minutes by the clock | 9 to 12 |
+| Six players, 100 big blinds, four threads | 82,247 and 4,828 | 100 iterations: 896 s of CPU, 13.7 minutes by the clock | 100 iterations: 1,213 s of CPU, 14.8 minutes by the clock | 9 to 14 |
+
+An iteration of three players took 27 ms of CPU before and takes 33 ms.
+The solve of six players at 20 big blinds takes 1.56 times the CPU time.
+The largest gain of a seat from deviating after the solve of three players
+was 0.0098 big blinds before, with the target reached, and is 0.0124 at
+the limit of 300 iterations and 0.0100 after 570. After the solve of six
+players at 20 big blinds it was 0.0285 and is 0.0305.
+
+The solve of nine players takes 1.43 times the CPU time, and the solve of
+six players at 100 big blinds 1.35 times. With six players at 100 big
+blinds the largest gain after 100 iterations was 0.127 big blinds with the
+product and is 0.135 with the sample. Neither is near the target of 0.01,
+and the change does not bring this solve closer to it. With nine players
+the largest gain after 30 iterations was 0.891 big blinds and is 0.897.
+
+The cost of the model does not fall with the deals of the solver. The
+benchmark `multiway` of `reisko-preflop` has few deals, 2,000 for three
+players and 500 for six, and takes four times as long as before: see
+[the table above](#preflop-solver). A way to lower the cost that is not
+taken here: the solver could tell the source how many of its deals reach
+an edge, so that a flop that few deals reach is valued with fewer deals of
+the model.
 
 ## Push/fold solver
 

@@ -1,7 +1,7 @@
 use reisko_pushfold::{hand_pairs, preflop_equity};
 use reisko_ranges::HandClass;
 
-use crate::exact;
+use crate::sampled;
 use crate::{Edge, EdgeValues, PositionValues, ValueError, ValueKind};
 
 const CLASSES: usize = HandClass::COUNT;
@@ -15,6 +15,9 @@ const CLASSES: usize = HandClass::COUNT;
 /// play after the edge has betting, in which strong ranges and position win
 /// more than their equity and some hands cannot get to a showdown.
 ///
+/// For two players the share is exact. For three or more players it is
+/// sampled with a seed and has a sampling error, which is stated below.
+///
 /// # Two players
 ///
 /// The equity of a hand class against a range is exact. It comes from the
@@ -23,25 +26,144 @@ const CLASSES: usize = HandClass::COUNT;
 ///
 /// # Three or more players
 ///
-/// The model multiplies, for each hand class, its equities against each of
-/// the other ranges, as if the others were independent. These products are
-/// too small on average, because a hand that beats one opponent is more
-/// likely to beat the next. The model raises all of them to one power of
-/// at most 1, chosen so that the players get the whole pot on average. No
-/// hand gets more than the pot. This ignores card removal between the
-/// others and the way their hands interact, and is an approximation.
+/// The shares are sampled, because three or more ranges have too many
+/// deals to list. For each player the model deals
+/// [`EquityModel::DEFAULT_SAMPLES`] times: a hand to each of the others,
+/// drawn from the range of that player by its weights, and a board. If two
+/// of these hands share a card, the deal is drawn again as a whole, so the
+/// hands of the others come as often as their weights and the cards
+/// allow. In every deal each hand class of the player gets one of its
+/// hands at random. A hand that shares no card with the deal wins the pot,
+/// an equal part of it in a tie, or nothing. The share of a class is the
+/// mean over these hands. It is the showdown equity of the class against
+/// the ranges of the others, with card removal, up to the sampling error.
 ///
-/// The approximation favors strong hands, more so with more players. With
-/// all hands in every range, the share of the pot before the flop is:
+/// - The values of a player depend on the ranges of the others only. A
+///   class outside the range of its player has a value too.
+/// - Every player is sampled with the same random numbers. If all ranges
+///   are equal, all players get the same values.
+/// - The players are sampled one by one, so their shares sum to the pot
+///   only within the sampling error. "The sum of the shares" below states
+///   its size.
+/// - A class whose hands share a card with every deal has the value 0. A
+///   deal that still has two hands with a shared card after 128 draws is
+///   left out. If the ranges of the others allow no deal at all, every
+///   class of the player has the value 0.
 ///
-/// | Players | Aces, model | Aces, sampled | 32o, model | 32o, sampled |
+/// ## The sample is seeded
+///
+/// The same edge and settings give the same values, bit for bit, on every
+/// machine and on every thread. [`EquityModel::with_seed`] sets the seed
+/// and [`EquityModel::with_samples`] the number of deals per player. The
+/// generator is `SplitMix64`. The wins are counted in whole numbers.
+///
+/// Every deal has its own sequence of numbers, so a small change of a
+/// range changes few deals. With all hands for three or for six players,
+/// one weight of one of the others at 0.999 changes no value of a player
+/// in the cases of a test of this crate, and at 0.99 it moves no share by
+/// more than 0.006.
+///
+/// The boards come from a fixed list of 4,096 boards, which is drawn once
+/// with a seed of its own and does not depend on the seed of the model.
+/// The strength of every hand on every board of the list is kept in a
+/// table of 17 MB. The first edge of three or more players in a process
+/// builds it.
+///
+/// ## The sampling error
+///
+/// A share `s` that is a mean over `n` hands has a standard error of the
+/// square root of `s * (1 - s) / n`. Here `n` is not the number of deals.
+/// It is the number of deals in which the hand of the class shares no
+/// card with the deal, and it depends on the ranges of the others. The
+/// model does not report it.
+///
+/// - If the others hold all hands, a class counts in about 68 percent of
+///   the deals with three players, in 50 percent with six and in 35
+///   percent with nine. With the default of 1,000 deals that is 680, 500
+///   and 350 deals, and a share from that many deals has a standard error
+///   of at most 0.019, 0.022 and 0.027. These bounds hold only where that
+///   many deals count.
+/// - If the others hold the cards of a class, it counts in fewer deals
+///   and its error is larger. Three players, the two others with
+///   ace-king suited: kings and aces count in 13 percent of the deals.
+///   Over the seeds 0 to 15 the share of the kings was up to 0.132 from a
+///   reference of 200,000 deals, and the share of the aces up to 0.073.
+///   Two others with aces or kings: ace-king suited and aces count in 17
+///   percent of the deals and were up to 0.068 and 0.057 from the
+///   reference. Nine players, the others with a fifth of the hands: aces
+///   and ace-king suited count in 13 percent of the deals.
+/// - With many players whose ranges are narrow and share hands, most
+///   draws of the others have a shared card, and a deal is left out after
+///   128 draws. This does not move the shares, but fewer deals are left.
+///   Of 10,000 deals with the seed 0, the others with the same range:
+///
+/// | Range of each of the others | Players | Deals left out |
+/// |---|---|---|
+/// | A fifth of the hands, 290 hands | 7 or fewer, 8, 9 | 0, 2, 295 |
+/// | `99+, ATs+, AKo, AQo`, 76 hands | 6 or fewer, 7, 8, 9 | 0, 253, 4,863, 9,027 |
+/// | `QQ+, AKs, AKo`, 34 hands | 4 or fewer, 5, 6, 7, 8 | 0, 2, 5,216, 9,836, 10,000 |
+///
+/// Tests of this crate pin every number of this list.
+///
+/// Measured with all hands in every range: the distance of the share of a
+/// class from a reference, over the 169 classes of a player. The first
+/// two columns are for the default number of deals and the seeds 0 to 7,
+/// the last two for 256,000 deals and the seed 0. The reference is the
+/// equity calculation of `reisko-eval` with 100,000 deals per class, which
+/// deals every card anew and has a standard error below 0.0016.
+///
+/// | Players | Mean distance | Largest distance | With 256,000 deals: mean | Largest |
 /// |---|---|---|---|---|
-/// | 4 | 0.719 | 0.636 | 0.097 | 0.142 |
-/// | 6 | 0.648 | 0.495 | 0.047 | 0.092 |
-/// | 9 | 0.581 | 0.350 | 0.022 | 0.059 |
+/// | 3 | 0.0141 | 0.062 | 0.0041 | 0.015 |
+/// | 6 | 0.0133 | 0.059 | 0.0032 | 0.012 |
+/// | 9 | 0.0135 | 0.069 | 0.0027 | 0.010 |
 ///
-/// The sampled shares are showdown equities over 20,000 deals. A test of
-/// this crate computes both columns.
+/// The last two columns show what more deals reach: the error falls with
+/// the square root of the number of deals until the fixed list of boards
+/// sets a floor. The ignored test
+/// `the_error_of_every_class_is_as_the_documentation_says` computes the
+/// table. A test that runs with every change bounds the mean distance by
+/// 0.02 and the largest by 0.08 for the default settings, against the
+/// model with 64 times the deals.
+///
+/// The floor is higher against few hands of the others. With 200,000
+/// deals against two others with ace-king suited, kings were 0.017 from
+/// the reference and aces 0.018.
+///
+/// ## The sum of the shares
+///
+/// The shares of the players are sampled one by one and are not scaled
+/// to the pot. With all hands in every range, the default settings and
+/// the seeds 0 to 15, what the players are paid on average, less the pot,
+/// is this share of the pot:
+///
+/// | Players | Root mean square | Largest |
+/// |---|---|---|
+/// | 3 | 0.0268 | 0.0577 |
+/// | 4 | 0.0230 | 0.0431 |
+/// | 6 | 0.0242 | 0.0499 |
+/// | 9 | 0.0294 | 0.0770 |
+///
+/// The mean over the seeds is zero within the noise. Because every player
+/// is sampled with the same random numbers, players with equal ranges
+/// make the same error, and the errors add up. With a seed of its own for
+/// every player the root mean square was 0.0145 for three players and
+/// 0.0111 for six. A test of this crate computes these numbers.
+///
+/// The shares of aces and of three-two offsuit, with the default settings
+/// against 200,000 deals of the reference. A test of this crate computes
+/// both columns.
+///
+/// | Players | Aces, model | Aces, reference | 32o, model | 32o, reference |
+/// |---|---|---|---|---|
+/// | 3 | 0.761 | 0.735 | 0.195 | 0.198 |
+/// | 4 | 0.636 | 0.635 | 0.152 | 0.140 |
+/// | 6 | 0.468 | 0.491 | 0.096 | 0.089 |
+/// | 9 | 0.332 | 0.347 | 0.050 | 0.062 |
+///
+/// The time for an edge grows with the number of players and with the
+/// number of deals. The benchmark `model` of this crate measures it, and
+/// `docs/BENCHMARKS.md` in the repository states the numbers.
 ///
 /// # Adjustments
 ///
@@ -68,6 +190,18 @@ const CLASSES: usize = HandClass::COUNT;
 /// let values = EquityModel::new().values(&edge)?;
 /// let value = values.player(0).ok_or("the first player")?[aces];
 /// assert!((value - 81.95).abs() < 0.01);
+///
+/// // With a third player who holds queens, the share of the aces is
+/// // sampled. It is about two thirds of the pot.
+/// let mut third = vec![0.0; HandClass::COUNT];
+/// third[class_index("QQ".parse()?)] = 1.0;
+/// let edge = Edge::new(100.0, 0.0, &[&first, &second, &third])?;
+/// let model = EquityModel::new().with_samples(4_000)?.with_seed(1);
+/// let values = model.values(&edge)?;
+/// let value = values.player(0).ok_or("the first player")?[aces];
+/// assert!((value - 67.0).abs() < 4.0);
+/// // The same model gives the same values again.
+/// assert_eq!(model.values(&edge)?, values);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -82,9 +216,37 @@ pub struct EquityModel {
     wins: Vec<f64>,
     /// The number of hands of each class.
     hands: Vec<f64>,
+    /// The number of sampled deals per player of an edge with three or
+    /// more players.
+    samples: u32,
+    /// The seed of the sampled deals.
+    seed: u64,
 }
 
 impl EquityModel {
+    /// The number of deals that are sampled for each player of an edge with
+    /// three or more players, unless [`EquityModel::with_samples`] sets
+    /// another number.
+    ///
+    /// With 1,000 deals and ranges of the others that hold all hands, the
+    /// standard error of a share is at most 0.019 to 0.027 of the pot,
+    /// depending on the number of players. A class whose cards the others
+    /// hold, and any class against many players with narrow ranges, rests
+    /// on fewer deals and has a larger error: see the sampling error in
+    /// the documentation of [`EquityModel`].
+    ///
+    /// The number was chosen by what the error does to a preflop solution
+    /// of three players at 100 big blinds: another seed of the model then
+    /// moves a frequency of the first decision by 0.01 on average, less
+    /// than half of what another seed of the 50,000 deals of the solver
+    /// moves it. An ignored test of `reisko-preflop` repeats this, and
+    /// decision record 0027 in `docs/decisions` of the repository has the
+    /// measurements.
+    pub const DEFAULT_SAMPLES: u32 = 1_000;
+
+    /// The largest number of sampled deals per player.
+    pub const MAX_SAMPLES: u32 = 1_000_000;
+
     /// Creates the model without adjustments.
     #[must_use]
     pub fn new() -> EquityModel {
@@ -109,6 +271,8 @@ impl EquityModel {
             pairs,
             wins,
             hands,
+            samples: EquityModel::DEFAULT_SAMPLES,
+            seed: 0,
         }
     }
 
@@ -142,6 +306,44 @@ impl EquityModel {
         self.rake = share;
         self.rake_cap = cap;
         Ok(self)
+    }
+
+    /// Sets the number of deals that are sampled for each player of an
+    /// edge with three or more players, from 1 to
+    /// [`EquityModel::MAX_SAMPLES`]. The time for an edge grows in
+    /// proportion to it, and the sampling error falls with its square root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValueError::InvalidSetting`] if the number is 0 or above
+    /// [`EquityModel::MAX_SAMPLES`].
+    pub fn with_samples(mut self, samples: u32) -> Result<EquityModel, ValueError> {
+        if !(1..=EquityModel::MAX_SAMPLES).contains(&samples) {
+            return Err(ValueError::InvalidSetting);
+        }
+        self.samples = samples;
+        Ok(self)
+    }
+
+    /// Sets the seed of the sampled deals of edges with three or more
+    /// players. The default is 0.
+    #[must_use]
+    pub const fn with_seed(mut self, seed: u64) -> EquityModel {
+        self.seed = seed;
+        self
+    }
+
+    /// Returns the number of deals that are sampled for each player of an
+    /// edge with three or more players.
+    #[must_use]
+    pub const fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// Returns the seed of the sampled deals.
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// Returns the share of their equity that the player out of position
@@ -197,57 +399,6 @@ impl EquityModel {
     }
 }
 
-/// Returns the power to which the products of the equities are raised, so
-/// that the mean shares of the players sum to one.
-///
-/// `shares` holds the product of every hand class of every player, and
-/// `held` the classes of each range with their part of its hands. The
-/// products are at most 1, so a smaller power makes every share larger.
-/// The power is at most 1: products that already sum to one or more are
-/// left as they are.
-fn power(shares: &[Vec<f64>], held: &[Vec<(usize, f64)>]) -> f64 {
-    // The logarithms of the products that count.
-    let terms: Vec<(f64, f64)> = shares
-        .iter()
-        .zip(held)
-        .flat_map(|(share, held)| held.iter().map(|&(class, part)| (part, share[class])))
-        .filter(|&(_, share)| share > 0.0)
-        .map(|(part, share)| (part, exact::ln(share)))
-        .collect();
-    // The sum of the mean shares for a power, and its slope.
-    let sum = |power: f64| {
-        terms.iter().fold((0.0, 0.0), |(sum, slope), &(part, log)| {
-            let raised = part * exact::exp(power * log);
-            (sum + raised, slope + raised * log)
-        })
-    };
-    if sum(1.0).0 >= 1.0 || sum(0.0).0 <= 1.0 {
-        return 1.0;
-    }
-    // The sum falls as the power grows. Newton steps from below, kept
-    // between the bounds, and halving where a step would leave them.
-    let (mut low, mut high) = (0.0, 1.0);
-    let mut power = 0.5;
-    for _ in 0..60 {
-        let (value, slope) = sum(power);
-        if (value - 1.0).abs() < 1e-13 {
-            break;
-        }
-        if value > 1.0 {
-            low = power;
-        } else {
-            high = power;
-        }
-        let step = power - (value - 1.0) / slope;
-        power = if slope < 0.0 && step > low && step < high {
-            step
-        } else {
-            f64::midpoint(low, high)
-        };
-    }
-    power
-}
-
 /// The default is the model without adjustments.
 impl Default for EquityModel {
     fn default() -> EquityModel {
@@ -287,64 +438,12 @@ impl PositionValues for EquityModel {
             ));
         }
 
-        // Three or more players: the product of the equities against each
-        // of the others, raised to one power for all players.
-        let against: Vec<Vec<f64>> = ranges.iter().map(|range| self.equities(range)).collect();
-        let mut shares: Vec<Vec<f64>> = Vec::with_capacity(ranges.len());
-        // For every player: the hand classes of the range with their part
-        // of the hands of the range.
-        let mut held: Vec<Vec<(usize, f64)>> = Vec::with_capacity(ranges.len());
-        for (player, range) in ranges.iter().enumerate() {
-            let share: Vec<f64> = (0..CLASSES)
-                .map(|class| {
-                    against
-                        .iter()
-                        .enumerate()
-                        .filter(|&(other, _)| other != player)
-                        .map(|(_, equities)| equities[class])
-                        .product()
-                })
-                .collect();
-            let hands: f64 = range
-                .iter()
-                .zip(&self.hands)
-                .map(|(w, count)| w * count)
-                .sum();
-            held.push(
-                range
-                    .iter()
-                    .zip(&self.hands)
-                    .enumerate()
-                    .filter(|(_, (weight, _))| **weight > 0.0)
-                    .map(|(class, (weight, count))| (class, weight * count / hands))
-                    .collect(),
-            );
-            shares.push(share);
-        }
-        let power = power(&shares, &held);
-        // The mean shares sum to one with the power, up to rounding. One
-        // factor makes it exact, and no hand gets more than the pot.
-        let raised = |share: f64| {
-            if share > 0.0 {
-                exact::power(share, power)
-            } else {
-                0.0
-            }
-        };
-        let total: f64 = shares
-            .iter()
-            .zip(&held)
-            .flat_map(|(share, held)| {
-                held.iter()
-                    .map(|&(class, part)| part * raised(share[class]))
-            })
-            .sum();
-        let factor = if total > 0.0 { pot / total } else { 0.0 };
-        for share in &mut shares {
-            for value in share {
-                *value = (raised(*value) * factor).min(pot);
-            }
-        }
+        // Three or more players: the share of the pot that every class
+        // wins at a showdown in sampled deals.
+        let shares = sampled::shares(ranges, &self.hands, self.samples, self.seed)
+            .into_iter()
+            .map(|shares| shares.iter().map(|share| pot * share).collect())
+            .collect();
         Ok(EdgeValues::new(ValueKind::Model, shares))
     }
 }
