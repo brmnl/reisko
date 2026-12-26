@@ -90,7 +90,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Algorithm: Discounted CFR (or a better published variant) with vectorized evaluation over all hands, suit isomorphism and multithreading.
 - Stops at a target exploitability or an iteration or time limit; always reports the reached exploitability, computed by an exact best response. The target is a setting: default 0.3% of the pot for stored data (the level of the leading commercial libraries) and 0.5% for live solves, so they finish within their time budget.
 - Simplified strategies as a setting: a version restricted to one size per decision and/or pure actions (no mixed frequencies), easier to learn from; each simplified version reports its accuracy loss against the full solution.
-- Reports the memory a tree needs before building it; refuses to exceed a configured limit.
+- Reports the memory that the stored values of a tree need before building it, and refuses a tree that needs more than a configured limit. The limit counts the stored values only. The working memory of a solve comes on top, and the [benchmarks](BENCHMARKS.md) state its size (decision record 0026).
 - Deterministic: the same input and settings give the same output on any machine.
 - Speed and memory targets refer to a reference game and to stated hardware (§15): a river subgame in under a second, a turn-and-river subgame as a live solve sees it in a few seconds on one core within 512 MB, and a flop subgame in about a minute within 2 GB. The [benchmarks](BENCHMARKS.md) define the game and state what is measured.
 
@@ -150,7 +150,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Re-solving is safe when the pack carries the values for it: it then uses a published safe subgame-solving method (the opponent's values from the full solution act as constraints), so a re-solved turn or river cannot be exploited more than the stored flop strategy allows, up to a slack of twice the target of the re-solve times the pot of the turn, and the error of the stored numbers. With a loose target the re-solve can be more exploitable than the stored solution (decision record 0020 has measured numbers). The values are a setting of the job that is off by default, and the manifest states whether a pack carries them (decision records 0011 and 0020). Without them the turn is solved from the ranges alone, without this guarantee.
 - Every answer of a live solve states its kind: a safe re-solve, a solve from ranges, or a solve with locked decisions.
 - A line of the flop that the stored strategy takes with one player and never with the other is not covered. The pack holds no range of the other player there, and the stored strategy below such a line is not learned, so a safe re-solve of the one player would only hand it back (decision record 0024).
-- Strict budgets: a time limit, a memory limit and an iteration limit per solve; cancellation; one thread by default.
+- Strict budgets: a time limit, a memory limit and an iteration limit per solve; cancellation; one thread by default. The memory limit counts the stored values of the solve (decision record 0026).
 - Results are reproducible and cacheable: a solve is identified by the library version, the line taken and the cards.
 - Also solves a heads-up flop subgame on demand for situations a library does not contain, within its budgets, for applications that accept a slower answer.
 
