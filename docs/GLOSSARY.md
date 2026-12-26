@@ -36,6 +36,17 @@ that player's strategy. In a game of two players without rake, a player who
 follows an equilibrium strategy cannot be beaten on average over both
 positions. The solvers look for an equilibrium and state how close they came.
 
+## Equity model
+
+The simple source of [position values](#position-values) of the project:
+every hand class gets the share of the pot that it wins at a showdown
+against the ranges of the other players, as if all were all-in at the
+[edge](#edge). For two players the share is exact. For three or more
+players it is a mean over deals that are sampled with a seed, so it has a
+sampling error, which the documentation of the model states. It is a model
+and not a solution, because it knows nothing of the betting after the
+edge.
+
 ## Exploitability
 
 How far a strategy is from an [equilibrium](#equilibrium). It is what a

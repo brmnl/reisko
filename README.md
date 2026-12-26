@@ -70,7 +70,8 @@ Crates so far:
   stacks and rake.
 - `reisko-values`: the interface for the value of a position at the edge of
   a solve, and a simple model behind it: showdown equity with stated
-  adjustments.
+  adjustments, exact for two players and sampled with a seed for three or
+  more.
 
 The scope, architecture and build order are described in the
 [product requirements document](docs/PRD.md).

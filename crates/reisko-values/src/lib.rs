@@ -13,11 +13,16 @@
 //!
 //! [`EquityModel`] is a deliberately simple implementation. It gives each
 //! player the share of the pot that the hand wins at a showdown against the
-//! ranges of the others, with a few named adjustments. It is a model, not a
-//! solution: it knows nothing of betting after the edge.
+//! ranges of the others, with a few named adjustments. For two players the
+//! share is exact. For three or more players it is sampled with a seed, and
+//! the documentation of the model states the sampling error. It is a model,
+//! not a solution: it knows nothing of betting after the edge.
 //!
-//! The crate is pure: it does no I/O, uses no randomness and has no global
-//! state.
+//! The crate is pure: it does no I/O and reads no clock. Its only
+//! randomness is the seeded sample of the model, so the same edge and
+//! settings give the same values on every machine and on every thread. Its
+//! only state that outlives a call is a table of boards for the sample,
+//! which is built when it is first needed and never changes.
 //!
 //! # Examples
 //!
@@ -48,8 +53,8 @@
 //! ```
 
 mod edge;
-mod exact;
 mod model;
+mod sampled;
 
 pub use edge::{Edge, EdgeValues, PositionValues, ValueError, ValueKind, class_index};
 pub use model::EquityModel;

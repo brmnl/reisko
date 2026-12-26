@@ -34,6 +34,7 @@ architecture decision records (ADRs) in the
 | [0024](0024-a-line-of-one-player-stays-not-covered.md) | A line that the stored strategy takes with one player stays not covered | accepted |
 | [0025](0025-a-fixed-check-interval-is-a-setting-of-the-job.md) | A fixed check interval is a setting of the job, written only if it is set | proposed |
 | [0026](0026-the-memory-limit-counts-the-stored-values.md) | The memory limit of a solve counts its stored values | proposed |
+| [0027](0027-sampled-showdown-equities-for-three-or-more-players.md) | Flops of three or more players are valued by sampled showdown equities | proposed |
 
 ## Adding a record
 
