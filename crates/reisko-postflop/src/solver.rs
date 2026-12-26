@@ -1,4 +1,6 @@
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use reisko_cards::Card;
@@ -164,8 +166,19 @@ struct Located {
 ///
 /// The first board card after the start of the subgame splits the work into
 /// branches that do not share stored values. [`Solver::with_threads`] sets
-/// how many threads work on the branches. The result is identical for every
-/// number of threads. The default is one thread.
+/// how many threads work on the branches. The default is one thread.
+///
+/// The threads take the next branch from a shared queue, the largest branch
+/// first. With suit isomorphism the branches differ in size, and the queue
+/// keeps every thread at work until all branches are done. The threads are
+/// started once for each update of a player and once for each walk that
+/// computes values. The thread that calls the solver is one of them.
+///
+/// The result is identical for every number of threads. A branch reads and
+/// writes only its own stored values, and the values below the branches are
+/// added up in the order of the cards, whichever thread computed them.
+///
+/// A subgame that starts on the river has no branches and uses one thread.
 ///
 /// The solver uses no randomness and no clock. The same subgame and settings
 /// always give the same result.
@@ -341,12 +354,8 @@ impl Solver {
         });
         let root = Store::zeroed(subgame.storage(), root_len.fixed, root_len.weight_fixed);
         let hands = subgame.hands[0].len().max(subgame.hands[1].len());
-        let cards = subgame
-            .contexts
-            .first()
-            .map_or(0, |start| start.children.len());
         Solver {
-            stack_lens: stack_lens(&steps, hands, cards),
+            stack_lens: stack_lens(&steps, hands),
             work: Workspace::default(),
             subgame,
             discount,
@@ -1225,14 +1234,11 @@ impl Plan<'_> {
         let other = &self.subgame.hands[player.opponent().index()];
         work.prepare(self.stack_len(), self.threads);
         let (playing, stack) = work.main.split_at_mut(own.len());
-        let mut fork = Fork {
-            stores: branches,
-            stacks: &mut work.threads,
-        };
+        let shared = &mut work.shared;
         let at = (0, 0, player);
         let Some((fixed, offset)) = self.subgame.fixed.as_ref().zip(self.choice) else {
             let reach = (own.working.as_slice(), other.working.as_slice());
-            self.update(root, Some(&mut fork), at, reach, playing, stack);
+            self.update_start((root, branches), shared, at, reach, playing, stack);
             return;
         };
         let hands = fixed.values.len();
@@ -1251,12 +1257,12 @@ impl Plan<'_> {
             // play.
             let reach_other = scaled(&other.weights);
             let reach = (own.working.as_slice(), reach_other.as_slice());
-            self.update(root, Some(&mut fork), at, reach, playing, stack);
+            self.update_start((root, branches), shared, at, reach, playing, stack);
             return;
         }
         let reach_own = scaled(&own.weights);
         let reach = (reach_own.as_slice(), other.working.as_slice());
-        self.update(root, Some(&mut fork), at, reach, playing, stack);
+        self.update_start((root, branches), shared, at, reach, playing, stack);
         // The fixed value counts against the hands of the other player that
         // fit the hand, like every value of an update.
         let removal = Removal::new(other, &other.weights);
@@ -1292,6 +1298,158 @@ impl Plan<'_> {
                     *sum = narrow(f64::from(*sum) * discount + weight * probability);
                 }
             });
+    }
+
+    /// One CFR update of a player below a node of the starting street, with
+    /// the branches below the first dealt card.
+    ///
+    /// The update has three steps:
+    ///
+    /// 1. [`Plan::collect_update`] finds the lines below the node that reach
+    ///    the first dealt card, and the reach of both players at each.
+    /// 2. [`Plan::share`] computes the values below every first card for
+    ///    all these lines, on the configured number of threads.
+    /// 3. [`Plan::update`] walks the starting street. Where a line reaches
+    ///    the first dealt card, [`Plan::gather`] adds up the values of the
+    ///    second step.
+    ///
+    /// The steps compute what one walk in the order of the tree computes,
+    /// number by number. The strategy of a decision of the starting street
+    /// is read in the first step and again in the third. Nothing changes it
+    /// in between: the second step writes to the stores of the branches,
+    /// and the third step changes the stored numbers of a decision only
+    /// after it has read them. A branch stores the decisions of every line
+    /// apart, so the lines of a branch do not depend on each other.
+    ///
+    /// `stores` holds the store of the starting street and the stores of
+    /// the branches. `at`, `reach`, `values` and `stack` are as in
+    /// [`Plan::update_node`].
+    fn update_start(
+        &self,
+        stores: (&mut Store, &mut [Store]),
+        shared: &mut Shared<Work>,
+        at: (NodeId, usize, Position),
+        reach: (&[Work], &[Work]),
+        values: &mut [Work],
+        stack: &mut [Work],
+    ) {
+        let (root, branches) = stores;
+        let (_, context, player) = at;
+        let hands = self.subgame.hands[player.index()].len();
+        let Shared {
+            stacks,
+            lines,
+            rows,
+        } = shared;
+        lines.clear();
+        // A subgame that starts on the river has no branches.
+        if !branches.is_empty() {
+            self.collect_update(root, at, reach, stack, lines);
+        }
+        let count = lines.nodes.len();
+        let rows = fit(rows, branches.len() * count * hands);
+        // The reach of both players at a line, one list behind the other.
+        let both = hands + self.subgame.hands[player.opponent().index()].len();
+        let visit = |store: &mut Store, index: usize, rows: &mut [Work], stack: &mut [Work]| {
+            let reaches = lines.reach.chunks_exact(both.max(1));
+            let lines = lines.nodes.iter().zip(reaches);
+            for ((&line, reach), below) in lines.zip(rows.chunks_exact_mut(hands.max(1))) {
+                if let Step::Chance { child } = self.steps[line] {
+                    let at = (child, context, index, player);
+                    self.update_card(store, at, reach.split_at(hands), below, stack);
+                }
+            }
+        };
+        self.share(branches, (rows, count * hands), (stack, stacks), visit);
+        let mut fork = Fork {
+            lines: &lines.nodes,
+            rows,
+        };
+        self.update(root, Some(&mut fork), at, reach, values, stack);
+    }
+
+    /// Finds the lines below a node of the starting street that reach the
+    /// first dealt card: adds the node of each to `lines`, in the order of
+    /// the tree, and behind it the reach of the player and the reach of the
+    /// other player there.
+    ///
+    /// The reach is computed as [`Plan::player_acts`] and
+    /// [`Plan::other_acts`] compute it: from the same stored numbers, with
+    /// the same operations. `store` is the store of the starting street.
+    /// The other arguments are as in [`Plan::update_node`].
+    fn collect_update(
+        &self,
+        store: &Store,
+        at: (NodeId, usize, Position),
+        reach: (&[Work], &[Work]),
+        stack: &mut [Work],
+        lines: &mut Lines<Work>,
+    ) {
+        let (node, context, player) = at;
+        match &self.steps[node] {
+            Step::Decision {
+                player: acting,
+                children,
+                offset,
+            } => {
+                let Acting {
+                    strategy,
+                    scaled,
+                    stack,
+                    ..
+                } = self.acting(store, at, (*acting, children, *offset), stack);
+                let rows = strategy.chunks_exact(scaled.len().max(1));
+                for (&child, probabilities) in children.iter().zip(rows) {
+                    // No line goes on below a fold or a showdown.
+                    if matches!(self.steps[child], Step::Fold(_) | Step::Showdown(_)) {
+                        continue;
+                    }
+                    let at = (child, context, player);
+                    let reach = if *acting == player {
+                        scale(reach.0, probabilities, scaled);
+                        (&*scaled, reach.1)
+                    } else {
+                        scale(reach.1, probabilities, scaled);
+                        (reach.0, &*scaled)
+                    };
+                    self.collect_update(store, at, reach, stack, lines);
+                }
+            }
+            Step::Chance { .. } => {
+                lines.nodes.push(node);
+                lines.reach.extend_from_slice(reach.0);
+                lines.reach.extend_from_slice(reach.1);
+            }
+            Step::Fold(_) | Step::Showdown(_) => {}
+        }
+    }
+
+    /// One CFR update of a player below one next card of a board.
+    ///
+    /// `at` is the node below the card, the board before the card, the
+    /// index of the card among the next cards that are solved, and the
+    /// player. `reach` holds the reach of the player and of the other
+    /// player before the card. `below` gets the values of the hands of the
+    /// player.
+    fn update_card(
+        &self,
+        store: &mut Store,
+        at: (NodeId, usize, usize, Position),
+        reach: (&[Work], &[Work]),
+        below: &mut [Work],
+        stack: &mut [Work],
+    ) {
+        let (child, context, index, player) = at;
+        let own_hands = &self.subgame.hands[player.index()];
+        let other_hands = &self.subgame.hands[player.opponent().index()];
+        let next = self.subgame.contexts[context].children[index];
+        let card = self.dealt_card(context, next);
+        let (kept_own, stack) = stack.split_at_mut(own_hands.len());
+        let (kept_other, stack) = stack.split_at_mut(other_hands.len());
+        without(reach.0, own_hands, card, kept_own);
+        without(reach.1, other_hands, card, kept_other);
+        let at = (child, next, player);
+        self.update(store, None, at, (kept_own, kept_other), below, stack);
     }
 
     /// Returns the values of every hand of a player from the start of the
@@ -1369,22 +1527,18 @@ impl Plan<'_> {
     /// `at` is the board and the player. `values` gets the values of the
     /// player, as one list with a value for every hand or as two such
     /// lists. `visit` writes the values below one next card that is solved.
-    /// It gets a store, the index of the card, the place for the values and
-    /// a stack.
+    /// It gets the store, the index of the card, the place for the values
+    /// and a stack.
     ///
-    /// The first card after the start has one store per card, in `fork`,
-    /// and the configured number of threads share the cards. The values
-    /// below all cards are kept until the threads are done, and are added
-    /// up in the order of the cards. So the result does not depend on the
-    /// number of threads. A later card works with `store`, card by card.
-    fn deal<S: Send, R: Real>(
+    /// The first card after the start is not dealt here. Its values are
+    /// computed for all lines at once and added up by [`Plan::gather`].
+    fn deal<S, R: Real>(
         &self,
         store: &mut S,
-        fork: Option<&mut Fork<'_, S, R>>,
         at: (usize, Position),
         values: &mut [R],
         stack: &mut [R],
-        visit: impl Fn(&mut S, usize, &mut [R], &mut [R]) + Sync,
+        visit: impl Fn(&mut S, usize, &mut [R], &mut [R]),
     ) {
         let (context, player) = at;
         let count = self.subgame.contexts[context].children.len();
@@ -1393,48 +1547,107 @@ impl Plan<'_> {
         if count == 0 || width == 0 {
             return;
         }
-        if let Some(fork) = fork {
-            let (rows, stack) = stack.split_at_mut(count * width);
-            let threads = self.threads.min(count).min(fork.stacks.len());
-            if threads > 1 {
-                let size = count.div_ceil(threads);
-                let visit = &visit;
-                thread::scope(|scope| {
-                    let chunks = fork
-                        .stores
-                        .chunks_mut(size)
-                        .zip(rows.chunks_mut(size * width));
-                    for ((chunk, (stores, rows)), stack) in
-                        chunks.enumerate().zip(&mut *fork.stacks)
-                    {
-                        scope.spawn(move || {
-                            let rows = stores.iter_mut().zip(rows.chunks_exact_mut(width));
-                            for (index, (store, below)) in rows.enumerate() {
-                                visit(store, chunk * size + index, below, stack);
-                            }
-                        });
-                    }
-                });
-            } else {
-                let rows = fork.stores.iter_mut().zip(rows.chunks_exact_mut(width));
-                for (index, (store, below)) in rows.enumerate() {
-                    visit(store, index, below, stack);
-                }
-            }
-            for (index, below) in rows.chunks_exact_mut(width).enumerate() {
-                self.add_below((context, index, player), below, values);
-            }
-        } else {
-            let (below, stack) = stack.split_at_mut(width);
-            for index in 0..count {
-                visit(store, index, below, stack);
-                self.add_below((context, index, player), below, values);
-            }
+        let (below, stack) = stack.split_at_mut(width);
+        for index in 0..count {
+            visit(store, index, below, stack);
+            self.add_below((context, index, player), below, values);
         }
         let probability = R::of(self.deal_probability(context));
         for value in values {
             *value *= probability;
         }
+    }
+
+    /// Deals the first card after the start of the subgame at a line of the
+    /// starting street: adds the values below every first card and scales
+    /// them by the probability of a card.
+    ///
+    /// The values below the cards are in `fork`. [`Plan::share`] computed
+    /// them before this walk. They are added up in the order of the cards,
+    /// whichever thread computed them. So the result does not depend on the
+    /// number of threads. `at` is the node of the line, the board and the
+    /// player. `values` is as in [`Plan::deal`].
+    fn gather<R: Real>(
+        &self,
+        fork: &mut Fork<'_, R>,
+        at: (NodeId, usize, Position),
+        values: &mut [R],
+    ) {
+        let (node, context, player) = at;
+        let width = values.len();
+        values.fill(R::ZERO);
+        // The first step found every line that this walk comes to.
+        let Some(line) = fork.lines.iter().position(|&line| line == node) else {
+            return;
+        };
+        if width == 0 {
+            return;
+        }
+        let cards = fork.rows.chunks_exact_mut(fork.lines.len() * width);
+        for (index, rows) in cards.enumerate() {
+            let below = &mut rows[line * width..(line + 1) * width];
+            self.add_below((context, index, player), below, values);
+        }
+        let probability = R::of(self.deal_probability(context));
+        for value in values {
+            *value *= probability;
+        }
+    }
+
+    /// Calls `visit` once for every branch below the first dealt card: with
+    /// the store of the branch, the index of its card, its part of `rows`
+    /// and a stack.
+    ///
+    /// `rows` holds the same count of numbers for every branch, and comes
+    /// with that count. `stacks` holds the stack of the calling thread and
+    /// the stacks of the other threads.
+    ///
+    /// The threads take the next branch from a shared queue, the largest
+    /// branch first, until the queue is empty. So no thread waits while
+    /// another still has several branches to go, whatever the sizes of the
+    /// branches are and however the system gives the threads time. The
+    /// calling thread takes branches too. The threads are started once for
+    /// all lines of the starting street, not once for every line.
+    ///
+    /// A visit reads and writes only the store and the rows of its branch.
+    /// So the result does not depend on which thread takes which branch, or
+    /// in which order.
+    fn share<S: Send, R: Real>(
+        &self,
+        stores: &mut [S],
+        rows: (&mut [R], usize),
+        stacks: (&mut [R], &mut [Vec<R>]),
+        visit: impl Fn(&mut S, usize, &mut [R], &mut [R]) + Sync,
+    ) {
+        let (rows, stride) = rows;
+        let (stack, others) = stacks;
+        if rows.is_empty() {
+            return;
+        }
+        let threads = self.threads.min(stores.len()).min(others.len() + 1);
+        let branches = stores.iter_mut().zip(rows.chunks_exact_mut(stride.max(1)));
+        if threads <= 1 {
+            for (index, (store, rows)) in branches.enumerate() {
+                visit(store, index, rows, stack);
+            }
+            return;
+        }
+        // The size of a branch is its number of boards with two dealt
+        // cards.
+        let size = |index: usize| self.subgame.rivers.get(index).copied().unwrap_or(0);
+        let queue = Queue::new(branches, size);
+        let serve = |stack: &mut [R]| {
+            while let Some((index, (store, rows))) = queue.take() {
+                visit(store, index, rows, stack);
+            }
+        };
+        let serve = &serve;
+        thread::scope(|scope| {
+            for stack in others.iter_mut().take(threads - 1) {
+                scope.spawn(move || serve(stack));
+            }
+            serve(stack);
+        });
     }
 
     /// Adds the values below one next card of a board to the values of the
@@ -1500,7 +1713,7 @@ impl Plan<'_> {
             without(reach_other, other, card, kept);
             self.showdown((nexts[index], player), payoffs, kept, below, stack);
         };
-        self.deal(&mut (), None, at, values, stack, visit);
+        self.deal(&mut (), at, values, stack, visit);
     }
 
     /// Gives every hand the value of the lowest hand among the hands that
@@ -1530,7 +1743,7 @@ impl Plan<'_> {
     fn update(
         &self,
         store: &mut Store,
-        fork: Option<&mut Fork<'_, Store, Work>>,
+        fork: Option<&mut Fork<'_, Work>>,
         at: (NodeId, usize, Position),
         reach: (&[Work], &[Work]),
         values: &mut [Work],
@@ -1550,7 +1763,7 @@ impl Plan<'_> {
     fn update_with(
         &self,
         store: &mut Store,
-        fork: Option<&mut Fork<'_, Store, Work>>,
+        fork: Option<&mut Fork<'_, Work>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
         values: &mut [Work],
@@ -1562,10 +1775,10 @@ impl Plan<'_> {
 
     /// Computes the values of every hand of a player below a node on a
     /// board. See [`Plan::walk_node`].
-    fn walk<'s>(
+    fn walk(
         &self,
-        store: &mut &'s Store,
-        fork: Option<&mut Fork<'_, &'s Store, f64>>,
+        store: &mut &Store,
+        fork: Option<&mut Fork<'_, f64>>,
         at: (NodeId, usize, Position),
         reach_other: &[f64],
         pair: &mut [f64],
@@ -1676,7 +1889,7 @@ impl Plan<'_> {
     fn update_node(
         &self,
         store: &mut Store,
-        fork: Option<&mut Fork<'_, Store, Work>>,
+        fork: Option<&mut Fork<'_, Work>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
         values: &mut [Work],
@@ -1703,18 +1916,16 @@ impl Plan<'_> {
                 }
             }
             Step::Chance { child } => {
-                let nexts = &self.subgame.contexts[context].children;
+                if let Some(fork) = fork {
+                    return self.gather(fork, at, values);
+                }
+                let reach = (reach.own, reach.other);
                 let visit =
                     |store: &mut Store, index: usize, below: &mut [Work], stack: &mut [Work]| {
-                        let card = self.dealt_card(context, nexts[index]);
-                        let (kept_own, stack) = stack.split_at_mut(own_hands.len());
-                        let (kept_other, stack) = stack.split_at_mut(other_hands.len());
-                        without(reach.own, own_hands, card, kept_own);
-                        without(reach.other, other_hands, card, kept_other);
-                        let at = (*child, nexts[index], player);
-                        self.update(store, None, at, (kept_own, kept_other), below, stack);
+                        let at = (*child, context, index, player);
+                        self.update_card(store, at, reach, below, stack);
                     };
-                self.deal(store, fork, (context, player), values, stack, visit);
+                self.deal(store, (context, player), values, stack, visit);
             }
             Step::Fold(payoffs) => {
                 let payoff = payoffs[player.index()];
@@ -1776,7 +1987,7 @@ impl Plan<'_> {
     fn other_acts(
         &self,
         store: &mut Store,
-        mut fork: Option<&mut Fork<'_, Store, Work>>,
+        mut fork: Option<&mut Fork<'_, Work>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
         values: &mut [Work],
@@ -1885,7 +2096,7 @@ impl Plan<'_> {
     fn player_acts(
         &self,
         store: &mut Store,
-        mut fork: Option<&mut Fork<'_, Store, Work>>,
+        mut fork: Option<&mut Fork<'_, Work>>,
         at: (NodeId, usize, Position),
         reach: Reach<'_>,
         out: Filled<'_>,
@@ -2010,17 +2221,173 @@ impl Plan<'_> {
         let threads = if branches.is_some() { self.threads } else { 1 };
         let mut work = Workspace::<f64>::new(len, threads);
         let (pair, stack) = work.main.split_at_mut(2 * hands);
-        let mut stores: Vec<&Store> = branches.unwrap_or_default().iter().collect();
-        let mut fork = branches.is_some().then_some(Fork {
-            stores: &mut stores,
-            stacks: &mut work.threads,
-        });
-        self.walk(&mut &*store, fork.as_mut(), at, reach_other, pair, stack);
+        match branches {
+            Some(branches) => {
+                let shared = &mut work.shared;
+                self.walk_start((store, branches), shared, at, reach_other, pair, stack);
+            }
+            None => self.walk(&mut &*store, None, at, reach_other, pair, stack),
+        }
         let (average, best) = pair.split_at(hands);
         Pair {
             average: average.to_vec(),
             best: best.to_vec(),
         }
+    }
+
+    /// Computes the values of every hand of a player below a node of the
+    /// starting street, with the branches below the first dealt card.
+    ///
+    /// The walk has the three steps of [`Plan::update_start`], with
+    /// [`Plan::collect_walk`] as the first and [`Plan::walk`] as the third.
+    /// It changes no stored number.
+    ///
+    /// `stores` holds the store of the starting street and the stores of
+    /// the branches. The other arguments are as in [`Plan::walk_node`].
+    fn walk_start(
+        &self,
+        stores: (&Store, &[Store]),
+        shared: &mut Shared<f64>,
+        at: (NodeId, usize, Position),
+        reach_other: &[f64],
+        pair: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        let (root, branches) = stores;
+        let (_, context, player) = at;
+        let other = self.subgame.hands[player.opponent().index()].len();
+        let width = pair.len();
+        let Shared {
+            stacks,
+            lines,
+            rows,
+        } = shared;
+        lines.clear();
+        // A subgame that starts on the river has no branches.
+        if !branches.is_empty() {
+            self.collect_walk(root, at, reach_other, stack, lines);
+        }
+        let count = lines.nodes.len();
+        let rows = fit(rows, branches.len() * count * width);
+        let visit = |store: &mut &Store, index: usize, rows: &mut [f64], stack: &mut [f64]| {
+            let reaches = lines.reach.chunks_exact(other.max(1));
+            let lines = lines.nodes.iter().zip(reaches);
+            for ((&line, reach), below) in lines.zip(rows.chunks_exact_mut(width.max(1))) {
+                if let Step::Chance { child } = self.steps[line] {
+                    let at = (child, context, index, player);
+                    self.walk_card(store, at, reach, below, stack);
+                }
+            }
+        };
+        let mut branches: Vec<&Store> = branches.iter().collect();
+        self.share(&mut branches, (rows, count * width), (stack, stacks), visit);
+        let mut fork = Fork {
+            lines: &lines.nodes,
+            rows,
+        };
+        self.walk(&mut &*root, Some(&mut fork), at, reach_other, pair, stack);
+    }
+
+    /// Finds the lines below a node of the starting street that reach the
+    /// first dealt card: adds the node of each to `lines`, in the order of
+    /// the tree, and behind it the reach of the other player there.
+    ///
+    /// The reach is computed as [`Plan::walk_node`] computes it: from the
+    /// same stored numbers, with the same operations. `store` is the store
+    /// of the starting street. The other arguments are as in
+    /// [`Plan::walk_node`].
+    fn collect_walk(
+        &self,
+        store: &Store,
+        at: (NodeId, usize, Position),
+        reach_other: &[f64],
+        stack: &mut [f64],
+        lines: &mut Lines<f64>,
+    ) {
+        let (node, context, player) = at;
+        match &self.steps[node] {
+            Step::Decision {
+                player: acting,
+                children,
+                offset,
+            } => {
+                // No line goes on below a fold or a showdown.
+                let ends =
+                    |child: NodeId| matches!(self.steps[child], Step::Fold(_) | Step::Showdown(_));
+                if *acting == player {
+                    // The actions of the player leave the reach of the
+                    // other player as it is.
+                    for &child in children {
+                        if !ends(child) {
+                            let at = (child, context, player);
+                            self.collect_walk(store, at, reach_other, stack, lines);
+                        }
+                    }
+                    return;
+                }
+                let decision = (*acting, children.len(), *offset);
+                let (strategy, scaled, stack) = self.averaged(store, context, decision, stack);
+                let rows = strategy.chunks_exact(scaled.len().max(1));
+                for (&child, probabilities) in children.iter().zip(rows) {
+                    if !ends(child) {
+                        scale(reach_other, probabilities, scaled);
+                        self.collect_walk(store, (child, context, player), scaled, stack, lines);
+                    }
+                }
+            }
+            Step::Chance { .. } => {
+                lines.nodes.push(node);
+                lines.reach.extend_from_slice(reach_other);
+            }
+            Step::Fold(_) | Step::Showdown(_) => {}
+        }
+    }
+
+    /// Computes the values of every hand of a player below one next card of
+    /// a board when the other player follows the average strategy.
+    ///
+    /// `at` is the node below the card, the board before the card, the
+    /// index of the card among the next cards that are solved, and the
+    /// player. `reach_other` is the reach of the other player before the
+    /// card. `below` gets the two lists of values of [`Plan::walk_node`].
+    fn walk_card(
+        &self,
+        store: &mut &Store,
+        at: (NodeId, usize, usize, Position),
+        reach_other: &[f64],
+        below: &mut [f64],
+        stack: &mut [f64],
+    ) {
+        let (child, context, index, player) = at;
+        let other = &self.subgame.hands[player.opponent().index()];
+        let next = self.subgame.contexts[context].children[index];
+        let (kept, stack) = stack.split_at_mut(other.len());
+        without(reach_other, other, self.dealt_card(context, next), kept);
+        self.walk(store, None, (child, next, player), kept, below, stack);
+    }
+
+    /// Reads the average strategy of a decision on a board for a walk.
+    ///
+    /// `decision` is the player who acts, the number of actions and the
+    /// place of the decision in the store. Returns the strategy, action by
+    /// action, a place for the reach below an action, and the rest of the
+    /// stack.
+    fn averaged<'a>(
+        &self,
+        store: &Store,
+        context: usize,
+        decision: (Position, usize, Offset),
+        stack: &'a mut [f64],
+    ) -> (&'a [f64], &'a mut [f64], &'a mut [f64]) {
+        let (acting, actions, offset) = decision;
+        let hands = self.subgame.hands[acting.index()].len();
+        let block = self.range(offset, context, actions, hands);
+        let (strategy, stack) = stack.split_at_mut(actions * hands);
+        let (scaled, stack) = stack.split_at_mut(hands);
+        let (wide, stack) = stack.split_at_mut(actions * hands);
+        let sums = store.sums.read_into(&block, wide);
+        strategy_from(sums, wide, |sum| sum, strategy, scaled);
+        (strategy, scaled, stack)
     }
 
     /// Computes the counterfactual values of every hand of a player below a
@@ -2038,7 +2405,7 @@ impl Plan<'_> {
     fn walk_node<'s>(
         &self,
         store: &mut &'s Store,
-        mut fork: Option<&mut Fork<'_, &'s Store, f64>>,
+        mut fork: Option<&mut Fork<'_, f64>>,
         at: (NodeId, usize, Position),
         reach_other: &[f64],
         pair: &mut [f64],
@@ -2054,16 +2421,15 @@ impl Plan<'_> {
                 offset,
             } => (*player, children, *offset),
             Step::Chance { child } => {
-                let nexts = &self.subgame.contexts[context].children;
+                if let Some(fork) = fork {
+                    return self.gather(fork, at, pair);
+                }
                 let visit =
                     |store: &mut &'s Store, index: usize, below: &mut [f64], stack: &mut [f64]| {
-                        let (kept, stack) = stack.split_at_mut(other.len());
-                        let card = self.dealt_card(context, nexts[index]);
-                        without(reach_other, other, card, kept);
-                        let at = (*child, nexts[index], player);
-                        self.walk(store, None, at, kept, below, stack);
+                        let at = (*child, context, index, player);
+                        self.walk_card(store, at, reach_other, below, stack);
                     };
-                return self.deal(store, fork, (context, player), pair, stack, visit);
+                return self.deal(store, (context, player), pair, stack, visit);
             }
             Step::Fold(payoffs) => {
                 let (average, best) = pair.split_at_mut(own.len());
@@ -2078,12 +2444,8 @@ impl Plan<'_> {
             }
         };
         let hands = self.subgame.hands[acting.index()].len();
-        let block = self.range(offset, context, children.len(), hands);
-        let (strategy, stack) = stack.split_at_mut(children.len() * hands);
-        let (scaled, stack) = stack.split_at_mut(hands);
-        let (wide, stack) = stack.split_at_mut(children.len() * hands);
-        let sums = store.sums.read_into(&block, wide);
-        strategy_from(sums, wide, |sum| sum, strategy, scaled);
+        let decision = (acting, children.len(), offset);
+        let (strategy, scaled, stack) = self.averaged(store, context, decision, stack);
         let (below, stack) = stack.split_at_mut(pair.len());
 
         if acting != player {
@@ -2431,9 +2793,43 @@ fn by_lanes<T: Copy, R: Real, const A: usize>(
 pub(crate) struct Workspace<R> {
     /// The stack of the thread that starts a walk.
     main: Vec<R>,
-    /// A stack for every thread that works on the branches. Empty with one
-    /// thread.
-    threads: Vec<Vec<R>>,
+    /// What the work below the first dealt card needs.
+    shared: Shared<R>,
+}
+
+/// The working memory of the work below the first dealt card. See
+/// [`Plan::update_start`].
+#[derive(Debug)]
+struct Shared<R> {
+    /// A stack for every thread that works on the branches beside the
+    /// thread that starts the walk. Empty with one thread.
+    stacks: Vec<Vec<R>>,
+    /// The lines of the starting street that reach the first dealt card.
+    lines: Lines<R>,
+    /// The values below the first dealt card: card by card, and for a card
+    /// line by line.
+    rows: Vec<R>,
+}
+
+/// The lines of the starting street that reach the first dealt card, below
+/// the node at which a walk starts.
+#[derive(Debug)]
+struct Lines<R> {
+    /// The node of each line at which the card is dealt, in the order of
+    /// the tree.
+    nodes: Vec<NodeId>,
+    /// The reach at each line, line by line: of both players for an
+    /// update, the player of the update first, and of the other player for
+    /// a walk.
+    reach: Vec<R>,
+}
+
+impl<R> Lines<R> {
+    /// Forgets the lines and keeps the memory.
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.reach.clear();
+    }
 }
 
 /// Working memory starts empty.
@@ -2441,7 +2837,14 @@ impl<R> Default for Workspace<R> {
     fn default() -> Workspace<R> {
         Workspace {
             main: Vec::new(),
-            threads: Vec::new(),
+            shared: Shared {
+                stacks: Vec::new(),
+                lines: Lines {
+                    nodes: Vec::new(),
+                    reach: Vec::new(),
+                },
+                rows: Vec::new(),
+            },
         }
     }
 }
@@ -2456,17 +2859,59 @@ impl<R: Real> Workspace<R> {
     }
 
     /// Makes every stack at least `len` numbers long, for the given number
-    /// of threads.
+    /// of threads. The thread that starts a walk works on the branches too,
+    /// so it is one of them.
     fn prepare(&mut self, len: usize, threads: usize) {
-        self.threads
-            .resize_with(if threads > 1 { threads } else { 0 }, Vec::new);
-        for stack in std::iter::once(&mut self.main).chain(&mut self.threads) {
+        self.shared
+            .stacks
+            .resize_with(threads.saturating_sub(1), Vec::new);
+        for stack in std::iter::once(&mut self.main).chain(&mut self.shared.stacks) {
             if stack.len() < len {
                 // A new list of zeros, not a longer one: the system hands
                 // out its memory only where a walk writes to it.
                 *stack = vec![R::ZERO; len];
             }
         }
+    }
+}
+
+/// Makes a list at least `len` numbers long and returns its first `len`
+/// numbers. The numbers are what the last use left there.
+fn fit<R: Real>(list: &mut Vec<R>, len: usize) -> &mut [R] {
+    if list.len() < len {
+        *list = vec![R::ZERO; len];
+    }
+    &mut list[..len]
+}
+
+/// The branches below the first dealt card that wait for a thread. See
+/// [`Plan::share`].
+struct Queue<T> {
+    /// The branches with their indexes. The next one to take is the last.
+    waiting: Mutex<Vec<(usize, T)>>,
+}
+
+impl<T> Queue<T> {
+    /// Returns a queue of branches. `size` gives the size of the branch
+    /// with an index. The largest branch is taken first, and of two
+    /// branches of one size the one with the lower index.
+    fn new(branches: impl Iterator<Item = T>, size: impl Fn(usize) -> usize) -> Queue<T> {
+        let mut waiting: Vec<(usize, T)> = branches.enumerate().collect();
+        waiting.sort_by_key(|&(index, _)| (size(index), Reverse(index)));
+        Queue {
+            waiting: Mutex::new(waiting),
+        }
+    }
+
+    /// Takes the next branch with its index out of the queue. Returns
+    /// `None` if no branch waits.
+    ///
+    /// The queue is locked only while a branch is taken, so a thread that
+    /// panics in its work does not hold the lock. If the lock is poisoned
+    /// all the same, the list is still whole and is used as it is.
+    fn take(&self) -> Option<(usize, T)> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.pop()
     }
 }
 
@@ -2478,12 +2923,15 @@ impl<R> Clone for Workspace<R> {
     }
 }
 
-/// What a visit on the starting street holds for the first dealt card: the
-/// store of every branch, and a stack for every thread that works on the
-/// branches.
-struct Fork<'a, S, R> {
-    stores: &'a mut [S],
-    stacks: &'a mut [Vec<R>],
+/// What a walk of the starting street holds for the first dealt card: the
+/// values below every card for every line that reaches it. See
+/// [`Plan::gather`].
+struct Fork<'a, R> {
+    /// The node of each line at which the card is dealt.
+    lines: &'a [NodeId],
+    /// The values below the cards: card by card, and for a card line by
+    /// line.
+    rows: &'a mut [R],
 }
 
 /// The reach at a node of an update. Every list has a number for every hand
@@ -2531,7 +2979,7 @@ struct Acting<'a> {
 
 /// Returns, for every node, how many numbers a walk below the node takes
 /// from its stack at most. `hands` is the larger number of hands of the two
-/// players, and `cards` the number of first cards that are solved.
+/// players.
 ///
 /// A decision takes its strategy, a reach, the values below its actions and
 /// a place for stored numbers that are unpacked. On a board of five cards
@@ -2539,25 +2987,21 @@ struct Acting<'a> {
 /// fit into the same count: a decision of the player takes one list of
 /// values per action and one more list, and a decision of the other player
 /// takes three lists.
-/// A dealt card takes two reaches and the values below a card. The first
-/// card takes the values below every card instead, because threads share
-/// the cards. A showdown takes two vectors for each card that is still
-/// dealt, and the trail of a sweep. Values are counted twice: a walk for
-/// the exploitability carries two lists of them.
-fn stack_lens(steps: &[Step], hands: usize, cards: usize) -> Vec<usize> {
-    fn fill(steps: &[Step], node: NodeId, sizes: (usize, usize), lens: &mut [usize]) -> usize {
-        let (hands, cards) = sizes;
+/// A dealt card takes two reaches and the values below a card. The values
+/// below the first card are not on a stack, see [`Plan::update_start`]. A
+/// showdown takes two vectors for each card that is still dealt, and the
+/// trail of a sweep. Values are counted twice: a walk for the
+/// exploitability carries two lists of them.
+fn stack_lens(steps: &[Step], hands: usize) -> Vec<usize> {
+    fn fill(steps: &[Step], node: NodeId, hands: usize, lens: &mut [usize]) -> usize {
         let len = match &steps[node] {
             Step::Decision { children, .. } => {
                 let below = children
                     .iter()
-                    .map(|&child| fill(steps, child, sizes, lens));
+                    .map(|&child| fill(steps, child, hands, lens));
                 (3 * children.len() + 3) * hands + below.max().unwrap_or(0)
             }
-            // Below the first card every card takes one list of values.
-            Step::Chance { child } => {
-                (2 * cards + 3) * hands + fill(steps, *child, (hands, 0), lens)
-            }
+            Step::Chance { child } => 3 * hands + fill(steps, *child, hands, lens),
             Step::Fold(_) => 0,
             Step::Showdown(_) => 4 * hands + TRAIL,
         };
@@ -2566,16 +3010,191 @@ fn stack_lens(steps: &[Step], hands: usize, cards: usize) -> Vec<usize> {
     }
     let mut lens = vec![0; steps.len()];
     if !steps.is_empty() {
-        fill(steps, 0, (hands, cards), &mut lens);
+        fill(steps, 0, hands, &mut lens);
     }
     lens
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Condvar;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
     use reisko_tree::{BetTree, Street, TreeConfig};
 
     use super::*;
+
+    /// A flop of three spades, so that diamonds, clubs and hearts are
+    /// alike. The hands in canonical order: the ace and queen of spades,
+    /// then queen-jack of hearts, of diamonds and of clubs, against three
+    /// pairs of tens.
+    fn three_spades() -> Subgame {
+        let hand = |codes: &str| {
+            let cards = Card::parse_list(codes).unwrap();
+            ([cards[0], cards[1]], 1.0)
+        };
+        Subgame::new(
+            &Card::parse_list("Ks 7s 4s").unwrap(),
+            &[hand("As Qs"), hand("Qd Jd"), hand("Qc Jc"), hand("Qh Jh")],
+            &[hand("Td Tc"), hand("Td Th"), hand("Tc Th")],
+            BetTree::build(&TreeConfig::new(Street::Flop, 100, 200)).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_queue_gives_the_largest_branch_first() {
+        // The three largest branches in the order of their cards, then the
+        // others by their size.
+        let sizes = [3, 7, 7, 1, 7, 0];
+        let queue = Queue::new(sizes.iter(), |index| sizes[index]);
+        let mut taken = Vec::new();
+        while let Some((index, &size)) = queue.take() {
+            // A branch comes with its own index.
+            assert_eq!(size, sizes[index]);
+            taken.push(index);
+        }
+        assert_eq!(taken, [1, 2, 4, 0, 3, 5]);
+        assert!(queue.take().is_none());
+
+        // Branches of one size are taken in the order of their cards.
+        let queue = Queue::new(0..5, |_| 4);
+        let taken: Vec<(usize, usize)> = std::iter::from_fn(|| queue.take()).collect();
+        assert_eq!(taken, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
+
+        let queue = Queue::new(std::iter::empty::<u8>(), |_| 0);
+        assert!(queue.take().is_none());
+    }
+
+    #[test]
+    fn threads_take_every_branch_of_the_queue_once() {
+        let count = 2_000;
+        let size = |index: usize| index % 7;
+        let queue = Queue::new(0..count, size);
+        let taken: Vec<Vec<(usize, usize)>> = thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| std::iter::from_fn(|| queue.take()).collect()))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        // Every thread got its branches in the order of the queue.
+        for part in &taken {
+            assert!(part.is_sorted_by_key(|&(index, _)| (Reverse(size(index)), index)));
+        }
+        let mut all: Vec<(usize, usize)> = taken.into_iter().flatten().collect();
+        all.sort_unstable();
+        let expected: Vec<(usize, usize)> = (0..count).map(|index| (index, index)).collect();
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn the_branches_are_shared_by_the_configured_number_of_threads() {
+        let subgame = three_spades();
+        let cards = subgame.rivers.len();
+        // The branches differ in size, so the queue is not in the order of
+        // the cards.
+        assert!(subgame.rivers.iter().min() < subgame.rivers.iter().max());
+        let stride = 3;
+        let number = |index: usize| f64::from(u16::try_from(index).unwrap());
+        for threads in [1, 2, 3, 4, 8, cards, cards + 5] {
+            let solver = Solver::new(subgame.clone(), Discount::dcfr()).with_threads(threads);
+            let plan = solver.plan();
+            let mut stores: Vec<usize> = (0..cards).collect();
+            let mut rows = vec![-1.0; cards * stride];
+            // More stacks than threads: the number of threads is the one
+            // that was asked for, not the one that there are stacks for.
+            let mut work = Workspace::<f64>::new(1, threads + 3);
+            let expected = threads.min(cards);
+
+            // The threads that have come for a branch. The first visit of
+            // a thread waits for the other threads, so that no thread
+            // takes every branch before the others have started. Then it
+            // waits a moment for a thread too many.
+            let seen = Mutex::new(Vec::new());
+            let arrived = Condvar::new();
+            let gave_up = AtomicBool::new(false);
+            let visits = Mutex::new(vec![0; cards]);
+            let visit = |store: &mut usize, index: usize, rows: &mut [f64], stack: &mut [f64]| {
+                // A visit gets the store and the rows of its branch.
+                assert_eq!(*store, index);
+                assert_eq!(rows, [-1.0; 3]);
+                *store += 100;
+                rows.fill(number(index));
+                stack[0] += 1.0;
+                visits.lock().unwrap()[index] += 1;
+                let id = thread::current().id();
+                let mut seen = seen.lock().unwrap();
+                if seen.contains(&id) || gave_up.load(Ordering::Relaxed) {
+                    return;
+                }
+                seen.push(id);
+                arrived.notify_all();
+                let missing = |seen: &mut Vec<thread::ThreadId>| seen.len() < expected;
+                let wait = Duration::from_secs(20);
+                let (seen, waited) = arrived.wait_timeout_while(seen, wait, missing).unwrap();
+                if waited.timed_out() {
+                    gave_up.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let complete = |seen: &mut Vec<thread::ThreadId>| seen.len() <= expected;
+                let wait = Duration::from_millis(100);
+                let _late = arrived.wait_timeout_while(seen, wait, complete).unwrap();
+            };
+            let stacks = (&mut work.main[..], &mut work.shared.stacks[..]);
+            plan.share(&mut stores, (&mut rows, stride), stacks, visit);
+
+            // Every branch was visited once, by as many threads as were
+            // asked for or as there are branches.
+            assert_eq!(*visits.lock().unwrap(), vec![1; cards], "{threads} threads");
+            assert_eq!(seen.lock().unwrap().len(), expected, "{threads} threads");
+            let changed: Vec<usize> = (100..100 + cards).collect();
+            assert_eq!(stores, changed);
+            let written: Vec<f64> = (0..cards * stride)
+                .map(|place| number(place / stride))
+                .collect();
+            assert_eq!(rows, written);
+            // Every thread counted its visits on a stack of its own.
+            let stacks = std::iter::once(&work.main).chain(&work.shared.stacks);
+            let counted: f64 = stacks.map(|stack| stack[0]).sum();
+            assert_eq!(counted.to_bits(), number(cards).to_bits());
+        }
+    }
+
+    #[test]
+    fn the_working_memory_has_a_stack_for_every_thread() {
+        // The thread that starts a walk has the main stack. Every other
+        // thread has one of its own.
+        for (threads, others) in [(0, 0), (1, 0), (2, 1), (4, 3), (8, 7)] {
+            let mut work = Workspace::<f64>::new(5, threads);
+            assert_eq!(work.main.len(), 5);
+            assert_eq!(work.shared.stacks.len(), others, "{threads} threads");
+            assert!(work.shared.stacks.iter().all(|stack| stack.len() == 5));
+            // Stacks grow and do not shrink.
+            work.prepare(7, threads);
+            work.prepare(6, threads);
+            assert_eq!(work.main.len(), 7);
+            assert!(work.shared.stacks.iter().all(|stack| stack.len() == 7));
+        }
+    }
+
+    #[test]
+    fn rows_without_numbers_start_no_thread() {
+        // A walk that comes to no line of the first dealt card has no rows.
+        let solver = Solver::new(three_spades(), Discount::dcfr()).with_threads(4);
+        let mut stores = vec![0_u8; solver.subgame.rivers.len()];
+        let mut work = Workspace::<f64>::new(1, 4);
+        let stacks = (&mut work.main[..], &mut work.shared.stacks[..]);
+        let visit = |_: &mut u8, _: usize, _: &mut [f64], _: &mut [f64]| {
+            panic!("no branch has rows");
+        };
+        solver
+            .plan()
+            .share(&mut stores, (&mut [], 0), stacks, visit);
+    }
 
     #[test]
     fn the_positive_part_of_minus_zero_is_zero() {
@@ -2696,20 +3315,7 @@ mod tests {
 
     #[test]
     fn evening_out_gives_equivalent_hands_the_same_value() {
-        let hand = |codes: &str| {
-            let cards = Card::parse_list(codes).unwrap();
-            ([cards[0], cards[1]], 1.0)
-        };
-        // Three spades on the board, so diamonds, clubs and hearts are
-        // alike. The hands in canonical order: the ace and queen of spades,
-        // then queen-jack of hearts, of diamonds and of clubs.
-        let subgame = Subgame::new(
-            &Card::parse_list("Ks 7s 4s").unwrap(),
-            &[hand("As Qs"), hand("Qd Jd"), hand("Qc Jc"), hand("Qh Jh")],
-            &[hand("Td Tc"), hand("Td Th"), hand("Tc Th")],
-            BetTree::build(&TreeConfig::new(Street::Flop, 100, 200)).unwrap(),
-        )
-        .unwrap();
+        let subgame = three_spades();
         assert_eq!(subgame.symmetry_count(), 6);
         let solver = Solver::new(subgame, Discount::dcfr());
         let plan = solver.plan();

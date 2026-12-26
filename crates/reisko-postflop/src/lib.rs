@@ -8,7 +8,8 @@
 //! A subgame starts on the flop, the turn or the river, as its betting tree
 //! says. Every later board card is dealt as a chance event.
 //! [`Solver::with_threads`] spreads the work below the first dealt card over
-//! several threads without changing the result.
+//! several threads without changing the result. The threads take the cards
+//! from a shared queue.
 //!
 //! A tree can have rake. The game is then not zero-sum, so the solver
 //! reports the value and the best response gain of each player separately.
