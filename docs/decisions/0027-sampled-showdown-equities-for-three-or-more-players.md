@@ -61,8 +61,8 @@ For the sample of the model:
 - A fixed list of deals for every number of players, each deal weighted
   with the product of the weights of its hands in the ranges. It costs as
   much as the product did. With narrow ranges almost no deal has a weight:
-  three players with a twentieth of the hands each leave 6 of 50,000
-  deals.
+  three players with a twentieth of the hands each are all in their ranges
+  in one deal of 8,000, which is 6 of 50,000 deals.
 - Deals drawn from the ranges of all players, and a class valued by the
   deals in which its player holds it. A class outside the range of its
   player then has no value, and the solver needs one.
@@ -115,10 +115,11 @@ three or more players.
   the values of a flop do not jump from one iteration to the next. All
   players of an edge are sampled with the same sequences.
 - **No factor.** The shares stay as they are sampled. They sum to the pot
-  only within the sampling error. A factor would need the chance of every
-  class of a player in a deal of all players, which the model does not
-  sample, and the factor of the product model took the chance from the
-  range of the player alone.
+  only within the sampling error, and "The sum of the shares" below
+  states its size. A factor would need the chance of every class of a
+  player in a deal of all players, which the model does not sample, and
+  the factor of the product model took the chance from the range of the
+  player alone.
 
 The values of a player depend on the ranges of the others only. The same
 edge and settings give the same bits on every machine and on every thread:
@@ -150,11 +151,10 @@ classes of a player and the seeds 0 to 7.
 | 16,000 | 0.0051 and 0.029 | 0.0045 and 0.021 | 0.0043 and 0.020 |
 | 256,000, seed 0 only | 0.0041 and 0.015 | 0.0032 and 0.012 | 0.0027 and 0.010 |
 
-The last row is the floor that the fixed list of boards sets. The rows of
-1,000 and of 256,000 deals are also what the ignored test
+The last row is the floor that the fixed list of boards sets, for ranges
+with all hands. The ignored test
 `the_error_of_every_class_is_as_the_documentation_says` of `reisko-values`
-computes. The other rows come from a program outside the repository that
-calls the model and the equity calculation in the same way.
+computes every row of the table.
 
 The table of the issue with the new model, with its default settings,
 and a reference of 200,000 deals:
@@ -186,19 +186,104 @@ Each row compares three solutions, so it has three distances. With 1,000
 deals the sample of the model moves the solution less than half as much as
 the sample of the solver does. With 500 deals it moves it nearly as much.
 More than 1,000 deals bring little while the solver has 50,000 deals, and
-they cost time in proportion. The default is 1,000. The numbers come from
-a program outside the repository that calls `solve_multiway`. The ignored
-test `the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals`
-of `reisko-preflop` repeats the comparison for 1,000 deals.
+they cost time in proportion. The default is 1,000.
 `EquityModel::with_samples` takes another number, up to 1,000,000.
+
+The table was measured once, on 2026-12-26 on the Intel N95 of the
+benchmarks, with a program that is not in the repository and that calls
+`solve_multiway`. Nothing in the tree repeats the rows of 500, 2,000, 4,000
+and 16,000 deals. The ignored test
+`the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals`
+of `reisko-preflop` repeats the comparison for 1,000 deals: it holds the
+model below 0.015 and below half of the solver.
+
+### The size of a sample
+
+The share of a class is a mean over the deals in which its hand shares no
+card with the deal. A share `s` from `n` such deals has a standard error
+of the square root of `s * (1 - s) / n`. So the error of a share depends
+on `n` and not on the number of deals, and `n` depends on the ranges.
+
+- **Ranges that leave the class free.** With all hands for the others, a
+  class counts in 68 percent of the deals with three players, in 50
+  percent with six and in 35 percent with nine: the part of the 1,326
+  hands that avoid the 9, 15 or 21 cards of a deal. With 1,000 deals the
+  standard error of a share is then at most 0.019, 0.022 and 0.027.
+- **Ranges that hold the cards of the class.** The class counts in fewer
+  deals, and its error is larger than these bounds. Three players, the
+  two others with ace-king suited: kings and aces count in 13 percent of
+  the deals, 128 and 127 of 1,000 with the seed 0. Over the seeds 0 to 15
+  the share of the kings was up to 0.132 from a reference of 200,000
+  deals, and the share of the aces up to 0.073. Two others with aces or
+  kings: ace-king suited and aces count in 17 percent of the deals, and
+  were up to 0.068 and 0.057 from the reference. Nine players, the others
+  with a fifth of the hands: aces and ace-king suited count in 13 percent
+  of the deals, 126 and 136 of 1,000.
+- **The list of boards.** With 200,000 deals in the same cases the kings
+  were still 0.017 from the reference and the aces 0.018. Against few
+  hands of the others, the fixed list of boards leaves more than the floor
+  of the table above, which is for all hands.
+- **Deals that are left out.** A deal whose hands still share a card after
+  128 draws is left out. That does not move the shares: a deal is kept
+  when one of its draws fits, and the hands of that draw come as often as
+  before. But it makes the sample smaller without a sign. It happens with
+  many players whose ranges are narrow and share hands. If every deal is
+  left out, every class has the value 0.
+
+Of 10,000 deals with the seed 0 and the same range for each of the others:
+
+| Range of each of the others | Players | Deals left out |
+|---|---|---|
+| A fifth of the hands, 290 hands | 7 or fewer, 8, 9 | 0, 2, 295 |
+| 99+, ATs+, AKo, AQo, 76 hands | 6 or fewer, 7, 8, 9 | 0, 253, 4,863, 9,027 |
+| QQ+, AKs, AKo, 34 hands | 4 or fewer, 5, 6, 7, 8 | 0, 2, 5,216, 9,836, 10,000 |
+
+The tests of `reisko-values` pin these numbers:
+`a_class_counts_in_the_deals_that_leave_its_hand_free`,
+`deals_of_many_players_with_narrow_ranges_are_left_out` and
+`a_class_that_the_others_block_has_a_larger_error`.
+
+The model does not tell a caller how many deals a share rests on or how
+many deals were left out. A solver would need these numbers next to the
+values, in `EdgeValues`, and that changes the interface of decision record
+0005. It is left open.
+
+### The sum of the shares
+
+The players of an edge are sampled one by one, so their shares sum to the
+pot only within the sampling error. With all hands in every range, 1,000
+deals and the seeds 0 to 15, what the players are paid on average, less
+the pot, as a share of the pot:
+
+| Players | Root mean square | Largest |
+|---|---|---|
+| 3 | 0.0268 | 0.0577 |
+| 4 | 0.0230 | 0.0431 |
+| 6 | 0.0242 | 0.0499 |
+| 9 | 0.0294 | 0.0770 |
+
+The mean over the seeds is zero within the noise. All players of an edge
+are sampled with the same sequences, so with equal ranges they get the
+same values, and the error of one player is the error of all. With a seed
+of its own for every player the root mean square was 0.0145 for three
+players and 0.0111 for six, about half. The test
+`the_shares_of_an_edge_sum_to_the_pot_within_the_documented_error` of
+`reisko-values` computes these numbers.
+
+A sequence of its own for every player would halve this error. It would
+also end the equal values of players with equal ranges, and it changes
+every sampled value. It is left open.
 
 ### What it costs
 
-Measured on the Intel N95 of the benchmarks while the machine ran other
-work. The [benchmarks](../BENCHMARKS.md#the-equity-model-for-three-or-more-players)
+Measured on 2026-12-26 on the Intel N95 of the benchmarks while the
+machine ran other work. The
+[benchmarks](../BENCHMARKS.md#the-equity-model-for-three-or-more-players)
 have the commands and the load averages.
 
-- **One edge.** Both models were held in one process and called in turn.
+- **One edge.** Measured once with a program that is not in the
+  repository. The product is not in the tree any more, so the tree cannot
+  repeat it. Both models were held in one process and called in turn.
   By the least of 30 times, an edge of three to six players takes 0.7 to
   2.5 ms. That is 1.1 to 1.9 times as long as with the product for ranges
   with all hands, and 2.6 to 4.9 times as long for ranges with a fifth of
@@ -217,10 +302,10 @@ have the commands and the load averages.
 - **A solve with few deals.** The cost of the model does not fall with the
   deals of the solver. The benchmark of six players with 500 deals took
   5.1 s and takes 20.2 s.
-- **The tests.** In a debug build under a load average of 14 to 20, the
-  tests of `reisko-preflop` that solve trees of three or more players took
-  23 s and take 35 to 40 s. The tests of `solve preflop` in `reisko-cli`
-  took 4 s and take 9 to 12 s.
+- **The tests.** Measured once, with `cargo test` on the model before and
+  after, under a load average of 14 to 20: the tests of `reisko-preflop`
+  that solve trees of three or more players took 23 s and take 35 to 40 s.
+  The tests of `solve preflop` in `reisko-cli` took 4 s and take 9 to 12 s.
 
 The cost could be lowered where it buys nothing: a flop that few deals of
 the solver reach needs fewer deals of the model. The solver would have to
@@ -257,11 +342,16 @@ shares of all 1,326 hands.
   often: with three players the small blind calls the raise with
   seven-six suited 96 percent of the time, from 0, and with twos 61
   percent of the time, from 99.
-- The solve of three players needs more iterations: it reaches the
-  default target of 0.01 big blinds after 570 iterations, and after 270
-  before. With the default limit of 300 it stops at 0.0124. More deals of
-  the model do not change that: with 16,000 deals per player the largest
-  gain after 300 iterations was 0.010 to 0.012 for three seeds.
+- The solve of three players needs more iterations. The default command,
+  `reisko solve preflop --players 3 --stack 10000`, reached its target of
+  0.01 big blinds after 270 iterations before. It now ends after its 300
+  iterations with "target of 0.01 big blinds missed" and a largest gain of
+  1.236 chips, which is 0.0124 big blinds. With `--max-iterations 1000` it
+  reaches the target after 570 iterations. The default limit is not
+  changed here. More deals of the model do not change that: in the
+  measurement of the seeds above, which nothing in the tree repeats, the
+  largest gain after 300 iterations was 0.010 to 0.012 big blinds for
+  three seeds with 16,000 deals per player.
 - Six players at 100 big blinds do not come closer to their target. The
   largest gain of a seat after 100 iterations was 0.127 big blinds and is
   0.135.
@@ -298,10 +388,17 @@ No stored data depends on the values of a flop of three or more players.
   edge builds a table of 17 MB first. A solve of six players at 20 big
   blinds takes 1.56 times the CPU time.
 - Bad: the values have a sampling error, and the shares of an edge sum to
-  the pot only within it.
+  the pot only within it: 0.023 to 0.029 of the pot in root mean square
+  with all hands.
+- Bad: the error of a share depends on the ranges. A class whose cards the
+  others hold, and any class against many players with narrow ranges,
+  rests on far fewer deals than 1,000, and a caller cannot see how many.
 - Bad: the solve of three players at 100 big blinds with the default
   options no longer reaches its target within the default limit of 300
-  iterations. It needs 570. The limit is not changed here.
+  iterations and ends with "target missed". It needs 570. The limit is not
+  changed here.
+- Open: a count of the deals behind a share for the caller, and a sequence
+  of its own for every player.
 - Bad: the list of boards is fixed. More than about 16,000 deals per
   player gain little.
 - Bad: the model still knows nothing of the betting after the flop. This

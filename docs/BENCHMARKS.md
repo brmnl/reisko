@@ -1245,11 +1245,13 @@ The sample is closer to the equity and costs more time for an edge.
 
 The time for the values of one edge, with the same range for every player:
 all hands, or about a fifth of the hands. The columns "before" and "after"
-were measured on 2026-12-26 by a program outside the repository that holds
-the product model of the commit before next to the new model and calls
-them in turn, 30 times each, so that both saw the same load. The load
-average was 14 to 15, so the least of the 30 times is stated next to the
-median. The last column is the mean of the benchmark `model` of
+were measured once, on 2026-12-26 on the Intel N95, by a program that is
+not in the repository. It holds the product model of the commit before
+next to the new model and calls them in turn, 30 times each, so that both
+saw the same load. The product model is not in the tree any more, so the
+tree cannot repeat these two columns. The load average was 14 to 15, so
+the least of the 30 times is stated next to the median. The last column
+can be repeated: it is the mean of the benchmark `model` of
 `reisko-values`, run with `cargo bench -p reisko-values` under a load
 average of 11 to 14.
 
@@ -1272,9 +1274,17 @@ of the hands. An edge of nine players takes 6 to 28 times as long.
 
 The product took longer for wide ranges, because it summed over the
 classes of every range. The sample takes longer for many players, because
-a deal of the others is drawn again when two hands share a card: with
-eight others and all hands, 12 of 13 draws are dealt again. With narrow
-ranges that share many hands it is dealt again more often still.
+a deal of the others is drawn again when two hands share a card. With
+eight others and all hands, each next hand must avoid the cards before it:
+the chance is 1,225 of 1,326 for the second hand, then 1,128, 1,035, 946,
+861, 780 and 703 of 1,326. The product is 0.0886, so one draw in 11.3 is
+kept and 10.3 of 11.3 draws are dealt again. The test
+`a_draw_of_eight_hands_is_dealt_again_as_often_as_the_cards_say` of
+`reisko-values` computes the product and counts the draws. With narrow
+ranges that share many hands a deal is dealt again more often still, and
+after 128 draws it is left out:
+[decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)
+has the numbers.
 
 The first edge of three or more players in a process builds the table of
 the boards: 4,096 boards with the strength of every hand, 17 MB. It took
@@ -1283,6 +1293,7 @@ the boards: 4,096 boards with the strength of every hand, 17 MB. It took
 #### A whole solve
 
 Solves with `reisko solve preflop` before and after, in turn, on 2026-12-26.
+"Before" is the command built from the commit before the sampled model.
 The CPU time is the user time of the command. The machine ran other work
 the whole time, and the tests of this change ran next to some of the
 solves, so the times are upper bounds and not clean measurements. The

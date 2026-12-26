@@ -43,7 +43,8 @@ const CLASSES: usize = HandClass::COUNT;
 /// - Every player is sampled with the same random numbers. If all ranges
 ///   are equal, all players get the same values.
 /// - The players are sampled one by one, so their shares sum to the pot
-///   only within the sampling error.
+///   only within the sampling error. "The sum of the shares" below states
+///   its size.
 /// - A class whose hands share a card with every deal has the value 0. A
 ///   deal that still has two hands with a shared card after 128 draws is
 ///   left out. If the ranges of the others allow no deal at all, every
@@ -54,9 +55,13 @@ const CLASSES: usize = HandClass::COUNT;
 /// The same edge and settings give the same values, bit for bit, on every
 /// machine and on every thread. [`EquityModel::with_seed`] sets the seed
 /// and [`EquityModel::with_samples`] the number of deals per player. The
-/// generator is `SplitMix64`. Every deal has its own sequence of numbers,
-/// so a small change of a range changes few deals. The wins are counted
-/// in whole numbers.
+/// generator is `SplitMix64`. The wins are counted in whole numbers.
+///
+/// Every deal has its own sequence of numbers, so a small change of a
+/// range changes few deals. With all hands for three or for six players,
+/// one weight of one of the others at 0.999 changes no value of a player
+/// in the cases of a test of this crate, and at 0.99 it moves no share by
+/// more than 0.006.
 ///
 /// The boards come from a fixed list of 4,096 boards, which is drawn once
 /// with a seed of its own and does not depend on the seed of the model.
@@ -67,11 +72,38 @@ const CLASSES: usize = HandClass::COUNT;
 /// ## The sampling error
 ///
 /// A share `s` that is a mean over `n` hands has a standard error of the
-/// square root of `s * (1 - s) / n`. With three players about 68 percent
-/// of the deals give the class a hand without a shared card, with six
-/// players 50 percent and with nine players 35 percent. With the default
-/// of 1,000 deals the standard error is therefore at most 0.019 for three
-/// players, 0.022 for six and 0.027 for nine.
+/// square root of `s * (1 - s) / n`. Here `n` is not the number of deals.
+/// It is the number of deals in which the hand of the class shares no
+/// card with the deal, and it depends on the ranges of the others. The
+/// model does not report it.
+///
+/// - If the others hold all hands, a class counts in about 68 percent of
+///   the deals with three players, in 50 percent with six and in 35
+///   percent with nine. With the default of 1,000 deals that is 680, 500
+///   and 350 deals, and a share from that many deals has a standard error
+///   of at most 0.019, 0.022 and 0.027. These bounds hold only where that
+///   many deals count.
+/// - If the others hold the cards of a class, it counts in fewer deals
+///   and its error is larger. Three players, the two others with
+///   ace-king suited: kings and aces count in 13 percent of the deals.
+///   Over the seeds 0 to 15 the share of the kings was up to 0.132 from a
+///   reference of 200,000 deals, and the share of the aces up to 0.073.
+///   Two others with aces or kings: ace-king suited and aces count in 17
+///   percent of the deals and were up to 0.068 and 0.057 from the
+///   reference. Nine players, the others with a fifth of the hands: aces
+///   and ace-king suited count in 13 percent of the deals.
+/// - With many players whose ranges are narrow and share hands, most
+///   draws of the others have a shared card, and a deal is left out after
+///   128 draws. This does not move the shares, but fewer deals are left.
+///   Of 10,000 deals with the seed 0, the others with the same range:
+///
+/// | Range of each of the others | Players | Deals left out |
+/// |---|---|---|
+/// | A fifth of the hands, 290 hands | 7 or fewer, 8, 9 | 0, 2, 295 |
+/// | `99+, ATs+, AKo, AQo`, 76 hands | 6 or fewer, 7, 8, 9 | 0, 253, 4,863, 9,027 |
+/// | `QQ+, AKs, AKo`, 34 hands | 4 or fewer, 5, 6, 7, 8 | 0, 2, 5,216, 9,836, 10,000 |
+///
+/// Tests of this crate pin every number of this list.
 ///
 /// Measured with all hands in every range: the distance of the share of a
 /// class from a reference, over the 169 classes of a player. The first
@@ -93,6 +125,30 @@ const CLASSES: usize = HandClass::COUNT;
 /// table. A test that runs with every change bounds the mean distance by
 /// 0.02 and the largest by 0.08 for the default settings, against the
 /// model with 64 times the deals.
+///
+/// The floor is higher against few hands of the others. With 200,000
+/// deals against two others with ace-king suited, kings were 0.017 from
+/// the reference and aces 0.018.
+///
+/// ## The sum of the shares
+///
+/// The shares of the players are sampled one by one and are not scaled
+/// to the pot. With all hands in every range, the default settings and
+/// the seeds 0 to 15, what the players are paid on average, less the pot,
+/// is this share of the pot:
+///
+/// | Players | Root mean square | Largest |
+/// |---|---|---|
+/// | 3 | 0.0268 | 0.0577 |
+/// | 4 | 0.0230 | 0.0431 |
+/// | 6 | 0.0242 | 0.0499 |
+/// | 9 | 0.0294 | 0.0770 |
+///
+/// The mean over the seeds is zero within the noise. Because every player
+/// is sampled with the same random numbers, players with equal ranges
+/// make the same error, and the errors add up. With a seed of its own for
+/// every player the root mean square was 0.0145 for three players and
+/// 0.0111 for six. A test of this crate computes these numbers.
 ///
 /// The shares of aces and of three-two offsuit, with the default settings
 /// against 200,000 deals of the reference. A test of this crate computes
@@ -172,15 +228,20 @@ impl EquityModel {
     /// three or more players, unless [`EquityModel::with_samples`] sets
     /// another number.
     ///
-    /// With 1,000 deals the standard error of a share is at most 0.019 to
-    /// 0.027 of the pot, depending on the number of players. The number
-    /// was chosen by what the error does to a preflop solution of three
-    /// players at 100 big blinds: another seed of the model then moves a
-    /// frequency of the first decision by 0.01 on average, less than half
-    /// of what another seed of the 50,000 deals of the solver moves it.
-    /// Twice the deals cost twice the time for an edge and bring the 0.01
-    /// to 0.009. Decision record 0027 in `docs/decisions` of the repository
-    /// has the measurements.
+    /// With 1,000 deals and ranges of the others that hold all hands, the
+    /// standard error of a share is at most 0.019 to 0.027 of the pot,
+    /// depending on the number of players. A class whose cards the others
+    /// hold, and any class against many players with narrow ranges, rests
+    /// on fewer deals and has a larger error: see the sampling error in
+    /// the documentation of [`EquityModel`].
+    ///
+    /// The number was chosen by what the error does to a preflop solution
+    /// of three players at 100 big blinds: another seed of the model then
+    /// moves a frequency of the first decision by 0.01 on average, less
+    /// than half of what another seed of the 50,000 deals of the solver
+    /// moves it. An ignored test of `reisko-preflop` repeats this, and
+    /// decision record 0027 in `docs/decisions` of the repository has the
+    /// measurements.
     pub const DEFAULT_SAMPLES: u32 = 1_000;
 
     /// The largest number of sampled deals per player.

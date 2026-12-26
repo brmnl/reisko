@@ -330,7 +330,9 @@ drawn from the ranges of the others with a fixed seed. The same command
 gives the same result on every machine and with any number of threads.
 With all hands in every range, a sampled share is 0.013 to 0.014 from a
 reference with 100,000 deals, on average over the hand classes and eight
-seeds, and 0.07 at most, for 3, 6 and 9 players. The documentation of
+seeds, and 0.07 at most, for 3, 6 and 9 players. A hand class whose cards
+the other players hold, and any class against many players with narrow
+ranges, rests on fewer deals and has a larger error. The documentation of
 `EquityModel` in `reisko-values` has the numbers, and the
 [benchmarks](BENCHMARKS.md#the-equity-model-for-three-or-more-players) state
 what the sample costs. The command has no option for the number of these

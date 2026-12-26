@@ -955,20 +955,27 @@ mod tests {
             return;
         }
         // Every board that fits the hands of the others has the same
-        // chance.
-        let scores = |board: usize| -> Option<Vec<u32>> {
-            held.iter()
-                .zip(others)
-                .map(|(place, range)| range[*place].scores[board])
-                .collect()
+        // chance. The best score of the others on a board and the number
+        // of them who hold it, or `None` if the board holds a card of one
+        // of their hands.
+        let best = |board: usize| -> Option<(u32, u32)> {
+            let (mut best, mut ties) = (0, 0);
+            for (place, range) in held.iter().zip(others) {
+                let score = range[*place].scores[board]?;
+                if score > best {
+                    (best, ties) = (score, 1);
+                } else if score == best {
+                    ties += 1;
+                }
+            }
+            Some((best, ties))
         };
-        let fitting: Vec<(usize, Vec<u32>)> = (0..BOARDS)
-            .filter_map(|board| Some((board, scores(board)?)))
-            .collect();
-        let weight = weight / f64::from(u32::try_from(fitting.len()).unwrap());
-        for (board, scores) in fitting {
-            let best = scores.iter().copied().max().unwrap();
-            let ties = scores.iter().filter(|score| **score == best).count();
+        let fitting = (0..BOARDS).filter(|board| best(*board).is_some()).count();
+        let weight = weight / f64::from(u32::try_from(fitting).unwrap());
+        for board in 0..BOARDS {
+            let Some((best, ties)) = best(board) else {
+                continue;
+            };
             for hand in own {
                 let Some(score) = hand.scores[board].filter(|_| hand.cards & cards == 0) else {
                     continue;
@@ -977,7 +984,7 @@ mod tests {
                 if score > best {
                     sums[0] += weight;
                 } else if score == best {
-                    sums[0] += weight / f64::from(u32::try_from(ties + 1).unwrap());
+                    sums[0] += weight / f64::from(ties + 1);
                 }
             }
         }
@@ -1096,6 +1103,310 @@ mod tests {
         for class in 0..CLASSES {
             assert!(won[class] >= won_first[class] && counted[class] >= counted_first[class]);
         }
+    }
+
+    /// A range with the weight 1 for the classes that `held` names by their
+    /// row and column in the matrix of classes, and 0 for the others.
+    fn range_by(held: impl Fn(usize, usize) -> bool) -> Vec<f64> {
+        (0..CLASSES)
+            .map(|class| f64::from(u8::from(held(class / 13, class % 13))))
+            .collect()
+    }
+
+    /// About a fifth of the hands, 290 of 1,326: every pair, every suited
+    /// hand with an ace or a king, and the offsuit hands of two cards from
+    /// ace to ten. It is the range of the benchmark of the model.
+    fn a_fifth_of_the_hands() -> Vec<f64> {
+        range_by(|row, col| row == col || (row < col && row <= 1) || (row > col && row <= 4))
+    }
+
+    /// A range with the weight 1 for each of the named classes.
+    fn classes(names: &[&str]) -> Vec<f64> {
+        let weights: Vec<(&str, f64)> = names.iter().map(|name| (*name, 1.0)).collect();
+        range(&weights)
+    }
+
+    /// Returns how many of the first deals of a sample with the seed 0
+    /// are left out.
+    fn left_out(tables: &Tables, others: &[&Drawn], deals: u64) -> u64 {
+        let mut held = vec![(0, 0); others.len()];
+        let left =
+            (0..deals).filter(|number| deal(tables, others, 0, *number, &mut held).is_none());
+        u64::try_from(left.count()).unwrap()
+    }
+
+    #[test]
+    fn a_weight_far_below_the_largest_keeps_its_part_of_the_points() {
+        // Four pairs with weights over six orders of magnitude, as the
+        // ranges of a solver have them. Every class takes its part of the
+        // points, also at a scale near the smallest numbers of a range.
+        let hands = hands();
+        // The weights in millionths: 1, 0.03, 0.001 and 0.000001.
+        let weights: [(&str, u32); 4] =
+            [("AA", 1_000_000), ("KK", 30_000), ("QQ", 1_000), ("JJ", 1)];
+        let total: u64 = weights.iter().map(|(_, weight)| u64::from(*weight)).sum();
+        for scale in [1.0, 1e-12, 1.0 / 1_099_511_627_776.0, 1e12] {
+            let scaled: Vec<(&str, f64)> = weights
+                .iter()
+                .map(|(name, weight)| (*name, f64::from(*weight) / 1e6 * scale))
+                .collect();
+            let drawn = Drawn::new(&range(&scaled), &hands);
+            let mut up_to = 0_u64;
+            for pair in weights.windows(2) {
+                // The first point of the second class of the pair, up to
+                // the rounding of the sampler.
+                up_to += u64::from(pair[0].1);
+                let first = (up_to << 32) / total;
+                assert_eq!(drawn.class(first - 3), class(pair[0].0), "{scale}");
+                assert_eq!(drawn.class(first + 3), class(pair[1].0), "{scale}");
+            }
+            // Jacks have a millionth of the weight of aces: about 4,166 of
+            // the points, at the end.
+            assert_eq!(drawn.class(0xFFFF_FFFF - 4_100), class("JJ"));
+            assert_eq!(drawn.class(0xFFFF_FFFF - 4_300), class("QQ"));
+        }
+    }
+
+    #[test]
+    fn a_draw_of_eight_hands_is_dealt_again_as_often_as_the_cards_say() {
+        // Eight others with all hands: the chance that eight hands share no
+        // card is the product of the chances that each next hand avoids the
+        // cards before it. It is 0.0886, so 10.3 of 11.3 draws are dealt
+        // again, as the benchmarks state.
+        let pairs = |cards: u32| f64::from(cards * (cards - 1) / 2);
+        let accepted: f64 = (0..8)
+            .map(|hand| pairs(52 - 2 * hand) / pairs(52))
+            .product();
+        assert!((accepted - 0.0886).abs() < 0.00005, "{accepted}");
+        assert!((1.0 / accepted - 11.3).abs() < 0.05);
+        // The draws of the sampler agree: the classes by their weights and
+        // the hands of a class by a place.
+        let tables = &*TABLES;
+        let all = Drawn::new(&vec![1.0; CLASSES], &hands());
+        let mut generator = SplitMix(7);
+        let tries = 100_000_u32;
+        let mut fitting = 0_u32;
+        for _ in 0..tries {
+            let mut cards = 0_u64;
+            let mut fits = true;
+            for _ in 0..8 {
+                let drawn = generator.next();
+                let class = all.class(drawn >> 32);
+                let hand = tables.cards[place(drawn, tables.count[class]) * CLASSES + class];
+                fits &= cards & hand == 0;
+                cards |= hand;
+            }
+            fitting += u32::from(fits);
+        }
+        let share = f64::from(fitting) / f64::from(tries);
+        // The standard error of the share is 0.0009.
+        assert!((share - accepted).abs() < 0.004, "{share}");
+    }
+
+    #[test]
+    fn eight_others_and_a_board_share_no_card() {
+        let tables = &*TABLES;
+        let hands = hands();
+        let all = Drawn::new(&vec![1.0; CLASSES], &hands);
+        let fifth = Drawn::new(&a_fifth_of_the_hands(), &hands);
+        for range in [&all, &fifth] {
+            let others = [range; 8];
+            let mut held = [(0, 0); 8];
+            let mut dealt = 0;
+            for number in 0..4_000 {
+                let Some(found) = deal(tables, &others, 3, number, &mut held) else {
+                    continue;
+                };
+                dealt += 1;
+                // Sixteen cards of the hands and five of the board, all
+                // different, and no hand with a card of the board.
+                assert_eq!(found.cards.count_ones(), 21);
+                let board = tables.board_cards[found.board];
+                let mut seen = board;
+                for (class, within) in held {
+                    let hand = tables.cards[within * CLASSES + class];
+                    assert_eq!(hand & seen, 0);
+                    assert_ne!(
+                        tables.strengths[(found.board * CHOICES + within) * CLASSES + class],
+                        0
+                    );
+                    seen |= hand;
+                }
+                assert_eq!(seen, found.cards);
+            }
+            assert!(dealt > 3_800, "{dealt}");
+        }
+    }
+
+    #[test]
+    fn a_class_counts_in_the_deals_that_leave_its_hand_free() {
+        // The share of a class is a mean over the deals in which its hand
+        // shares no card with the deal. The documentation of the model
+        // states how many deals that are.
+        let tables = &*TABLES;
+        let hands = hands();
+        let all = Drawn::new(&vec![1.0; CLASSES], &hands);
+        // All hands for the others: a hand of two cards avoids the 9, 15
+        // or 21 cards of a deal of three, six or nine players in 903, 666
+        // or 465 of 1,326 cases: 68, 50 and 35 percent.
+        for (players, free) in [(3_usize, 903.0), (6, 666.0), (9, 465.0)] {
+            let others = vec![&all; players - 1];
+            let (_, counted) = sums_of_one(tables, &others, 100_000, 0);
+            for count in counted {
+                let share = exact(count) / 100_000.0;
+                assert!((share - free / 1_326.0).abs() < 0.012, "{players}: {share}");
+            }
+            // With the default of 1,000 deals no class is far from it.
+            let (_, counted) = sums_of_one(tables, &others, 1_000, 0);
+            for count in counted {
+                let share = exact(count) / 1_000.0;
+                assert!((share - free / 1_326.0).abs() < 0.05, "{players}: {share}");
+            }
+        }
+
+        // Two others with ace-king suited hold two aces and two kings. One
+        // of the six hands of kings is left, and the board must not hold
+        // its cards: 1/6 times 43 * 42 / (48 * 47), which is 13.3 percent.
+        let suited = Drawn::new(&classes(&["AKs"]), &hands);
+        let others = [&suited, &suited];
+        let free = 43.0 * 42.0 / (48.0 * 47.0) / 6.0;
+        let (_, counted) = sums_of_one(tables, &others, 100_000, 0);
+        for name in ["KK", "AA"] {
+            let share = exact(counted[class(name)]) / 100_000.0;
+            assert!((share - free).abs() < 0.004, "{name}: {share}");
+        }
+        let (_, counted) = sums_of_one(tables, &others, 1_000, 0);
+        assert_eq!((counted[class("KK")], counted[class("AA")]), (128, 127));
+        // A class that the others do not block counts as often as the
+        // board allows: 80 percent.
+        assert_eq!(counted[class("QQ")], 788);
+
+        // Two others with aces or kings: 84 pairs of hands without a
+        // shared card. Aces and ace-king suited each have a hand left in
+        // 18 of them on average, and the board must fit: 17 percent.
+        let pairs = Drawn::new(&classes(&["AA", "KK"]), &hands);
+        let others = [&pairs, &pairs];
+        let free = 18.0 / 84.0 * 43.0 * 42.0 / (48.0 * 47.0);
+        let (_, counted) = sums_of_one(tables, &others, 100_000, 0);
+        for name in ["AA", "AKs"] {
+            let share = exact(counted[class(name)]) / 100_000.0;
+            assert!((share - free).abs() < 0.006, "{name}: {share}");
+        }
+        let (_, counted) = sums_of_one(tables, &others, 1_000, 0);
+        assert_eq!((counted[class("AA")], counted[class("AKs")]), (177, 159));
+
+        // Nine players, the others with a fifth of the hands: aces and
+        // ace-king suited count in 13 percent of the deals, and seven-two
+        // offsuit, which the others do not hold, in 44 percent.
+        let fifth = Drawn::new(&a_fifth_of_the_hands(), &hands);
+        let others = [&fifth; 8];
+        let (_, counted) = sums_of_one(tables, &others, 1_000, 0);
+        let found = ["AA", "AKs", "72o"].map(|name| counted[class(name)]);
+        assert_eq!(found, [126, 136, 436]);
+    }
+
+    #[test]
+    fn deals_of_many_players_with_narrow_ranges_are_left_out() {
+        // A deal whose hands still share a card after 128 draws is left
+        // out. The numbers are those in the documentation of the model:
+        // of 10,000 deals with the seed 0, for the number of players and
+        // the same range for each of the others.
+        let tables = &*TABLES;
+        let hands = hands();
+        // 290 hands, 76 hands (99+, ATs+, AKo, AQo) and 34 hands (QQ+,
+        // AKs, AKo).
+        let fifth = a_fifth_of_the_hands();
+        let narrow = classes(&[
+            "AA", "KK", "QQ", "JJ", "TT", "99", "AKs", "AQs", "AJs", "ATs", "AKo", "AQo",
+        ]);
+        let tight = classes(&["AA", "KK", "QQ", "AKs", "AKo"]);
+        let count = |range: &[f64]| -> f64 { range.iter().zip(&hands).map(|(w, h)| w * h).sum() };
+        assert_eq!(
+            (count(&fifth), count(&narrow), count(&tight)),
+            (290.0, 76.0, 34.0)
+        );
+        // For 3 players and more, in a row.
+        let documented: [(&[f64], &[u64]); 3] = [
+            (&fifth, &[0, 0, 0, 0, 0, 2, 295]),
+            (&narrow, &[0, 0, 0, 0, 253, 4_863, 9_027]),
+            (&tight, &[0, 0, 2, 5_216, 9_836, 10_000, 10_000]),
+        ];
+        for (range, by_players) in documented {
+            let drawn = Drawn::new(range, &hands);
+            for (players, &expected) in (3..).zip(by_players) {
+                let others = vec![&drawn; players - 1];
+                let left = left_out(tables, &others, 10_000);
+                assert_eq!(left, expected, "{players} players");
+                // A deal that is left out counts for no class and wins
+                // nothing: the sums are those of the deals that are left.
+                let (won, counted) = sums_of_one(tables, &others, 10_000, 0);
+                for (won, counted) in won.iter().zip(&counted) {
+                    assert!(*counted <= 10_000 - left);
+                    assert!(*won <= counted * u64::from(PARTS));
+                }
+                // A class that the others do not hold counts in a part of
+                // the deals that are left: in none if none is left.
+                let low = class("72o");
+                assert_eq!(counted[low] == 0, left == 10_000, "{players} players");
+                let share = shares_of_one(tables, &others, 10_000, 0)[low];
+                assert_eq!(share == 0.0, left == 10_000);
+            }
+        }
+    }
+
+    #[test]
+    fn six_players_share_a_pot_as_every_deal_says() {
+        // Five others with a few suited hands and a pair, who block each
+        // other and tie. The board must not hold a card of any of them.
+        let others: [&[(&str, f64)]; 5] = [
+            &[("AKs", 1.0)],
+            &[("AKs", 1.0), ("QJs", 0.5)],
+            &[("QJs", 1.0)],
+            &[("T9s", 1.0)],
+            &[("T9s", 1.0), ("22", 0.25)],
+        ];
+        let hands = hands();
+        let mut ranges = vec![vec![1.0; CLASSES]];
+        ranges.extend(others.iter().map(|other| range(other)));
+        let slices: Vec<&[f64]> = ranges.iter().map(Vec::as_slice).collect();
+        let found = shares(&slices, &hands, 200_000, 6);
+        for name in ["QQ", "KK", "AJo", "87s", "72o", "33", "AKs", "T9s"] {
+            let expected = listed(name, &others);
+            let share = found[0][class(name)];
+            assert!(
+                (share - expected).abs() < 0.008,
+                "{name}: {share} {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn deals_that_are_left_out_do_not_move_the_shares() {
+        // Four others with aces or kings. Only two of them can hold aces
+        // and two kings, so one draw in a hundred fits, and about a
+        // quarter of the deals are left out after 128 draws. The shares of
+        // the deals that are left are those of every deal.
+        let others: [&[(&str, f64)]; 4] = [&[("AA", 1.0), ("KK", 1.0)]; 4];
+        let tables = &*TABLES;
+        let hands = hands();
+        let drawn = Drawn::new(&range(others[0]), &hands);
+        let left = left_out(tables, &[&drawn; 4], 10_000);
+        assert_eq!(left, 2_645);
+        let mut ranges = vec![vec![1.0; CLASSES]];
+        ranges.extend(others.iter().map(|other| range(other)));
+        let slices: Vec<&[f64]> = ranges.iter().map(Vec::as_slice).collect();
+        let found = shares(&slices, &hands, 200_000, 0);
+        for name in ["QQ", "JJ", "T9s", "72o", "22", "QJo"] {
+            let expected = listed(name, &others);
+            let share = found[0][class(name)];
+            assert!(
+                (share - expected).abs() < 0.008,
+                "{name}: {share} {expected}"
+            );
+        }
+        // The others hold every ace and every king.
+        assert_eq!(found[0][class("AKs")], 0.0);
+        assert_eq!(found[0][class("A5s")], 0.0);
     }
 
     #[test]

@@ -300,6 +300,23 @@ fn the_settings_of_the_sample_are_checked() {
         .with_samples(EquityModel::DEFAULT_SAMPLES - 1)
         .unwrap();
     assert_ne!(fewer.values(&three).unwrap(), values);
+    // All 64 bits of a seed count.
+    let seeded = |seed: u64| model.clone().with_seed(seed).values(&three).unwrap();
+    assert_ne!(seeded(1 << 32), values);
+    assert_ne!(seeded(1 << 63), values);
+    assert_ne!(seeded((1 << 32) + 1), seeded(1));
+    assert_ne!(seeded(u64::MAX), seeded(u64::from(u32::MAX)));
+    // So does every deal of a large number of deals: 150,000 deals are
+    // not the first 100,000, and both are close to a longer sample.
+    let sampled = |samples: u32| {
+        let model = model.clone().with_samples(samples).unwrap();
+        model.values(&three).unwrap()
+    };
+    let (large, larger) = (sampled(100_000), sampled(150_000));
+    assert_ne!(large, larger);
+    let aces = |values: &reisko_values::EdgeValues| value(values, 0, "AA") / 100.0;
+    let long = aces(&sampled(600_000));
+    assert!((aces(&large) - long).abs() < 0.01 && (aces(&larger) - long).abs() < 0.01);
 
     // One deal per player: every class wins the pot, an equal part of it
     // or nothing in that deal, and the class with the best hand wins it.
@@ -533,6 +550,227 @@ proptest! {
 }
 
 #[test]
+fn weights_far_below_the_largest_count_as_they_are() {
+    // The ranges of a solver hold weights over many orders of magnitude.
+    // Here the largest weight of a range belongs to one pair, and most of
+    // the weight of the range to classes with 0.03 of it. Other classes
+    // have a thousandth and a millionth of it.
+    let spread = |top: &str, weights: [f64; 3]| -> Vec<f64> {
+        HandClass::all()
+            .iter()
+            .map(|class| {
+                if class.to_string() == top {
+                    1.0
+                } else {
+                    // The weights of an offsuit hand, of a pair and of a
+                    // suited hand, in this order.
+                    weights[usize::from(class.row() <= class.col())
+                        + usize::from(class.row() < class.col())]
+                }
+            })
+            .collect()
+    };
+    // The first of the others holds aces or, with 0.03, a suited hand. The
+    // second holds kings or, with 0.03, an offsuit hand.
+    let ranges = [
+        vec![1.0; CLASSES],
+        spread("AA", [1e-6, 1e-3, 0.03]),
+        spread("KK", [0.03, 1e-6, 1e-3]),
+    ];
+    let slices = [&ranges[0][..], &ranges[1][..], &ranges[2][..]];
+    let edge = Edge::new(1.0, 0.0, &slices).unwrap();
+    let model = EquityModel::new().with_samples(100_000).unwrap();
+    let values = model.values(&edge).unwrap();
+    for name in ["QQ", "JJ", "AKs", "T9s", "72o"] {
+        let (expected, error) = reference(name, &slices[1..], 200_000, 31);
+        let found = value(&values, 0, name);
+        assert!(error < 0.0012, "{error}");
+        assert!(
+            (found - expected).abs() < 0.015,
+            "{name}: {found} and {expected}"
+        );
+    }
+    // Queens are far from what they would win against aces and kings
+    // alone, which is what is left without the small weights.
+    let alone = [
+        ranges[0].clone(),
+        range(&[("AA", 1.0)]),
+        range(&[("KK", 1.0)]),
+    ];
+    let edge_alone = Edge::new(1.0, 0.0, &[&alone[0], &alone[1], &alone[2]]).unwrap();
+    let without = model.values(&edge_alone).unwrap();
+    assert!(value(&values, 0, "QQ") > value(&without, 0, "QQ") + 0.15);
+
+    // The scale of the ranges does not matter, also where every weight is
+    // far below one: with a power of two not in one bit, and with another
+    // factor not beyond the rounding of a weight.
+    for (scale, same_bits) in [(1.0 / 1_099_511_627_776.0, true), (1e-12, false)] {
+        let scaled: Vec<Vec<f64>> = ranges
+            .iter()
+            .map(|range| range.iter().map(|weight| weight * scale).collect())
+            .collect();
+        let edge = Edge::new(1.0, 0.0, &[&scaled[0], &scaled[1], &scaled[2]]).unwrap();
+        let found = model.values(&edge).unwrap();
+        if same_bits {
+            assert_eq!(found, values);
+        }
+        for player in 0..3 {
+            let apart = distance(
+                found.player(player).unwrap(),
+                values.player(player).unwrap(),
+            );
+            assert!(apart.1 < 1e-3, "{scale}: {apart:?}");
+        }
+    }
+}
+
+#[test]
+fn a_class_that_the_others_block_has_a_larger_error() {
+    // Two others with ace-king suited hold two aces and two kings. Kings
+    // and aces of the first player count in 13 percent of the deals only,
+    // so their shares have a larger error than the 0.019 of ranges that
+    // block nothing. The numbers are those in the documentation of the
+    // model: the largest distance from the reference over the seeds 0 to
+    // 15 with the default number of deals, and the distance with 200,000
+    // deals, which the fixed list of boards leaves.
+    let all = vec![1.0; CLASSES];
+    let suited = range(&[("AKs", 1.0)]);
+    let pairs = range(&[("AA", 1.0), ("KK", 1.0)]);
+    let cases: [(&[f64], &str, f64, f64); 4] = [
+        (&suited, "KK", 0.132, 0.017),
+        (&suited, "AA", 0.073, 0.018),
+        (&pairs, "AKs", 0.068, 0.008),
+        (&pairs, "AA", 0.057, 0.000),
+    ];
+    for (other, name, largest, left) in cases {
+        let slices = [&all[..], other, other];
+        let edge = Edge::new(1.0, 0.0, &slices).unwrap();
+        let (expected, error) = reference(name, &slices[1..], 200_000, 21);
+        assert!(error < 0.0012, "{error}");
+        let apart = |model: EquityModel| {
+            let values = model.values(&edge).unwrap();
+            (value(&values, 0, name) - expected).abs()
+        };
+        let found = (0..16)
+            .map(|seed| apart(EquityModel::new().with_seed(seed)))
+            .fold(0.0, f64::max);
+        assert!((found - largest).abs() < 0.001, "{name}: {found}");
+        let many = apart(EquityModel::new().with_samples(200_000).unwrap());
+        assert!((many - left).abs() < 0.001, "{name}: {many}");
+    }
+}
+
+/// Returns the mean share of the pot of the first player of an edge with
+/// all hands in every range: the mean over the 1,326 hands. A model that
+/// cannot value the edge gives no number.
+fn mean_share(players: usize, model: &EquityModel) -> f64 {
+    let all = vec![1.0; CLASSES];
+    let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
+    let Ok(values) = Edge::new(1.0, 0.0, &ranges).and_then(|edge| model.values(&edge)) else {
+        return f64::NAN;
+    };
+    let shares = values.player(0).unwrap_or(&[]);
+    let hands = |class: &HandClass| f64::from(u8::try_from(class.combo_count()).unwrap_or(0));
+    let classes = HandClass::all();
+    let paid: f64 = shares
+        .iter()
+        .zip(&classes)
+        .map(|(share, class)| share * hands(class))
+        .sum();
+    paid / 1_326.0
+}
+
+/// Returns the root mean square and the largest size of some numbers.
+fn spread_of(numbers: &[f64]) -> (f64, f64) {
+    let count = f64::from(u32::try_from(numbers.len()).unwrap_or(1));
+    let squares: f64 = numbers.iter().map(|number| number * number).sum();
+    let largest = numbers
+        .iter()
+        .fold(0.0_f64, |most, number| most.max(number.abs()));
+    ((squares / count).sqrt(), largest)
+}
+
+#[test]
+fn the_shares_of_an_edge_sum_to_the_pot_within_the_documented_error() {
+    // All hands in every range, the default number of deals and the seeds
+    // 0 to 15. All players are sampled with the same numbers, so with
+    // equal ranges they get the same values, and the error of one is the
+    // error of all. The numbers are those in the documentation of the
+    // model: the root mean square and the largest size of what the
+    // players are paid on average less the pot, as a share of the pot.
+    let documented = [
+        (3, 0.0268, 0.0577),
+        (4, 0.0230, 0.0431),
+        (6, 0.0242, 0.0499),
+        (9, 0.0294, 0.0770),
+    ];
+    for (players, root, largest) in documented {
+        let count = f64::from(u8::try_from(players).unwrap());
+        let apart: Vec<f64> = (0..16)
+            .map(|seed| count * mean_share(players, &EquityModel::new().with_seed(seed)) - 1.0)
+            .collect();
+        let found = spread_of(&apart);
+        assert!((found.0 - root).abs() < 0.0005, "{players}: {found:?}");
+        assert!((found.1 - largest).abs() < 0.0005, "{players}: {found:?}");
+        // The players are paid too much as often as too little.
+        let mean = apart.iter().sum::<f64>() / 16.0;
+        assert!(mean.abs() < 0.01, "{players}: {mean}");
+    }
+    // With a seed of its own for every player the errors of the players
+    // would not add up: the sum is then about half as far from the pot.
+    for (players, root) in [(3_u64, 0.0145), (6, 0.0111)] {
+        let count = usize::try_from(players).unwrap();
+        let apart: Vec<f64> = (0..16)
+            .map(|group| {
+                let paid: f64 = (0..players)
+                    .map(|player| EquityModel::new().with_seed(group * players + player))
+                    .map(|model| mean_share(count, &model))
+                    .sum();
+                paid - 1.0
+            })
+            .collect();
+        let found = spread_of(&apart);
+        assert!((found.0 - root).abs() < 0.0005, "{players}: {found:?}");
+    }
+}
+
+#[test]
+fn a_small_change_of_a_range_changes_few_deals() {
+    // Every deal has its own sequence of numbers, so a small change of a
+    // range changes few deals. All hands for three and for six players,
+    // and one class of the second player with a lower weight: at 0.999 no
+    // value of the first player changes, and at 0.99 no share moves by
+    // more than 0.006, a third of its sampling error.
+    let all = vec![1.0; CLASSES];
+    for players in [3, 6] {
+        let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
+        let before = EquityModel::new()
+            .values(&Edge::new(1.0, 0.0, &ranges).unwrap())
+            .unwrap();
+        let mut moved = 0;
+        for name in ["AA", "T9s", "72o"] {
+            let after = |weight: f64| {
+                let mut changed = all.clone();
+                changed[class_index(class(name))] = weight;
+                let mut ranges = ranges.clone();
+                ranges[1] = &changed;
+                let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
+                let values = EquityModel::new().values(&edge).unwrap();
+                distance(values.player(0).unwrap(), before.player(0).unwrap())
+            };
+            assert_eq!(after(0.999).1.to_bits(), 0.0_f64.to_bits(), "{name}");
+            let apart = after(0.99).1;
+            assert!(apart < 0.006, "{players} {name}: {apart}");
+            moved += u32::from(apart > 0.0);
+            // A weight of 0 is a large change, and it changes the values.
+            assert!(after(0.0).1 > 0.006, "{players} {name}");
+        }
+        // The change of a hundredth is seen: a deal or more is different.
+        assert!(moved > 0, "{players}");
+    }
+}
+
+#[test]
 fn the_values_of_a_multiway_flop_are_the_same_bits_on_every_platform() {
     // Three players with a few classes each. The model samples deals with
     // a generator of its own and counts in whole numbers, and it divides
@@ -705,23 +943,62 @@ fn more_deals_come_closer_to_many_deals() {
     }
 }
 
+/// A row of the table of the sampling error: the number of deals per
+/// player, and the mean and the largest distance of a share from the
+/// reference.
+type ErrorRow = (u32, f64, f64);
+
 #[test]
 #[ignore = "samples 100,000 deals for every class of 3, 6 and 9 players: minutes"]
 fn the_error_of_every_class_is_as_the_documentation_says() {
     // All hands in every range. Every class of the first player from the
     // model, against 100,000 deals of the equity calculation of
     // `reisko-eval`, whose standard error is below 0.0016. The numbers
-    // are the table in the documentation of the model. For each number of
-    // players: the mean and the largest distance over the 169 classes and
-    // the seeds 0 to 7 with the default number of deals, and the same two
-    // numbers for 256,000 deals with the seed 0.
+    // are the table of the sampling error in decision record 0027, and
+    // the rows of 1,000 and of 256,000 deals are the table in the
+    // documentation of the model. For each number of players and of
+    // deals: the mean and the largest distance over the 169 classes and
+    // the seeds 0 to 7. The row of 256,000 deals has the seed 0 only.
     let all = vec![1.0; CLASSES];
-    let documented = [
-        (3, [0.0141, 0.0618, 0.0041, 0.0149]),
-        (6, [0.0133, 0.0592, 0.0032, 0.0123]),
-        (9, [0.0135, 0.0692, 0.0027, 0.0100]),
+    let documented: [(usize, [ErrorRow; 7]); 3] = [
+        (
+            3,
+            [
+                (250, 0.0278, 0.1209),
+                (500, 0.0189, 0.0870),
+                (1_000, 0.0141, 0.0618),
+                (2_000, 0.0098, 0.0398),
+                (4_000, 0.0073, 0.0275),
+                (16_000, 0.0051, 0.0290),
+                (256_000, 0.0041, 0.0149),
+            ],
+        ),
+        (
+            6,
+            [
+                (250, 0.0268, 0.1121),
+                (500, 0.0200, 0.0980),
+                (1_000, 0.0133, 0.0592),
+                (2_000, 0.0098, 0.0460),
+                (4_000, 0.0073, 0.0339),
+                (16_000, 0.0045, 0.0212),
+                (256_000, 0.0032, 0.0123),
+            ],
+        ),
+        (
+            9,
+            [
+                (250, 0.0264, 0.1272),
+                (500, 0.0201, 0.1010),
+                (1_000, 0.0135, 0.0692),
+                (2_000, 0.0100, 0.0459),
+                (4_000, 0.0072, 0.0311),
+                (16_000, 0.0043, 0.0198),
+                (256_000, 0.0027, 0.0100),
+            ],
+        ),
     ];
-    let found = documented.map(|(players, _)| {
+    let found = documented.map(|(players, rows)| {
         let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
         let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
         let expected: Vec<f64> = HandClass::all()
@@ -732,25 +1009,32 @@ fn the_error_of_every_class_is_as_the_documentation_says() {
                 reference(&class.to_string(), &ranges[1..], 100_000, seed).0
             })
             .collect();
-        let (mut mean, mut largest) = (0.0, 0.0_f64);
-        for seed in 0..8 {
-            let values = EquityModel::new().with_seed(seed).values(&edge).unwrap();
-            let apart = distance(values.player(0).unwrap(), &expected);
-            mean += apart.0 / 8.0;
-            largest = largest.max(apart.1);
-        }
-        let many = EquityModel::new().with_samples(256_000).unwrap();
-        let many = many.values(&edge).unwrap();
-        let many = distance(many.player(0).unwrap(), &expected);
-        [mean, largest, many.0, many.1]
+        rows.map(|(deals, _, _)| {
+            let seeds = if deals > 100_000 { 1 } else { 8 };
+            let (mut mean, mut largest) = (0.0, 0.0_f64);
+            for seed in 0..seeds {
+                let model = EquityModel::new().with_samples(deals).unwrap();
+                let values = model.with_seed(seed).values(&edge).unwrap();
+                let apart = distance(values.player(0).unwrap(), &expected);
+                mean += apart.0;
+                largest = largest.max(apart.1);
+            }
+            (mean / f64::from(u8::try_from(seeds).unwrap()), largest)
+        })
     });
-    for ((players, stated), measured) in documented.into_iter().zip(found) {
-        for (stated, measured) in stated.into_iter().zip(measured) {
-            let close = (stated - measured).abs() < 0.0005;
-            assert!(close, "{players} players: {measured} of {found:?}");
+    for ((players, rows), measured) in documented.into_iter().zip(found) {
+        for ((deals, mean, largest), measured) in rows.into_iter().zip(measured) {
+            let close = (measured.0 - mean).abs() < 0.0005 && (measured.1 - largest).abs() < 0.0005;
+            assert!(
+                close,
+                "{players} players, {deals} deals: {measured:?} of {found:?}"
+            );
         }
-        assert!(measured[0] < DOCUMENTED_MEAN && measured[1] < DOCUMENTED_BOUND);
-        // Many deals come closer, down to what the list of boards allows.
-        assert!(measured[2] < 0.5 * measured[0] && measured[3] < 0.5 * measured[1]);
+        // The default number of deals is within the bounds that the test
+        // of every change holds, and many deals come closer, down to what
+        // the list of boards allows.
+        let (default, many) = (measured[2], measured[6]);
+        assert!(default.0 < DOCUMENTED_MEAN && default.1 < DOCUMENTED_BOUND);
+        assert!(many.0 < 0.5 * default.0 && many.1 < 0.5 * default.1);
     }
 }
