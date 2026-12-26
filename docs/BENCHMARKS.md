@@ -1285,12 +1285,16 @@ the boards: 4,096 boards with the strength of every hand, 17 MB. It took
 Solves with `reisko solve preflop` before and after, in turn, on 2026-12-26.
 The CPU time is the user time of the command. The machine ran other work
 the whole time, and the tests of this change ran next to some of the
-solves, so the times are upper bounds and not clean measurements.
+solves, so the times are upper bounds and not clean measurements. The
+solves of three and of six players also wrote their result with `--json`,
+which is 1 MB to 430 MB of text and part of the time.
 
 ```sh
 reisko solve preflop --players 3 --stack 10000
 reisko solve preflop --players 3 --stack 10000 --max-iterations 1000
 reisko solve preflop --players 6 --stack 2000 --threads 4
+reisko solve preflop --players 9 --stack 1500 --deals 10000 --max-iterations 30 --threads 4
+reisko solve preflop --players 6 --stack 10000 --max-iterations 100 --threads 4
 ```
 
 | Solve | Nodes and flops | Before | After | Load average |
@@ -1298,6 +1302,8 @@ reisko solve preflop --players 6 --stack 2000 --threads 4
 | Three players, 100 big blinds, one thread | 223 and 28 | 270 iterations to the target: 7.2 s of CPU, 8.3 s by the clock | 300 iterations, the limit: 9.9 s of CPU, 12.2 s by the clock | 11 to 12 |
 | The same with a limit of 1,000 iterations | | | 570 iterations to the target: 16.8 s of CPU, 18.9 s by the clock | 10 |
 | Six players, 20 big blinds, four threads | 14,135 and 765 | 300 iterations, the limit: 314 s of CPU, 5.8 minutes by the clock | 300 iterations, the limit: 490 s of CPU, 10.0 minutes by the clock | 12 to 17 |
+| Nine players, 15 big blinds, 10,000 deals, four threads | 295,135 and 6,180 | 30 iterations: 356 s of CPU, 3.1 minutes by the clock | 30 iterations: 510 s of CPU, 4.4 minutes by the clock | 9 to 12 |
+| Six players, 100 big blinds, four threads | 82,247 and 4,828 | 100 iterations: 896 s of CPU, 13.7 minutes by the clock | 100 iterations: 1,213 s of CPU, 14.8 minutes by the clock | 9 to 14 |
 
 An iteration of three players took 27 ms of CPU before and takes 33 ms.
 The solve of six players at 20 big blinds takes 1.56 times the CPU time.
@@ -1305,6 +1311,13 @@ The largest gain of a seat from deviating after the solve of three players
 was 0.0098 big blinds before, with the target reached, and is 0.0124 at
 the limit of 300 iterations and 0.0100 after 570. After the solve of six
 players at 20 big blinds it was 0.0285 and is 0.0305.
+
+The solve of nine players takes 1.43 times the CPU time, and the solve of
+six players at 100 big blinds 1.35 times. With six players at 100 big
+blinds the largest gain after 100 iterations was 0.127 big blinds with the
+product and is 0.135 with the sample. Neither is near the target of 0.01,
+and the change does not bring this solve closer to it. With nine players
+the largest gain after 30 iterations was 0.891 big blinds and is 0.897.
 
 The cost of the model does not fall with the deals of the solver. The
 benchmark `multiway` of `reisko-preflop` has few deals, 2,000 for three

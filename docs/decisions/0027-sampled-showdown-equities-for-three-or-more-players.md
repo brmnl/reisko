@@ -211,6 +211,9 @@ have the commands and the load averages.
   blinds: an iteration took 27 ms of CPU and takes 33 ms. Six players at
   20 big blinds: 300 iterations took 314 s of CPU and take 490 s, a factor
   of 1.56.
+  Six players at 100 big blinds: 100 iterations took 896 s of CPU and take
+  1,213 s, a factor of 1.35. Nine players at 15 big blinds with 10,000
+  deals: 30 iterations took 356 s of CPU and take 510 s, a factor of 1.43.
 - **A solve with few deals.** The cost of the model does not fall with the
   deals of the solver. The benchmark of six players with 500 deals took
   5.1 s and takes 20.2 s.
@@ -259,6 +262,9 @@ shares of all 1,326 hands.
   before. With the default limit of 300 it stops at 0.0124. More deals of
   the model do not change that: with 16,000 deals per player the largest
   gain after 300 iterations was 0.010 to 0.012 for three seeds.
+- Six players at 100 big blinds do not come closer to their target. The
+  largest gain of a seat after 100 iterations was 0.127 big blinds and is
+  0.135.
 
 ### Stored results
 
