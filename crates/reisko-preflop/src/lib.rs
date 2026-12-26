@@ -16,8 +16,11 @@
 //! Both solvers value the final stacks as chips or, for a tournament, as
 //! prize equity under the Independent Chip Model.
 //!
-//! The crate is pure: it does no I/O, uses no randomness and has no global
-//! state. The same configuration always gives the same tree.
+//! The crate is pure: it does no I/O and has no global state. Its only
+//! randomness is seeded: the sample of deals of [`solve_multiway`], and
+//! what a source of position values samples. The same configuration always
+//! gives the same tree, and the same tree, source and options the same
+//! solution.
 //!
 //! # Examples
 //!

@@ -102,7 +102,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Works on the 169 starting-hand classes, with card-removal effects accounted for.
 - Leaf values when the flop is reached:
   - Heads-up flops: values from stored postflop solutions (the library, §8), averaged over all 1,755 flops weighted by frequency. Because those solutions depend on the preflop ranges, preflop and postflop are iterated until the ranges stop changing. A round may use a sample of the flops, and the result then states the sampling error ([decision record 0022](decisions/0022-iteration-of-preflop-and-postflop.md)).
-  - Flops seen by three or more players: a documented, deliberately simple estimate (showdown equity with stated adjustments), clearly labeled as a model.
+  - Flops seen by three or more players: a documented, deliberately simple estimate (showdown equity with stated adjustments), clearly labeled as a model. The showdown equity of three or more players is sampled with a seed, and the documentation states the sampling error ([decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)).
 - Output per decision point: action frequencies and values per hand class, plus the measured exploitability within the model and a label stating which leaves were solved and which were modeled.
 - Tournaments: preflop at deeper stacks with ICM, the chip values at the leaves converted to prize equity, labeled as such.
 - Short stacks hand over to the push/fold solver where all-in or fold is the whole game.
@@ -191,7 +191,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 ## 13. Position values
 
 - One interface answers "what is this position worth for each hand" at the edge of the part being solved. The preflop solver, live subgame solving and depth-limited solves all use it.
-- Implementations shipped: values from a stored library, and a documented simple estimate (showdown equity with stated adjustments).
+- Implementations shipped: values from a stored library, and a documented simple estimate (showdown equity with stated adjustments): exact for two players, and sampled with a seed and a stated error for three or more.
 - An optional implementation based on a trained neural network can be added later as a separate crate behind a feature flag, without changing the solvers. It is not part of the core and is never required.
 
 ## 14. Responsible use
@@ -301,7 +301,7 @@ The targets for postflop subgames refer to a reference game and to reference har
 | `reisko-job` | Description of a library job: situation, betting tree and flops, as stored in the manifest of a pack; the solve of one flop of a job into the blocks of a pack | `reisko-cards`, `reisko-ranges`, `reisko-tree`, `reisko-cfr`, `reisko-postflop`, `reisko-store` |
 | `reisko-store` | Storage format: writer, manifest, compression | `reisko-tree`, `reisko-cards` |
 | `reisko-reader` | Minimal lookup crate for applications | `reisko-store` format only |
-| `reisko-values` | The position-value interface and its estimate implementation. The implementation from a library is in `reisko-study` | `reisko-ranges`, `reisko-pushfold` |
+| `reisko-values` | The position-value interface and its estimate implementation. The implementation from a library is in `reisko-study` | `reisko-cards`, `reisko-eval`, `reisko-ranges`, `reisko-pushfold` |
 | `reisko-study` | Evaluation of decisions, spot sampler, range views, reports across flops, node locking | `reisko-reader`, `reisko-store`, `reisko-job`, `reisko-values`, `reisko-postflop`, `reisko-cfr`, `reisko-tree`, `reisko-ranges`, `reisko-eval`, `reisko-cards` |
 | `reisko-player` | Strategy player, bet-size translation, style profiles, rules for pots without a solution | `reisko-study`, `reisko-preflop`, `reisko-values`, `reisko-ranges`, `reisko-tree`, `reisko-eval`, `reisko-cards` |
 | `reisko-cli` | Command-line tools (installs the `reisko` command): solve, generate library, inspect, verify, benchmark | all |

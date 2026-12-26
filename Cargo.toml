@@ -79,3 +79,6 @@ opt-level = 3
 
 [profile.dev.package.reisko-pushfold]
 opt-level = 3
+
+[profile.dev.package.reisko-values]
+opt-level = 3

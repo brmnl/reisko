@@ -825,3 +825,60 @@ fn options_and_limits_are_checked() -> TestResult {
     }
     Ok(())
 }
+
+/// Returns how far the first decisions of two solutions are apart: the
+/// mean distance of the frequencies of an action over the 1,326 hands and
+/// the actions.
+fn first_decisions_apart(one: &MultiwaySolution, other: &MultiwaySolution) -> Option<f64> {
+    let (one, other) = (one.decision(0)?, other.decision(0)?);
+    let classes = HandClass::all();
+    let (mut sum, mut hands) = (0.0, 0.0);
+    for action in 0..one.actions().len() {
+        let pairs = one
+            .frequencies(action)?
+            .iter()
+            .zip(other.frequencies(action)?);
+        for ((first, second), class) in pairs.zip(&classes) {
+            let count = f64::from(u8::try_from(class.combo_count()).ok()?);
+            sum += count * (first - second).abs();
+            hands += count;
+        }
+    }
+    Some(sum / hands)
+}
+
+#[test]
+#[ignore = "five solves of three players at 100 big blinds: minutes"]
+fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> TestResult {
+    // Three players at 100 big blinds with the default options of the
+    // solver and of the model. The flops of three players are valued by
+    // sampled showdown equities, so the solution depends on two samples:
+    // the 50,000 deals of the solver and the deals of the model. Each gets
+    // three seeds, and the first decisions of the solutions are compared.
+    let tree = PreflopTree::build(&table(&[10_000; 3])?)?;
+    let solve = |model_seed: u64, deal_seed: u64| {
+        let model = EquityModel::new().with_seed(model_seed);
+        let options = MultiwayOptions::new().with_seed(deal_seed).with_threads(4);
+        solve_multiway(&tree, &model, &options)
+    };
+    let mean = |solutions: [&MultiwaySolution; 3]| -> Option<f64> {
+        let [first, second, third] = solutions;
+        let apart = [
+            first_decisions_apart(first, second)?,
+            first_decisions_apart(first, third)?,
+            first_decisions_apart(second, third)?,
+        ];
+        Some(apart.iter().sum::<f64>() / 3.0)
+    };
+    let base = solve(0, 0)?;
+    let (model_one, model_two) = (solve(1, 0)?, solve(2, 0)?);
+    let (deals_one, deals_two) = (solve(0, 1)?, solve(0, 2)?);
+    let by_model = mean([&base, &model_one, &model_two]).ok_or("a first decision")?;
+    let by_deals = mean([&base, &deals_one, &deals_two]).ok_or("a first decision")?;
+    // The numbers of the decision record on the sampled model: the seed
+    // of the model moves a frequency of the first decision by about 0.01
+    // on average, and the seed of the deals by more than twice as much.
+    assert!(by_model < 0.015, "{by_model} {by_deals}");
+    assert!(by_model < 0.5 * by_deals, "{by_model} {by_deals}");
+    Ok(())
+}

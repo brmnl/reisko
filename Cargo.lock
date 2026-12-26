@@ -644,6 +644,7 @@ dependencies = [
 name = "reisko-values"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "proptest",
  "reisko-cards",
  "reisko-eval",
