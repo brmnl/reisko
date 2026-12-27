@@ -286,6 +286,11 @@ impl MultiwaySolution {
 ///   to it. The seats are given in the order in which they act after the
 ///   flop. The source must cover flops of three or more players if the tree
 ///   has them, as the equity model of `reisko-values` does.
+/// - Every flop is asked with the number of players of the tree as the
+///   game of its edge, also a flop of fewer players after a fold. A source
+///   can then value all flops of a game by one rule. The equity model does:
+///   in a game of three or more players it moves the showdown shares of
+///   every flop along its line.
 /// - With unequal stacks the pot is cut into a main pot and side pots. Each
 ///   of them is settled or valued on its own, among the seats that can win
 ///   it. At a flop this ignores that the seats play for all pots at once.
@@ -1011,7 +1016,11 @@ impl<'a> Model<'a> {
                 .iter()
                 .map(|&seat| f64::from(config.stacks()[seat]) - self.paid(node, seat))
                 .fold(f64::INFINITY, f64::min);
-            let edge = Edge::new(layer.amount, behind.max(0.0), &ranges)?;
+            // The source hears how many players the game has. The takers
+            // of a pot can be fewer, and a model may value a pot by its
+            // game.
+            let edge =
+                Edge::new(layer.amount, behind.max(0.0), &ranges)?.in_game_of(config.players())?;
             let values = self.values.values(&edge)?.checked()?;
             // A flop with a part from a model is a modeled flop.
             *kind = match (*kind, values.kind()) {

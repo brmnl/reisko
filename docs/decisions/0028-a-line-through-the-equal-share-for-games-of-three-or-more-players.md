@@ -1,0 +1,425 @@
+---
+status: accepted
+date: 2026-12-26
+---
+
+# Flops of a game of three or more players are valued along a line through the equal share
+
+## Context and problem statement
+
+Since decision record 0027 the equity model gives every hand class of a
+flop of three or more players its sampled showdown share. A hand gets its
+whole share, as if it saw five cards for the price of a call. Three players
+at 100 big blinds with the default options: after a raise of the button and
+a call of the small blind, the big blind folded 3.0 percent of its hands.
+Six players at 20 big blinds: 4.8 percent
+([issue 216](https://github.com/brmnl/reisko/issues/216)).
+
+A flop of two players inside such a game had the same defect. It was
+valued with exact equities: with three players the big blind folded 0.0
+percent of its hands to a raise of the button after a fold of the small
+blind.
+
+The project has no solver for three or more players after the flop, and
+the PRD excludes one. So an adjustment is a model, and it can be fitted to
+solutions of two players only.
+
+The maintainer decided the frame after a proposal with measured data:
+
+- The form is a line in the showdown share through the equal share of the
+  pot, with a slope of 0.5.
+- A position shift of 0.05 of the pot moves value from the first seat to
+  the last.
+- Both fade with a short stack behind.
+- Every flop of a game of three or more players is valued this way, also a
+  flop of two players inside such a game. A plain solve of two players
+  keeps every bit. It has an issue of its own, issue 218.
+
+This record fixes what the frame left open: where a source of values
+learns the game of an edge, how the line meets the position edge of two
+players, what the command states, and what was measured.
+
+### What solved flops of two players say
+
+Measured once, on 2026-12-26 on the Intel N95 of the benchmarks, with
+programs that are not in the repository. The tree cannot repeat the tables
+of this section. The test of "The reference in the tree" below repeats a
+part of the measurement.
+
+- The jobs have the ranges of the example job of `docs/CLI.md`, the big
+  blind against a raise of the button, and every other hand class at the
+  weight 0.0001, so that a pack values all 169 classes. The pot is 550
+  chips.
+- The tree has one bet size on every street, 50, 75 and 75 percent of the
+  pot, no raise and no all-in size. One job has one raise on every street.
+- Every flop was solved to 1 percent of the pot. The flops are a seeded
+  sample of 12 or 36 of the 1,755 flops.
+- The same job without any bet gives the showdown share of every class on
+  the same flops.
+
+`s` is the showdown share of a class and `y` its solved value divided by
+the pot. The errors are those of leaving out one flop at a time.
+
+The mean of `y` divided by the mean of `s`, over the classes of a range:
+
+| Ranges | Stack in pots | Tree | Flops | Out of position | In position |
+|---|---|---|---|---|---|
+| Caller out of position | 0.30 | no raises | 12 | 0.987 | 1.030 |
+| Caller out of position | 1.00 | no raises | 36 | 0.898 | 1.098 |
+| Caller out of position | 3.18 | no raises | 12 | 0.856 | 1.164 |
+| Caller out of position | 17.73 | no raises | 36 | 0.799 | 1.192 |
+| Caller out of position | 17.73 | one raise | 12 | 0.894 | 1.122 |
+| Raiser out of position | 17.73 | no raises | 36 | 0.902 | 1.102 |
+
+The errors of these ratios are 0.003 to 0.014.
+
+A line `y = s + k * (s - 1/2) + p` fitted to all 169 classes, each with
+the number of its hands:
+
+| Ranges | Stack in pots | Flops | k and p out of position | k and p in position |
+|---|---|---|---|---|
+| Caller out of position | 1.00 | 36 | 0.40 and -0.018 | 0.36 and +0.060 |
+| Caller out of position | 17.73 | 36 | 0.55 and -0.047 | 0.42 and +0.107 |
+| Raiser out of position | 17.73 | 36 | 0.54 and -0.033 | 0.62 and +0.100 |
+
+The errors of `k` are 0.03 to 0.08. Over the classes of a range alone, `k`
+was between 0.09 and 1.02, and `p` was 0.041 to 0.096 in size, negative
+out of position and positive in position.
+
+The mean distance between a fit and `y`, in pots, over the classes of a
+range with 36 flops at a stack of 17.73 pots, caller out of position:
+
+| Fit | Out of position | In position |
+|---|---|---|
+| No adjustment | 0.107 | 0.112 |
+| One factor | 0.058 | 0.073 |
+| The line | 0.059 | 0.077 |
+| A factor for each of five shapes of a class | 0.047 | 0.051 |
+
+- Position is the largest effect. It does not depend on who raised.
+- The slope is positive over all classes. Within a range it is not stable.
+- The shape of a class, suited, connected or a pair, explains more than
+  the line.
+- With 12 flops the slope was too high: 0.79 and 0.55 where 36 flops gave
+  0.55 and 0.42.
+- With one raise on every street, on the same 12 flops, the slope and the
+  shift were about a third smaller than without raises.
+- On the same 12 flops the slope over all classes was 0.48 with 0.30 pots
+  behind, 0.52 to 0.60 with 1.00, and 0.55 to 0.79 with 17.73. The shift
+  of the classes of a range was 0.005, 0.04 and 0.08.
+- No fit is close. The best leave 0.03 to 0.08 of the pot.
+
+## Considered options
+
+For the form, before the maintainer decided:
+
+- A factor for every position and number of players. The form that pays
+  out the pot is the position edge of two players for any number: every
+  player but the last keeps a part of its share, and the last gets the
+  rest.
+- A line in the showdown share through the equal share of the pot, with a
+  shift by position.
+- A factor by the shape of the hand class, fitted to the solved flops of
+  two players.
+- No adjustment, and a documentation of the error.
+
+For where the game of an edge is known:
+
+- The solver changes the values that a source returns for a flop of its
+  game.
+- The model gets a setting "this model values a game of three or more
+  players", and whoever builds the model for a solve sets it.
+- The edge states the number of players of its game, and the solver fills
+  it in.
+
+For the position edge of two players in a game of three or more:
+
+- The line replaces it there.
+- The position edge is applied first and the line second.
+
+For the command:
+
+- Options for the slope and the shift, and fields in the settings of a
+  result for three or more players only.
+- No option and no field yet.
+
+## Decision outcome
+
+### The line
+
+For an edge in a game of three or more players, with `depth` as the
+smallest stack behind divided by the pot, `players` as the players of the
+edge, and `place` counting them from 0 for the first to act:
+
+    k     = 0.5 * depth / (depth + 0.15)
+    d     = 0.05 * depth / (depth + 1.0)
+    seat  = 2 * place / (players - 1) - 1
+    share = showdown share + k * (showdown share - 1 / players) + d * seat
+
+The share is limited to 0 and 1 and multiplied with the pot after the rake.
+
+- **What it means.** The pot grows by the part `k` through later betting,
+  every player pays an equal part of the growth, and the showdown decides
+  the larger pot. A class above the equal share wins more than its share,
+  and a class below it wins less.
+- **The shift.** The last seat gains 0.05 of the pot and the first seat
+  loses 0.05, before the fade. The seats between them are spaced evenly.
+  This is the shift `p` of the fits above, which was 0.04 to 0.10.
+- **The pot.** The shifts sum to zero and the slope turns around the equal
+  share. So what the players are paid on average is as far from the pot as
+  before, times `1 + k`, as long as no share meets a limit. No scaling is
+  needed, and the values of a player still depend on the ranges of the
+  others only.
+- **No stack behind.** The slope and the shift are zero, and a main pot
+  with a player who is all-in keeps its showdown shares in every bit.
+- **A class without a hand.** A class that fits no hand of the others, or
+  that the sample dealt no hand, keeps the value 0.
+- **The numbers.** The slope 0.5 is in the middle of the slopes of two
+  players over all classes, 0.36 to 0.62. The shift 0.05 is at the low end
+  of the shifts. The half values 0.15 and 1.0 follow the slopes and shifts
+  at stacks of 0.30, 1.00 and 17.73 pots. Building the line showed no
+  reason against them: the fold of the big blind was 41.5, 41.2 and 41.1
+  percent with no fade and with half values of 0.15 and 0.3 for the slope,
+  in a prototype that is not in the repository.
+- **Settings.** `EquityModel::with_slope` and
+  `EquityModel::with_position_shift` set the slope and the shift, and
+  `EquityModel::without_line` sets both to 0. A slope of 0 and a shift of
+  0 give the showdown shares in the same bits. The half values are
+  constants.
+- **Arithmetic.** Additions, multiplications, divisions and comparisons
+  only (decision record 0015). The values are the same bits on every
+  thread, and a solve gives the same bits with any number of threads.
+- **Label.** The documentation of `EquityModel` states the line with its
+  numbers and how they were fitted. A flop stays labeled as modeled.
+
+### The edge states its game
+
+`Edge` gets the number of players of the game that it belongs to.
+`Edge::new` takes the players of the edge as the players of the game, and
+`Edge::in_game_of` states a larger game. The multiway solver states the
+number of players of its tree for every pot of every flop. The heads-up
+solver states nothing, so its edges belong to a game of two.
+
+The equity model puts an edge on the line if its game has three or more
+players. An edge of two players in such a game uses the exact equities as
+showdown shares and one half as the equal share.
+
+Decision record 0005 makes the source the one way to value an edge.
+
+- A solver that changes the values of a source would value an edge in a
+  second place, and it would also change values that come from packs.
+- A setting of the model would have to be set by everyone who builds a
+  model for a solve. The solver takes a source behind the interface and
+  cannot set it. A caller who forgets it gets a game that is valued by two
+  rules, without a sign.
+- With the game in the edge, the solver says what it knows about the
+  position, and the source decides what it means. Any other source can use
+  the same fact. This adds one field to the description of a position. It
+  takes nothing from the interface, and a source that does not read the
+  field answers as before.
+
+A consequence: the same pot, stack and ranges have two values, by their
+game. `LineValues` and `LibraryValues` answer an edge of two players from
+a pack without a look at its game, and hand every other edge to the model
+as they got it.
+
+### The position edge
+
+The position edge of two players stays as it is. In a game of three or
+more players it is applied first, and the line moves the shares that it
+leaves. Both move value to the player in position, so with a position edge
+above 0 the two add up. The default position edge is 0, and with it the
+line alone decides. `--position-edge` of `solve preflop` keeps its meaning
+for a flop of two players.
+
+### The command
+
+`solve preflop` gets no option for the slope and the shift, and the
+settings of a result do not state them. Decision record 0013 says that a
+result never leaves a field out. A new field would then change the bytes
+of a result of two players, which must stay as they are. The library has
+both settings. The command already has no option for the number of deals
+of the model and for their seed, for the same reason. A result of three or
+more players therefore depends on defaults of the model that it does not
+state.
+
+### Why the other forms were not chosen
+
+Measured once with a prototype that is not in the repository, on three
+players at 100 big blinds with the default options and the line on flops
+of three players only.
+
+- A factor of 0.8 for every seat but the last, with the rest for the last
+  seat, made the big blind fold 44.3 percent. The first seat then raised
+  39.5 percent of its hands, from 34.5, the largest gain of a seat after
+  300 iterations was 0.0142 big blinds, from 0.0124, and the target of
+  0.01 was reached after 610 iterations, from 570.
+- Out of position the strongest fifth of the hands realized 0.98 to 1.02
+  of its share with two players. A factor of 0.8 takes a fifth from them.
+- That form gives the weakest hands of the last player the largest gain.
+  With two players the weakest fifth in position realized 0.40 of the pot,
+  and that form gives 0.47.
+- A middle seat has no counterpart with two players. With factors of 0.85,
+  1.0 and 1.15, scaled so that the pot is paid out, the big blind folded
+  8.9 percent.
+- A factor by shape needs five numbers for each position from one pair of
+  ranges and does not pay out the pot without scaling. Nothing shows that
+  the factor of a pair holds with more players.
+
+### The reference in the tree
+
+The ignored test
+`the_line_is_closer_to_solved_flops_of_two_players_than_the_showdown_share`
+of `reisko-study` repeats a part of the measurement. Its job is
+`crates/reisko-study/tests/data/job-realization.json`: the ranges and the
+tree of the measurement without raises, and six flops that were chosen by
+hand for different textures. It solves the job with and without bets at
+three spots. For the hand classes of a range it compares the solved share
+of the pot with the showdown share and with the line in its form for two
+players, with the default settings. The numbers are mean distances in
+pots, each class with the number of its hands.
+
+| Spot | Player | On the line | Showdown share |
+|---|---|---|---|
+| Caller out of position, 17.73 pots behind | out of position | 0.097 | 0.135 |
+| | in position | 0.088 | 0.123 |
+| Caller out of position, 1.00 pot behind | out of position | 0.053 | 0.078 |
+| | in position | 0.057 | 0.085 |
+| Raiser out of position, 17.73 pots behind | out of position | TODO216 | TODO216 |
+| | in position | TODO216 | TODO216 |
+
+The test holds every distance on the line below the distance of the
+showdown share, and both within 0.01 of these numbers. In the measurement
+with 12 and 36 flops the same held in all 12 cases of six spots and two
+players: 0.024 to 0.103 on the line against 0.058 to 0.137. Over all 169
+classes the line was closer in 10 of these 12 cases.
+
+So the line is closer to solved play of two players than the showdown
+share is, and it is still 0.05 to 0.10 of the pot away on average. The
+test compares the form of the line for two players. It cannot compare a
+flop of three players with anything.
+
+### What changes in a solution
+
+`reisko solve preflop --players 3 --stack 10000` with the seeds 0, 1 and 2
+of the deals, and `reisko solve preflop --players 6 --stack 2000 --threads
+2`, with the default options. The shares are shares of all 1,326 hands.
+"Before" is the command of the commit before this change.
+
+| Three players at 100 big blinds | Before | On the line |
+|---|---|---|
+| The big blind folds to a raise of the button and a call of the small blind | 3.0, 4.1 and 2.0 percent | 37.0, 41.0 and 41.3 percent |
+| The big blind calls there | 87.6, 84.0 and 88.2 percent | 50.8, 45.9 and 47.4 percent |
+| The big blind folds to a raise of the button after a fold of the small blind | 0.0, 0.1 and 0.0 percent | 48.5, 49.9 and 47.7 percent |
+| The first seat raises | 34.5, 30.6 and 32.5 percent | 45.0, 43.1 and 43.5 percent |
+| The small blind calls a raise of the button | 32.3, 29.9 and 32.8 percent | 18.9, 19.9 and 19.7 percent |
+| Largest gain of a seat after 300 iterations, in big blinds | 0.0124, 0.0104 and 0.0116 | 0.0108, 0.0113 and 0.0116 |
+| Iterations to the target of 0.01, seed 0 | 570 | 340 |
+| What the seats win together, in big blinds a hand | 0.013, 0.004 and 0.012 | 0.040, 0.030 and 0.024 |
+
+TODO216-SIX
+
+- The folds of the big blind are the purpose of the change. The test
+  `the_big_blind_folds_a_part_of_its_hands_to_a_raise` of `reisko-preflop`
+  pins the two folds of the seed 0: between 30 and 48 percent in the pot of
+  three, and between 40 and 58 percent in the pot of two.
+- The first decisions change too, and more than with the line on flops of
+  three players alone. The button raises 45 percent of its hands instead
+  of 34. A raise now makes the big blind fold half of its hands when the
+  small blind is gone, and the button gains the shift in every pot.
+- The small blind calls a raise far less often. It is the first seat of
+  every flop that it reaches and loses the shift there.
+- The default command of three players still ends at its limit of 300
+  iterations with "target missed", with a largest gain of 0.0108 big
+  blinds. It reaches the target after 340 iterations, where it needed 570
+  before. The default limit is not changed here (issue 217).
+- The seats of a game win nothing together if every pot is paid out
+  exactly. The sample of the model already paid out a little more than
+  the pots, and the line multiplies that error.
+
+The fold follows the slope. Measured once with a prototype that is not in
+the repository, with the line on flops of three players only and no shift:
+the big blind folded 26.2, 30.9, 41.5, 49.0, 53.2 and 58.2 percent in the
+pot of three with slopes of 0.25, 0.35, 0.5, 0.65, 0.75 and 1.0. Before
+the change, 40 percent of its hands had a showdown share between 0.226
+and 0.276 there, so a hundredth of a share moves the fold by about 8
+points.
+
+The ignored test
+`the_seed_of_the_model_moves_a_solution_on_the_line_as_documented` of
+`reisko-preflop` measures what the larger sampling error does to a
+solution. TODO216-SEED
+
+### What it costs
+
+The line is one multiplication and a few additions for each of the 169
+classes of a player, after 1,000 sampled deals. Solves with `reisko solve
+preflop` before and after, in turn, on the Intel N95 of the benchmarks
+while the machine ran other work. The time is the user time of the
+command.
+
+| Solve | Before | On the line | Load average |
+|---|---|---|---|
+| Three players, 100 big blinds, 300 iterations, one thread, three runs each | 9.80, 9.89 and 9.84 s | 10.64, 10.60 and 10.84 s | 20 to 24 |
+TODO216-COST
+
+The solve of three players takes 8 to 10 percent more processor time. The
+solution is another one: the button raises more hands, and more deals
+reach a flop. In a prototype with the line on flops of three players
+only, whose first decisions stayed as they were, 300 iterations took 10.6
+to 10.7 s against 10.2 to 10.7 s before.
+
+### Stored results
+
+No stored data depends on the values of a flop in a game of three or more
+players, as in decision record 0027.
+
+- A plain solve of two players keeps every bit: `solve preflop` with two
+  players, `reisko iterate`, the push/fold solvers, and the values that
+  come from packs. The snapshot of `solve preflop` in the tests of the
+  command is of two players and stays as it is.
+- The bits that the tests of `reisko-values` pin for a flop of three
+  players are those of the showdown shares. They stay as they are, and the
+  test now asks the model without the line for them. A second set of
+  pinned bits is new: the same flop on the line.
+- `solve preflop` of three or more players writes its result to the
+  terminal. Such a result changes, and a result that was saved before
+  cannot be told from a new one by a field. The change is named in the
+  changelog as a change of results.
+
+### What is not verified
+
+- Whether the new folds are right. The repository has no solution of three
+  or more players after the flop. The line is fitted to games of two
+  players, and its use for three or more players is an extrapolation.
+- The slope for three or more players, the equal share as the center, and
+  the shift of a seat between the first and the last.
+- Any effect of the shape of a hand with three or more players.
+- The values of two players for larger trees, tighter targets, all flops
+  and other ranges than those of the measurement.
+- Whether a plain solve of two players should be on the line. It is not,
+  by the decision of the maintainer, and it has the same defect: the big
+  blind folds no hand to a raise there.
+
+### Consequences
+
+- Good: a player who closes the betting no longer calls with nearly every
+  hand, in a pot of three and in a pot of two of the same game.
+- Good: one game is valued by one rule.
+- Good: the players are still paid the pot on average as closely as the
+  sample allows, and the values of a player still depend on the ranges of
+  the others only.
+- Good: no measurable cost, and the same bits on every platform.
+- Bad: every result of three or more players changes.
+- Bad: the strategies follow the slope closely, and no reference fixes the
+  slope for three or more players.
+- Bad: the sampling error of a share and of the sum of the shares grows by
+  the factor `1 + k`.
+- Bad: the same pot, stack and ranges have another value in a game of two
+  players than in a game of three. A plain solve of two players still
+  values a hand by its showdown share.
+- Bad: a result of three or more players does not state the slope and the
+  shift that it was made with.
+- Open: options of the command for the slope and the shift, a term for the
+  shape of a hand class, and the line for a plain solve of two players
+  (issue 218).

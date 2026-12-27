@@ -345,8 +345,11 @@ pub(crate) enum Spot {
     /// seat could gain by deviating.
     ///
     /// A line that reaches the flop is valued by a model: each hand gets the
-    /// share of the pot that it wins at a showdown. The result says that
-    /// these values are modeled and not solved.
+    /// share of the pot that it wins at a showdown. With three or more
+    /// players the model moves that share along a line that stands for the
+    /// betting after the flop: a hand above the equal share of the pot gets
+    /// more, a hand below it gets less. The result says that these values
+    /// are modeled and not solved.
     ///
     /// The text shows the decisions that only folds lead to: the first
     /// decision of every seat but the last one to act. --line shows one

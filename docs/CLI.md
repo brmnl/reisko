@@ -296,7 +296,7 @@ reisko solve preflop --stacks 1500,2500,4000 --deals 20000 --seed 1 --threads 4
 | `--max-nodes <COUNT>` | 2000000 | The largest number of nodes of the tree. A larger tree is refused. |
 | `--payouts <LIST>` | none | Prizes of a tournament, starting with first place. With payouts a stack is worth its prize equity under the Independent Chip Model, and the values of the result are in the unit of the payouts. |
 | `--other-stacks <LIST>` | none | Stacks of the tournament players who are not in the hand, in chips. Needs `--payouts`. |
-| `--position-edge <SHARE>` | 0 | A setting of the model for a flop of two players: the share of the equity that the player out of position gives up, from 0 to 1. |
+| `--position-edge <SHARE>` | 0 | A setting of the model for a flop of two players: the share of the equity that the player out of position gives up, from 0 to 1. With three or more players it comes on top of the position shift of [the line](#the-line-of-three-or-more-players). |
 | `--rake <RATE>` | 0 | A setting of the model: the share of a pot that reaches the flop that the house takes, from 0 to 1. |
 | `--rake-cap <CHIPS>` | no cap | The largest rake in chips. Needs `--rake`. |
 | `--target <BLINDS>` | 0.001 for two players, 0.01 for more | The target in big blinds: the exploitability for two players, and the largest gain of a seat from deviating for more. |
@@ -318,11 +318,16 @@ above `--memory-limit` are reported in one line, with the exit status 1.
 
 A line ends with a fold, with a showdown after an all-in, or on the flop. A
 fold and a showdown are settled exactly. A flop is valued by the equity
-model of `reisko-values`: each hand gets the share of the pot that it wins
-at a showdown against the ranges of the other players, with the settings
-`--position-edge`, `--rake` and `--rake-cap`. This is a model and not a
-solution. It knows nothing of the betting after the flop, in which strong
-ranges and position win more than their equity.
+model of `reisko-values`. The model starts from the share of the pot that a
+hand wins at a showdown against the ranges of the other players, with the
+settings `--position-edge`, `--rake` and `--rake-cap`. This is a model and
+not a solution.
+
+With two players a hand gets this showdown share, and the model knows
+nothing of the betting after the flop, in which strong ranges and position
+win more than their equity. With three or more players the model moves the
+share along [a line](#the-line-of-three-or-more-players) that stands for
+that betting.
 
 For a flop of two players the share is exact. For a flop of three or more
 players the model samples it: 1,000 deals for each player of the flop,
@@ -337,6 +342,60 @@ ranges, rests on fewer deals and has a larger error. The documentation of
 [benchmarks](BENCHMARKS.md#the-equity-model-for-three-or-more-players) state
 what the sample costs. The command has no option for the number of these
 deals or for their seed yet. The library has both.
+
+### The line of three or more players
+
+A showdown share says what a hand wins if all five cards come for free. A
+player who closes the betting of a pot of three then calls with nearly
+every hand. So with three or more players the model moves the showdown
+share of every hand class along a line through the equal share of the pot,
+which is one third in a pot of three and one half in a pot of two
+([decision record 0028](decisions/0028-a-line-through-the-equal-share-for-games-of-three-or-more-players.md)):
+
+```text
+depth = smallest stack behind / pot
+k     = 0.5 * depth / (depth + 0.15)
+d     = 0.05 * depth / (depth + 1.0)
+seat  = 2 * place / (players - 1) - 1
+share = showdown share + k * (showdown share - 1 / players) + d * seat
+```
+
+The result is limited to 0 and 1. `players` are the players of the pot, and
+`place` counts them from 0 for the first to act after the flop, so `seat`
+is -1 for the first and 1 for the last.
+
+- A hand class above the equal share gets more than its showdown share, and
+  a class below it gets less. The slope is 0.5.
+- The last seat gains 0.05 of the pot and the first seat loses 0.05.
+- Both fade with a short stack behind. A pot with a player who is all-in is
+  valued at the showdown share.
+- Every flop of a game of three or more players is on the line, also a flop
+  of two players after a fold. One game is valued by one rule.
+- A game of two players is not on the line. Its result is the same bytes as
+  before the line existed.
+
+The line is fitted to solved flops of two players. No solver for three or
+more players after the flop exists in the project, so its use here is an
+extrapolation that cannot be checked. The strategies follow the slope
+closely.
+
+What the line does to `reisko solve preflop --players 3 --stack 10000`,
+with the seeds 0, 1 and 2 of the deals, as shares of all 1,326 hands:
+
+| | Showdown shares alone | On the line |
+|---|---|---|
+| The big blind folds to a raise of the button and a call of the small blind | 3.0, 4.1 and 2.0 percent | 37.0, 41.0 and 41.3 percent |
+| The big blind folds to a raise of the button after a fold of the small blind | 0.0, 0.1 and 0.0 percent | 48.5, 49.9 and 47.7 percent |
+| The first seat raises | 34.5, 30.6 and 32.5 percent | 45.0, 43.1 and 43.5 percent |
+| The small blind calls a raise of the button | 32.3, 29.9 and 32.8 percent | 18.9, 19.9 and 19.7 percent |
+
+The column "showdown shares alone" was measured once with the command
+before the line. A test of `reisko-preflop` pins the two folds of the seed
+0 in a range.
+
+The command has no option for the slope and the position shift yet, and
+the settings of a result do not state them. The library has both:
+`EquityModel::with_slope` and `EquityModel::with_position_shift`.
 
 The result says how the ends of the lines were valued: the numbers of
 lines that are exact, solved and modeled, and one word for the flops.

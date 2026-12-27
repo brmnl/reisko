@@ -339,8 +339,13 @@ impl Drawn {
 /// `ranges` holds a valid range for each of three to nine players, and
 /// `hands` the number of hands of every class. A class of a player that
 /// was dealt no hand, because every one of its hands shares a card with
-/// the hands of the others in every deal, has the share 0.
-pub(crate) fn shares(ranges: &[&[f64]], hands: &[f64], deals: u32, seed: u64) -> Vec<Vec<f64>> {
+/// the hands of the others in every deal, has no share.
+pub(crate) fn counted_shares(
+    ranges: &[&[f64]],
+    hands: &[f64],
+    deals: u32,
+    seed: u64,
+) -> Vec<Vec<Option<f64>>> {
     let tables = &*TABLES;
     let drawn: Vec<Drawn> = ranges
         .iter()
@@ -356,6 +361,16 @@ pub(crate) fn shares(ranges: &[&[f64]], hands: &[f64], deals: u32, seed: u64) ->
                 .collect();
             shares_of_one(tables, &others, deals, seed)
         })
+        .collect()
+}
+
+/// Returns the shares of [`counted_shares`] with the share 0 for a class
+/// that was dealt no hand.
+#[cfg(test)]
+pub(crate) fn shares(ranges: &[&[f64]], hands: &[f64], deals: u32, seed: u64) -> Vec<Vec<f64>> {
+    counted_shares(ranges, hands, deals, seed)
+        .into_iter()
+        .map(|shares| shares.iter().map(|share| share.unwrap_or(0.0)).collect())
         .collect()
 }
 
@@ -439,17 +454,13 @@ fn best_of(strengths: impl Iterator<Item = u16>) -> (u16, u32) {
 const DEALS_AT_ONCE: u64 = 1_000_000;
 
 /// Returns the share of every hand class of one player against the ranges
-/// of the others.
-fn shares_of_one(tables: &Tables, others: &[&Drawn], deals: u32, seed: u64) -> Vec<f64> {
+/// of the others, and `None` for a class whose hand counted in no deal.
+fn shares_of_one(tables: &Tables, others: &[&Drawn], deals: u32, seed: u64) -> Vec<Option<f64>> {
     let (won, counted) = sums_of_one(tables, others, deals, seed);
     won.iter()
         .zip(&counted)
         .map(|(won, counted)| {
-            if *counted > 0 {
-                exact(*won) / (exact(u64::from(PARTS)) * exact(*counted))
-            } else {
-                0.0
-            }
+            (*counted > 0).then(|| exact(*won) / (exact(u64::from(PARTS)) * exact(*counted)))
         })
         .collect()
 }
@@ -1349,7 +1360,8 @@ mod tests {
                 let low = class("72o");
                 assert_eq!(counted[low] == 0, left == 10_000, "{players} players");
                 let share = shares_of_one(tables, &others, 10_000, 0)[low];
-                assert_eq!(share == 0.0, left == 10_000);
+                assert_eq!(share.is_none(), left == 10_000);
+                assert_eq!(share.unwrap_or(0.0) == 0.0, left == 10_000);
             }
         }
     }

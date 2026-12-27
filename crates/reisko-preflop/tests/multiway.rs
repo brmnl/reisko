@@ -847,17 +847,18 @@ fn first_decisions_apart(one: &MultiwaySolution, other: &MultiwaySolution) -> Op
     Some(sum / hands)
 }
 
-#[test]
-#[ignore = "five solves of three players at 100 big blinds: minutes"]
-fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> TestResult {
-    // Three players at 100 big blinds with the default options of the
-    // solver and of the model. The flops of three players are valued by
-    // sampled showdown equities, so the solution depends on two samples:
-    // the 50,000 deals of the solver and the deals of the model. Each gets
-    // three seeds, and the first decisions of the solutions are compared.
+/// Returns how far the first decisions of solutions of three players at
+/// 100 big blinds are apart on average: with three seeds of the model, and
+/// with three seeds of the deals of the solver. The other options are the
+/// default ones.
+fn apart_by_seed(model: &EquityModel) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+    // The flops of three players are valued by sampled showdown equities,
+    // so the solution depends on two samples: the 50,000 deals of the
+    // solver and the deals of the model. Each gets three seeds, and the
+    // first decisions of the solutions are compared.
     let tree = PreflopTree::build(&table(&[10_000; 3])?)?;
     let solve = |model_seed: u64, deal_seed: u64| {
-        let model = EquityModel::new().with_seed(model_seed);
+        let model = model.clone().with_seed(model_seed);
         let options = MultiwayOptions::new().with_seed(deal_seed).with_threads(4);
         solve_multiway(&tree, &model, &options)
     };
@@ -875,10 +876,210 @@ fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> T
     let (deals_one, deals_two) = (solve(0, 1)?, solve(0, 2)?);
     let by_model = mean([&base, &model_one, &model_two]).ok_or("a first decision")?;
     let by_deals = mean([&base, &deals_one, &deals_two]).ok_or("a first decision")?;
+    Ok((by_model, by_deals))
+}
+
+#[test]
+#[ignore = "five solves of three players at 100 big blinds: minutes"]
+fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> TestResult {
+    // The model without the line, as decision record 0027 measured it.
+    let (by_model, by_deals) = apart_by_seed(&EquityModel::new().without_line())?;
     // The numbers of the decision record on the sampled model: the seed
     // of the model moves a frequency of the first decision by about 0.01
     // on average, and the seed of the deals by more than twice as much.
     assert!(by_model < 0.015, "{by_model} {by_deals}");
     assert!(by_model < 0.5 * by_deals, "{by_model} {by_deals}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "five solves of three players at 100 big blinds: minutes"]
+fn the_seed_of_the_model_moves_a_solution_on_the_line_as_documented() -> TestResult {
+    // The line multiplies the sampling error of a share by one plus the
+    // slope. The numbers of the decision record on the line: SEED_ON_THE_LINE.
+    let (by_model, by_deals) = apart_by_seed(&EquityModel::new())?;
+    assert!(by_model < 0.03, "{by_model} {by_deals}");
+    assert!(by_model < by_deals, "{by_model} {by_deals}");
+    Ok(())
+}
+
+/// A step of a line before the flop.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Fold,
+    Call,
+    /// The smallest raise of the decision that is not an all-in.
+    Raise,
+}
+
+/// Returns the node that a line leads to from the start of the hand.
+fn node_after(tree: &PreflopTree, line: &[Step]) -> Option<usize> {
+    let mut node = 0;
+    for step in line {
+        let PreflopNodeKind::Decision {
+            actions, children, ..
+        } = tree.node(node)?.kind()
+        else {
+            return None;
+        };
+        let taken = actions.iter().position(|action| match step {
+            Step::Fold => *action == PreflopAction::Fold,
+            Step::Call => *action == PreflopAction::Call,
+            Step::Raise => matches!(action, PreflopAction::Raise(_)),
+        })?;
+        node = *children.get(taken)?;
+    }
+    Some(node)
+}
+
+/// Returns the share of all 1,326 hands that take an action at a decision.
+fn taken(solution: &MultiwaySolution, node: usize, action: PreflopAction) -> Option<f64> {
+    let decision = solution.decision(node)?;
+    let place = decision.actions().iter().position(|own| *own == action)?;
+    let mut sum = 0.0;
+    for (frequency, class) in decision.frequencies(place)?.iter().zip(HandClass::all()) {
+        sum += frequency * f64::from(u8::try_from(class.combo_count()).ok()?);
+    }
+    Some(sum / 1_326.0)
+}
+
+#[test]
+fn the_big_blind_folds_a_part_of_its_hands_to_a_raise() -> TestResult {
+    // Three players at 100 big blinds with the default options of the
+    // solver and of the model: `reisko solve preflop --players 3 --stack
+    // 10000`. The number of threads does not change the result.
+    let tree = PreflopTree::build(&table(&[10_000; 3])?)?;
+    let options = MultiwayOptions::new().with_threads(4);
+    let solution = solve_multiway(&tree, &EquityModel::new(), &options)?;
+
+    // The button raises and the small blind calls. The big blind closes
+    // the betting of a pot of three. With showdown shares alone it folded
+    // 3.0 percent of its hands. On the line of the model it folds 37.0
+    // percent, and 41.0 and 41.3 percent with the seeds 1 and 2 of the deals.
+    let closing = node_after(&tree, &[Step::Raise, Step::Call]).ok_or("the line")?;
+    let fold = taken(&solution, closing, PreflopAction::Fold).ok_or("the fold")?;
+    assert!(
+        (FOLD_OF_THREE.0..=FOLD_OF_THREE.1).contains(&fold),
+        "{fold}"
+    );
+
+    // The button raises and the small blind folds: a flop of two players
+    // in a game of three. It is on the line too. With showdown shares
+    // alone the big blind folded no hand here. On the line it folds 48.5
+    // percent, and 49.9 and 47.7 percent with the seeds 1 and 2.
+    let alone = node_after(&tree, &[Step::Raise, Step::Fold]).ok_or("the line")?;
+    let fold = taken(&solution, alone, PreflopAction::Fold).ok_or("the fold")?;
+    assert!((FOLD_OF_TWO.0..=FOLD_OF_TWO.1).contains(&fold), "{fold}");
+    Ok(())
+}
+
+/// The range that pins the share of its hands that the big blind folds
+/// after a raise of the button and a call of the small blind, with three
+/// players at 100 big blinds and the default options.
+const FOLD_OF_THREE: (f64, f64) = (0.30, 0.48);
+
+/// The same range after a raise of the button and a fold of the small
+/// blind.
+const FOLD_OF_TWO: (f64, f64) = (0.40, 0.58);
+
+/// A source that records the players and the game of every edge and
+/// answers like the equity model.
+struct Games {
+    model: EquityModel,
+    edges: std::sync::Mutex<Vec<(usize, usize)>>,
+}
+
+impl PositionValues for Games {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        if let Ok(mut edges) = self.edges.lock() {
+            edges.push((edge.players(), edge.game_players()));
+        }
+        self.model.values(edge)
+    }
+}
+
+/// A source that forgets the game of an edge: it asks the equity model
+/// about the same pot, stack and ranges as an edge of its own.
+struct Stripped(EquityModel);
+
+impl PositionValues for Stripped {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        let plain = Edge::new(edge.pot(), edge.stack(), edge.ranges())?;
+        self.0.values(&plain)
+    }
+}
+
+#[test]
+fn every_flop_is_asked_with_the_players_of_its_game() -> TestResult {
+    // Three and four players, with a short stack that makes side pots. A
+    // pot can have fewer players than the game: after a fold, and where a
+    // side pot leaves a player out.
+    for stacks in [&[2_000, 2_000, 450][..], &[2_000, 900, 2_000, 2_000]] {
+        let tree = PreflopTree::build(&table(stacks)?)?;
+        let source = Games {
+            model: EquityModel::new(),
+            edges: std::sync::Mutex::new(Vec::new()),
+        };
+        solve_multiway(&tree, &source, &options(200, 1, 2))?;
+        let edges = source.edges.lock().map_err(|_| "the list of edges")?;
+        assert!(edges.iter().all(|&(_, game)| game == stacks.len()));
+        for players in 2..=stacks.len() {
+            assert!(
+                edges.iter().any(|&(found, _)| found == players),
+                "{players}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_flop_of_two_players_is_valued_by_the_game_of_three() -> TestResult {
+    let tree = PreflopTree::build(&table(&[2_000; 3])?)?;
+    let options = options(1_500, 3, 20);
+    let model = EquityModel::new();
+    let whole = solve_multiway(&tree, &model, &options)?;
+    // A source that forgets the game values a flop of three players as
+    // before and a flop of two players without the line. So the two
+    // solutions differ by the flops of two players alone.
+    let stripped = solve_multiway(&tree, &Stripped(model.clone()), &options)?;
+    assert_ne!(whole, stripped);
+    // The big blind calls a raise of the button after a fold of the small
+    // blind: its weakest hand is worth less on the line.
+    let alone = node_after(&tree, &[Step::Raise, Step::Fold]).ok_or("the line")?;
+    let low = class_index("72o".parse::<HandClass>()?);
+    let call = |solution: &MultiwaySolution| -> Option<f64> {
+        let decision = solution.decision(alone)?;
+        let call = decision
+            .actions()
+            .iter()
+            .position(|action| *action == PreflopAction::Call)?;
+        Some(decision.values(call)?[low])
+    };
+    let (on_line, plain) = (call(&whole), call(&stripped));
+    assert!(on_line < plain, "{on_line:?} {plain:?}");
+    // Without the line the game of an edge changes nothing.
+    let plain = model.without_line();
+    assert_eq!(
+        solve_multiway(&tree, &plain, &options)?,
+        solve_multiway(&tree, &Stripped(plain.clone()), &options)?
+    );
+    Ok(())
+}
+
+#[test]
+fn the_line_does_not_depend_on_the_number_of_threads() -> TestResult {
+    // Three players with a short stack: flops of two and of three players
+    // with and without a stack behind, on the line of the model.
+    let tree = PreflopTree::build(&table(&[3_000, 3_000, 700])?)?;
+    let model = EquityModel::new();
+    let one = solve_multiway(&tree, &model, &options(300, 5, 6))?;
+    for threads in 2..=4 {
+        let several = solve_multiway(&tree, &model, &options(300, 5, 6).with_threads(threads))?;
+        assert_eq!(format!("{several:?}"), format!("{one:?}"), "{threads}");
+    }
+    // The same solve again gives the same bits.
+    let again = solve_multiway(&tree, &model, &options(300, 5, 6))?;
+    assert_eq!(format!("{again:?}"), format!("{one:?}"));
     Ok(())
 }

@@ -43,9 +43,14 @@ every hand class gets the share of the pot that it wins at a showdown
 against the ranges of the other players, as if all were all-in at the
 [edge](#edge). For two players the share is exact. For three or more
 players it is a mean over deals that are sampled with a seed, so it has a
-sampling error, which the documentation of the model states. It is a model
-and not a solution, because it knows nothing of the betting after the
-edge.
+sampling error, which the documentation of the model states.
+
+In a game of three or more players the model does not stop at the showdown
+share. It moves every share along a [line](#line-of-the-equity-model) that
+stands for the betting after the edge. A game of two players keeps its
+showdown shares. It is a model and not a solution: the line is fitted to
+solved flops of two players, and nothing in the project can check it for
+three or more.
 
 ## Exploitability
 
@@ -89,6 +94,17 @@ the limits of the solve. A job is a JSON file that the command
 The actions that were taken so far, in order, for example "check, bet 33,
 call". A line leads from the start of a betting tree to one of its nodes, so
 it names a [decision](#decision) without the number of the node.
+
+## Line of the equity model
+
+How the [equity model](#equity-model) values a flop in a game of three or
+more players. The showdown share of a hand class is moved along a straight
+line through the equal share of the pot, which is one third for three
+players: a class above it gets more than its showdown share, and a class
+below it gets less. A later seat gets a little more than an earlier one.
+Both effects fade when little is left behind. The line has two settings,
+the slope and the position shift. It is fitted to solved flops of two
+players, and its use for three or more players is an extrapolation.
 
 ## Live solve
 

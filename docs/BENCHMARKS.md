@@ -1338,6 +1338,34 @@ taken here: the solver could tell the source how many of its deals reach
 an edge, so that a flop that few deals reach is valued with fewer deals of
 the model.
 
+#### The line of a game of three or more players
+
+Since 2026-12-27 the model moves the showdown shares of every flop of a
+game of three or more players along a line
+([decision record 0028](decisions/0028-a-line-through-the-equal-share-for-games-of-three-or-more-players.md)).
+The line itself is a multiplication and a few additions for every hand
+class. The numbers above were measured before it. Solves with
+`reisko solve preflop` before and after, in turn, on 2026-12-26 and
+2026-12-27, while the machine ran other work. The time is the user time of
+the command, and the solves also wrote their result with `--json`.
+
+```sh
+reisko solve preflop --players 3 --stack 10000 --target 0.000001
+reisko solve preflop --players 6 --stack 2000 --threads 2
+```
+
+| Solve | Before | On the line | Load average |
+|---|---|---|---|
+| Three players, 100 big blinds, 300 iterations, one thread, three runs each | 9.80, 9.89 and 9.84 s | 10.64, 10.60 and 10.84 s | 20 to 24 |
+TODO216-BENCH
+
+The solutions differ, so the times compare two different solves and not
+the cost of the line alone. On the line the button raises 45 percent of
+its hands instead of 34 with three players, and more deals reach a flop.
+The default command of three players reaches its target of 0.01 big blinds
+after 340 iterations, where it needed 570 before. It still ends at the
+default limit of 300 iterations, with a largest gain of 0.0108 big blinds.
+
 ## Push/fold solver
 
 Measured by the pull requests that added the solvers, on the same machine

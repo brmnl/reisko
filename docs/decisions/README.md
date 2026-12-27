@@ -35,6 +35,7 @@ architecture decision records (ADRs) in the
 | [0025](0025-a-fixed-check-interval-is-a-setting-of-the-job.md) | A fixed check interval is a setting of the job, written only if it is set | proposed |
 | [0026](0026-the-memory-limit-counts-the-stored-values.md) | The memory limit of a solve counts its stored values | accepted |
 | [0027](0027-sampled-showdown-equities-for-three-or-more-players.md) | Flops of three or more players are valued by sampled showdown equities | proposed |
+| [0028](0028-a-line-through-the-equal-share-for-games-of-three-or-more-players.md) | Flops of a game of three or more players are valued along a line through the equal share | accepted |
 
 ## Adding a record
 
