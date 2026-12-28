@@ -22,11 +22,18 @@ const JOB: &str = include_str!("data/job-realization.json");
 const STREETS: [&str; 3] = ["flop", "turn", "river"];
 const PLAYERS: [&str; 2] = ["out_of_position", "in_position"];
 
-/// Returns the job with another stack. Without `bets` no player can bet,
+/// Returns the job with another stack. `swapped` gives the range of the
+/// raiser to the player out of position. Without `bets` no player can bet,
 /// and the value of a hand is its share of the pot at a showdown.
-fn job_text(stack: u32, bets: bool) -> Result<String, Box<dyn std::error::Error>> {
+fn job_text(stack: u32, swapped: bool, bets: bool) -> Result<String, Box<dyn std::error::Error>> {
     let mut job: serde_json::Value = serde_json::from_str(JOB)?;
     job["stack"] = stack.into();
+    if swapped {
+        let caller = job["ranges"]["out_of_position"].take();
+        job["ranges"]["out_of_position"] = job["ranges"]["in_position"].take();
+        job["ranges"]["in_position"] = caller;
+        job["tree"]["previous_aggressor"] = "out_of_position".into();
+    }
     if !bets {
         for street in STREETS {
             for player in PLAYERS {
@@ -110,12 +117,16 @@ fn distances(
 
 /// Solves the job of a spot with and without bets and returns the
 /// distances of both players, first the player out of position. The pot is
-/// 550 chips.
-fn spot(name: &str, stack: u32) -> Result<[Distances; 2], Box<dyn std::error::Error>> {
+/// 550 chips. `swapped` puts the raiser out of position.
+fn spot(
+    name: &str,
+    stack: u32,
+    swapped: bool,
+) -> Result<[Distances; 2], Box<dyn std::error::Error>> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let model = EquityModel::new();
-    let with_bets = job_text(stack, true)?;
-    let without = job_text(stack, false)?;
+    let with_bets = job_text(stack, swapped, true)?;
+    let without = job_text(stack, swapped, false)?;
     let (job, with_bets) = solved(&format!("realization-{name}-bets"), &with_bets, threads)?;
     let (_, without) = solved(&format!("realization-{name}-showdown"), &without, threads)?;
     let of = |position: Position| {
@@ -148,14 +159,14 @@ fn text(found: &[Distances; 2]) -> String {
     )
 }
 
-// The two tests below are the two spots of the reference of decision
+// The three tests below are the three spots of the reference of decision
 // record 0028. Each solves six flops with and six without bets.
 
 #[test]
 #[ignore = "solves 12 flops of two players with all hands: minutes"]
 fn the_line_is_closer_to_solved_flops_than_the_showdown_share_with_a_deep_stack() -> TestResult {
     // The big blind called a raise of the button: 17.73 pots behind.
-    let found = spot("caller-out-17", 9_750)?;
+    let found = spot("caller-out-17", 9_750, false)?;
     println!("{}", text(&found));
     check(&found, [(0.097, 0.135), (0.088, 0.123)]);
     Ok(())
@@ -165,8 +176,19 @@ fn the_line_is_closer_to_solved_flops_than_the_showdown_share_with_a_deep_stack(
 #[ignore = "solves 12 flops of two players with all hands: minutes"]
 fn the_line_is_closer_to_solved_flops_than_the_showdown_share_with_a_short_stack() -> TestResult {
     // The same ranges with one pot behind.
-    let found = spot("caller-out-1", 550)?;
+    let found = spot("caller-out-1", 550, false)?;
     println!("{}", text(&found));
     check(&found, [(0.053, 0.078), (0.057, 0.085)]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "solves 12 flops of two players with all hands: minutes"]
+fn the_line_is_closer_to_solved_flops_than_the_showdown_share_for_a_raiser_out_of_position()
+-> TestResult {
+    // The ranges change seats: the raiser acts first after the flop.
+    let found = spot("raiser-out-17", 9_750, true)?;
+    println!("{}", text(&found));
+    check(&found, [(0.130, 0.166), (0.106, 0.120)]);
     Ok(())
 }

@@ -28,7 +28,7 @@
     }
   },
   "flops": ["Ks 7d 4c", "Ac Td 6c", "5c 6c 6d", "Jc Qd Kh", "2c 3c Tc", "4c 8d Jd"],
-  "solve": { "target": 0.01, "max_iterations": 120 },
+  "solve": { "target": 0.01, "max_iterations": 120, "memory_limit": 2147483648 },
   "pack": { "frequency_bits": 16, "value_bits": 16 },
   "data": { "license": "CC-BY-4.0", "generated_by": "Reisko tests" }
 }
