@@ -897,11 +897,13 @@ fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> T
 #[ignore = "five solves of three players at 100 big blinds: minutes"]
 fn the_seed_of_the_model_moves_a_solution_on_the_line_as_documented() -> TestResult {
     // The line multiplies the sampling error of a share by one plus the
-    // slope. The numbers of the decision record on the line: SEED_ON_THE_LINE.
+    // slope. The numbers of decision record 0028: on the line the seed of
+    // the model moves a frequency of the first decision by 0.009 on
+    // average, and the seed of the deals by 0.049.
     let (by_model, by_deals) = apart_by_seed(&EquityModel::new())?;
     println!("on the line: the model {by_model:.4}, the deals {by_deals:.4}");
-    assert!(by_model < 0.03, "{by_model} {by_deals}");
-    assert!(by_model < by_deals, "{by_model} {by_deals}");
+    assert!(by_model < 0.02, "{by_model} {by_deals}");
+    assert!(by_model < 0.5 * by_deals, "{by_model} {by_deals}");
     Ok(())
 }
 

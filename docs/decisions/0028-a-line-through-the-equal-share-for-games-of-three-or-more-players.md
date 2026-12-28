@@ -348,18 +348,29 @@ iterations. Longer solves were not run.
   exactly. The sample of the model already paid out a little more than
   the pots, and the line multiplies that error.
 
-The fold follows the slope. Measured once with a prototype that is not in
-the repository, with the line on flops of three players only and no shift:
-the big blind folded 26.2, 30.9, 41.5, 49.0, 53.2 and 58.2 percent in the
-pot of three with slopes of 0.25, 0.35, 0.5, 0.65, 0.75 and 1.0. Before
-the change, 40 percent of its hands had a showdown share between 0.226
-and 0.276 there, so a hundredth of a share moves the fold by about 8
-points.
+The fold follows the slope. Measured once with the default slope changed
+in the code, seed 0: the big blind folds 18.3, 37.0 and 53.3 percent in
+the pot of three with slopes of 0.25, 0.5 and 0.9. The test of the folds
+fails for 0.25 and for 0.9. With a shift of 0 the fold in the pot of two
+is 37.3 percent instead of 48.5, and the test fails too. Measured once
+with a prototype that is not in the repository, with the line on flops of
+three players only and no shift: 26.2, 30.9, 41.5, 49.0, 53.2 and 58.2
+percent with slopes of 0.25, 0.35, 0.5, 0.65, 0.75 and 1.0. Before the
+change, 40 percent of the hands of the big blind had a showdown share
+between 0.226 and 0.276 in the pot of three, so a hundredth of a share
+moves the fold by about 8 points.
 
 The ignored test
 `the_seed_of_the_model_moves_a_solution_on_the_line_as_documented` of
 `reisko-preflop` measures what the larger sampling error does to a
-solution. TODO216-SEED
+solution of three players at 100 big blinds, as decision record 0027 did:
+the mean distance of the frequencies of the first decision between
+solutions with three seeds. On the line another seed of the model moves a
+frequency by 0.009 and another seed of the 50,000 deals of the solver by
+0.049. Without the line the two numbers are 0.010 and 0.026, in the test
+of decision record 0027, which now asks the model without the line. So
+the seed of the model does not move a solution more than before, and the
+seed of the deals moves it about twice as much.
 
 ### What it costs
 
@@ -425,7 +436,8 @@ players, as in decision record 0027.
 - Bad: the strategies follow the slope closely, and no reference fixes the
   slope for three or more players.
 - Bad: the sampling error of a share and of the sum of the shares grows by
-  the factor `1 + k`.
+  the factor `1 + k`, and another seed of the deals of the solver moves a
+  solution of three players about twice as much as before.
 - Bad: the same pot, stack and ranges have another value in a game of two
   players than in a game of three. A plain solve of two players still
   values a hand by its showdown share.
