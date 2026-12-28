@@ -884,6 +884,7 @@ fn apart_by_seed(model: &EquityModel) -> Result<(f64, f64), Box<dyn std::error::
 fn the_seed_of_the_model_moves_a_solution_less_than_the_seed_of_the_deals() -> TestResult {
     // The model without the line, as decision record 0027 measured it.
     let (by_model, by_deals) = apart_by_seed(&EquityModel::new().without_line())?;
+    println!("without the line: the model {by_model:.4}, the deals {by_deals:.4}");
     // The numbers of the decision record on the sampled model: the seed
     // of the model moves a frequency of the first decision by about 0.01
     // on average, and the seed of the deals by more than twice as much.
@@ -898,6 +899,7 @@ fn the_seed_of_the_model_moves_a_solution_on_the_line_as_documented() -> TestRes
     // The line multiplies the sampling error of a share by one plus the
     // slope. The numbers of the decision record on the line: SEED_ON_THE_LINE.
     let (by_model, by_deals) = apart_by_seed(&EquityModel::new())?;
+    println!("on the line: the model {by_model:.4}, the deals {by_deals:.4}");
     assert!(by_model < 0.03, "{by_model} {by_deals}");
     assert!(by_model < by_deals, "{by_model} {by_deals}");
     Ok(())
