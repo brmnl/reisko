@@ -316,7 +316,19 @@ of the deals, and `reisko solve preflop --players 6 --stack 2000 --threads
 | Iterations to the target of 0.01, seed 0 | 570 | 340 |
 | What the seats win together, in big blinds a hand | 0.013, 0.004 and 0.012 | 0.040, 0.030 and 0.024 |
 
-TODO216-SIX
+| Six players at 20 big blinds, 300 iterations | Before | On the line |
+|---|---|---|
+| The big blind folds to a raise of the button and a call of the small blind | 4.8 percent | 38.0 percent |
+| The big blind calls there | 79.9 percent | 46.1 percent |
+| The big blind folds to a raise of the button after a fold of the small blind | 0.5 percent | 54.7 percent |
+| The first seat raises | 11.1 percent | 15.0 percent |
+| The button raises after three folds | 7.1 percent | 25.7 percent |
+| The small blind calls a raise of the button | 21.5 percent | 10.7 percent |
+| Largest gain of a seat after 300 iterations, in big blinds | 0.0305 | 0.0379 |
+| What the seats win together, in big blinds a hand | 0.014 | 0.035 |
+
+Neither solve of six players reaches the target of 0.01 big blinds in 300
+iterations. Longer solves were not run.
 
 - The folds of the big blind are the purpose of the change. The test
   `the_big_blind_folds_a_part_of_its_hands_to_a_raise` of `reisko-preflop`
@@ -360,11 +372,11 @@ command.
 | Solve | Before | On the line | Load average |
 |---|---|---|---|
 | Three players, 100 big blinds, 300 iterations, one thread, three runs each | 9.80, 9.89 and 9.84 s | 10.64, 10.60 and 10.84 s | 20 to 24 |
-TODO216-COST
+| Six players, 20 big blinds, 300 iterations, two threads, one run each | 505 s | 520 s | 3 to 6 |
 
-The solve of three players takes 8 to 10 percent more processor time. The
-solution is another one: the button raises more hands, and more deals
-reach a flop. In a prototype with the line on flops of three players
+The solve of three players takes 8 to 10 percent more processor time and
+the solve of six players 3 percent more. The solutions are other ones: the
+button raises more hands, and more deals reach a flop. In a prototype with the line on flops of three players
 only, whose first decisions stayed as they were, 300 iterations took 10.6
 to 10.7 s against 10.2 to 10.7 s before.
 

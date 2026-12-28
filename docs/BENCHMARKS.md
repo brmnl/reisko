@@ -1357,7 +1357,7 @@ reisko solve preflop --players 6 --stack 2000 --threads 2
 | Solve | Before | On the line | Load average |
 |---|---|---|---|
 | Three players, 100 big blinds, 300 iterations, one thread, three runs each | 9.80, 9.89 and 9.84 s | 10.64, 10.60 and 10.84 s | 20 to 24 |
-TODO216-BENCH
+| Six players, 20 big blinds, 300 iterations, two threads, one run each | 505 s | 520 s | 3 to 6 |
 
 The solutions differ, so the times compare two different solves and not
 the cost of the line alone. On the line the button raises 45 percent of
