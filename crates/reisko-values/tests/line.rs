@@ -253,10 +253,15 @@ fn a_flop_of_three_players_is_valued_on_the_line() -> TestResult {
 fn a_flop_of_two_players_is_on_the_line_only_in_a_game_of_three_or_more() -> TestResult {
     let first = range(&[("AA", 1.0), ("76s", 0.5), ("72o", 1.0), ("KQo", 1.0)])?;
     let second = range(&[("KK", 1.0), ("AQo", 1.0), ("54s", 1.0), ("T2o", 0.3)])?;
-    let (pot, stack) = (550.0, 9_750.0);
-    let edge = Edge::new(pot, stack, &[&first, &second])?;
-    for position_edge in [0.0, 0.1] {
-        let model = EquityModel::new().with_position_edge(position_edge)?;
+    let (whole, stack) = (550.0, 9_750.0);
+    let edge = Edge::new(whole, stack, &[&first, &second])?;
+    for (position_edge, rake) in [(0.0, 0.0), (0.1, 0.0), (0.0, 0.05), (0.1, 0.05)] {
+        let model = EquityModel::new()
+            .with_position_edge(position_edge)?
+            .with_rake(rake, 20.0)?;
+        // The line moves shares of the pot after the rake. The depth of
+        // the stack is counted in pots before the rake.
+        let pot = whole - (rake * whole).min(20.0);
         let plain = model.clone().without_line();
         // A game of two players: the line does not exist. Every bit is
         // that of the model without it.
@@ -278,13 +283,14 @@ fn a_flop_of_two_players_is_on_the_line_only_in_a_game_of_three_or_more() -> Tes
                 let own = found.player(place).ok_or("a player")?;
                 for (before, own) in before.iter().zip(own) {
                     let on_line = model
-                        .realized_share(before / pot, 2, place, stack / pot)
+                        .realized_share(before / pot, 2, place, stack / whole)
                         .ok_or("a share")?;
                     assert!((own - pot * on_line).abs() < 1e-9, "{own} {on_line}");
                 }
             }
         }
     }
+    let pot = whole;
 
     // Kings against queens, one class each, in a game of three: the two
     // values still sum to the pot, and the kings win more than their
