@@ -115,46 +115,80 @@ fn distances(
     })
 }
 
-/// A spot of the test: its name, the stack behind, whether the raiser is
-/// out of position, and for both players the largest distance on the line
-/// and the smallest distance of the showdown shares that the test holds.
-type Spot = (&'static str, u32, bool, [(f64, f64); 2]);
-
-/// The spots and the bounds that the documentation states. The pot is 550
-/// chips, so the stacks are 1.0 and 17.73 pots.
-const SPOTS: [Spot; 3] = [
-    ("caller-out-17", 9_750, false, [(1.0, 0.0), (1.0, 0.0)]),
-    ("caller-out-1", 550, false, [(1.0, 0.0), (1.0, 0.0)]),
-    ("raiser-out-17", 9_750, true, [(1.0, 0.0), (1.0, 0.0)]),
-];
-
-#[test]
-#[ignore = "solves 18 flops of two players with all hands: several minutes"]
-fn the_line_is_closer_to_solved_flops_of_two_players_than_the_showdown_share() -> TestResult {
+/// Solves the job of a spot with and without bets and returns the
+/// distances of both players, first the player out of position. The pot is
+/// 550 chips. `swapped` puts the raiser out of position.
+fn spot(
+    name: &str,
+    stack: u32,
+    swapped: bool,
+) -> Result<[Distances; 2], Box<dyn std::error::Error>> {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let model = EquityModel::new();
-    for (name, stack, swapped, bounds) in SPOTS {
-        let with_bets = job_text(stack, swapped, true)?;
-        let without = job_text(stack, swapped, false)?;
-        let (job, with_bets) = solved(&format!("realization-{name}-bets"), &with_bets, threads)?;
-        let (_, without) = solved(&format!("realization-{name}-showdown"), &without, threads)?;
-        for (position, (line_bound, showdown_bound)) in
-            [Position::OutOfPosition, Position::InPosition]
-                .into_iter()
-                .zip(bounds)
-        {
-            let found = distances(&model, &job, position, &with_bets, &without)
-                .ok_or("a value for every class")?;
-            println!(
-                "{name} {position:?}: on the line {:.4}, showdown shares {:.4}",
-                found.on_line, found.showdown
-            );
-            // The line is closer to the solved values than the showdown
-            // shares are, and both are within the documented bounds.
-            assert!(found.on_line < found.showdown, "{name} {position:?}");
-            assert!(found.on_line <= line_bound, "{name} {position:?}");
-            assert!(found.showdown >= showdown_bound, "{name} {position:?}");
-        }
+    let with_bets = job_text(stack, swapped, true)?;
+    let without = job_text(stack, swapped, false)?;
+    let (job, with_bets) = solved(&format!("realization-{name}-bets"), &with_bets, threads)?;
+    let (_, without) = solved(&format!("realization-{name}-showdown"), &without, threads)?;
+    let of = |position: Position| {
+        distances(&model, &job, position, &with_bets, &without).ok_or("a value for every class")
+    };
+    Ok([of(Position::OutOfPosition)?, of(Position::InPosition)?])
+}
+
+/// How far a distance may be from the number that the documentation
+/// states.
+const TOLERANCE: f64 = 0.01;
+
+/// Checks the distances of a spot against the documented ones: for both
+/// players the distance on the line and the distance of the showdown
+/// shares. The line is closer to the solved values than the showdown
+/// shares are, and both numbers are the documented ones.
+fn check(found: &[Distances; 2], documented: [(f64, f64); 2]) {
+    for (found, (on_line, showdown)) in found.iter().zip(documented) {
+        assert!(found.on_line < found.showdown);
+        assert!((found.on_line - on_line).abs() <= TOLERANCE);
+        assert!((found.showdown - showdown).abs() <= TOLERANCE);
     }
+}
+
+/// The text of the distances of a spot.
+fn text(found: &[Distances; 2]) -> String {
+    format!(
+        "out of position: on the line {:.4}, showdown shares {:.4}; in position: {:.4}, {:.4}",
+        found[0].on_line, found[0].showdown, found[1].on_line, found[1].showdown
+    )
+}
+
+// The three tests below are the three spots of the reference of decision
+// record 0028. Each solves six flops with and six without bets.
+
+#[test]
+#[ignore = "solves 12 flops of two players with all hands: minutes"]
+fn the_line_is_closer_to_solved_flops_than_the_showdown_share_with_a_deep_stack() -> TestResult {
+    // The big blind called a raise of the button: 17.73 pots behind.
+    let found = spot("caller-out-17", 9_750, false)?;
+    println!("{}", text(&found));
+    check(&found, [(0.097, 0.135), (0.088, 0.123)]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "solves 12 flops of two players with all hands: minutes"]
+fn the_line_is_closer_to_solved_flops_than_the_showdown_share_with_a_short_stack() -> TestResult {
+    // The same ranges with one pot behind.
+    let found = spot("caller-out-1", 550, false)?;
+    println!("{}", text(&found));
+    check(&found, [(0.053, 0.078), (0.057, 0.085)]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "solves 12 flops of two players with all hands: minutes"]
+fn the_line_is_closer_to_solved_flops_than_the_showdown_share_for_a_raiser_out_of_position()
+-> TestResult {
+    // The ranges change seats: the raiser acts first after the flop.
+    let found = spot("raiser-out-17", 9_750, true)?;
+    println!("{}", text(&found));
+    check(&found, [(1.0, 0.0), (1.0, 0.0)]);
     Ok(())
 }

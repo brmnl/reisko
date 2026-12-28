@@ -268,16 +268,16 @@ of three players only.
 
 ### The reference in the tree
 
-The ignored test
-`the_line_is_closer_to_solved_flops_of_two_players_than_the_showdown_share`
-of `reisko-study` repeats a part of the measurement. Its job is
+Three ignored tests of `reisko-study`, in `tests/realization.rs`, repeat a
+part of the measurement. Their names start with
+`the_line_is_closer_to_solved_flops_than_the_showdown_share`. Their job is
 `crates/reisko-study/tests/data/job-realization.json`: the ranges and the
 tree of the measurement without raises, and six flops that were chosen by
-hand for different textures. It solves the job with and without bets at
-three spots. For the hand classes of a range it compares the solved share
-of the pot with the showdown share and with the line in its form for two
-players, with the default settings. The numbers are mean distances in
-pots, each class with the number of its hands.
+hand for different textures. Each test solves the job with and without
+bets at one spot. For the hand classes of a range it compares the solved
+share of the pot with the showdown share and with the line in its form
+for two players, with the default settings. The numbers are mean
+distances in pots, each class with the number of its hands.
 
 | Spot | Player | On the line | Showdown share |
 |---|---|---|---|
@@ -288,7 +288,7 @@ pots, each class with the number of its hands.
 | Raiser out of position, 17.73 pots behind | out of position | TODO216 | TODO216 |
 | | in position | TODO216 | TODO216 |
 
-The test holds every distance on the line below the distance of the
+The tests hold every distance on the line below the distance of the
 showdown share, and both within 0.01 of these numbers. In the measurement
 with 12 and 36 flops the same held in all 12 cases of six spots and two
 players: 0.024 to 0.103 on the line against 0.058 to 0.137. Over all 169
@@ -296,7 +296,7 @@ classes the line was closer in 10 of these 12 cases.
 
 So the line is closer to solved play of two players than the showdown
 share is, and it is still 0.05 to 0.10 of the pot away on average. The
-test compares the form of the line for two players. It cannot compare a
+tests compare the form of the line for two players. They cannot compare a
 flop of three players with anything.
 
 ### What changes in a solution

@@ -251,9 +251,14 @@ const CLASSES: usize = HandClass::COUNT;
 /// out of position as much less. These fits were measured once with
 /// programs that are not in the repository.
 ///
-/// The ignored test
-/// `the_line_is_closer_to_solved_flops_of_two_players_than_the_showdown_share`
-/// of `reisko-study` solves such flops and compares. TODO216
+/// Three ignored tests of `reisko-study`, whose names start with
+/// `the_line_is_closer_to_solved_flops_than_the_showdown_share`, solve
+/// six such flops at three spots with every hand class in both ranges,
+/// and compare the solved share of the pot of a class with its showdown
+/// share and with the line for two players. Over the classes of a range
+/// the mean distance was TODO216 of the pot on the line and TODO216 for
+/// the showdown share. So the line is closer to solved play of two
+/// players than the showdown share is, and it is still far from it.
 ///
 /// ## What is not verified
 ///
