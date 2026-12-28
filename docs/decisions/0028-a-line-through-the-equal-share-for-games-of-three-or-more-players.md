@@ -268,7 +268,7 @@ of three players only.
 
 ### The reference in the tree
 
-Three ignored tests of `reisko-study`, in `tests/realization.rs`, repeat a
+Two ignored tests of `reisko-study`, in `tests/realization.rs`, repeat a
 part of the measurement. Their names start with
 `the_line_is_closer_to_solved_flops_than_the_showdown_share`. Their job is
 `crates/reisko-study/tests/data/job-realization.json`: the ranges and the
@@ -285,14 +285,13 @@ distances in pots, each class with the number of its hands.
 | | in position | 0.088 | 0.123 |
 | Caller out of position, 1.00 pot behind | out of position | 0.053 | 0.078 |
 | | in position | 0.057 | 0.085 |
-| Raiser out of position, 17.73 pots behind | out of position | TODO216 | TODO216 |
-| | in position | TODO216 | TODO216 |
 
 The tests hold every distance on the line below the distance of the
-showdown share, and both within 0.01 of these numbers. In the measurement
-with 12 and 36 flops the same held in all 12 cases of six spots and two
-players: 0.024 to 0.103 on the line against 0.058 to 0.137. Over all 169
-classes the line was closer in 10 of these 12 cases.
+showdown share, and both within 0.01 of these numbers. The tree has no
+test with the raiser out of position. In the measurement with 12 and 36
+flops, which had that spot too, the line was closer in all 12 cases of six
+spots and two players: 0.024 to 0.103 on the line against 0.058 to 0.137.
+Over all 169 classes the line was closer in 10 of these 12 cases.
 
 So the line is closer to solved play of two players than the showdown
 share is, and it is still 0.05 to 0.10 of the pot away on average. The
