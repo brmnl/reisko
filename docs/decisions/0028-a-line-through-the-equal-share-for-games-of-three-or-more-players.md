@@ -346,7 +346,10 @@ iterations. Longer solves were not run.
   before. The default limit is not changed here (issue 217).
 - The seats of a game win nothing together if every pot is paid out
   exactly. The sample of the model already paid out a little more than
-  the pots, and the line multiplies that error.
+  the pots. On the line the seats win two to three times as much together.
+  The parts of this were not measured apart: the line multiplies the
+  error of the sample by `1 + k`, more hands reach a flop, and a share at
+  a limit is cut.
 
 The fold follows the slope. Measured once with the default slope changed
 in the code, seed 0: the big blind folds 18.3, 37.0 and 53.3 percent in
