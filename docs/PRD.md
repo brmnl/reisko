@@ -102,7 +102,7 @@ The project fills a gap: the free solvers available today are either copyleft (w
 - Works on the 169 starting-hand classes, with card-removal effects accounted for.
 - Leaf values when the flop is reached:
   - Heads-up flops: values from stored postflop solutions (the library, §8), averaged over all 1,755 flops weighted by frequency. Because those solutions depend on the preflop ranges, preflop and postflop are iterated until the ranges stop changing. A round may use a sample of the flops, and the result then states the sampling error ([decision record 0022](decisions/0022-iteration-of-preflop-and-postflop.md)).
-  - Flops seen by three or more players: a documented, deliberately simple estimate (showdown equity with stated adjustments), clearly labeled as a model. The showdown equity of three or more players is sampled with a seed, and the documentation states the sampling error ([decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)).
+  - Flops seen by three or more players: a documented, deliberately simple estimate (showdown equity with stated adjustments), clearly labeled as a model. The showdown equity of three or more players is sampled with a seed, and the documentation states the sampling error ([decision record 0027](decisions/0027-sampled-showdown-equities-for-three-or-more-players.md)). The stated adjustment for the betting after the flop is a line through the equal share of the pot: a hand class above it gets more than its showdown equity, a class below it gets less, and a later seat gets a little more than an earlier one. In a game of three or more players every flop is valued this way, also a flop of two players after a fold, so that one game is valued by one rule. The line is fitted to solved heads-up flops. Its use for three or more players is an extrapolation that the project cannot check, because it has no solver for them ([decision record 0028](decisions/0028-a-line-through-the-equal-share-for-games-of-three-or-more-players.md)).
 - Output per decision point: action frequencies and values per hand class, plus the measured exploitability within the model and a label stating which leaves were solved and which were modeled.
 - Tournaments: preflop at deeper stacks with ICM, the chip values at the leaves converted to prize equity, labeled as such.
 - Short stacks hand over to the push/fold solver where all-in or fold is the whole game.
@@ -191,7 +191,7 @@ Verdict thresholds (what counts as a mistake) are the application's choice; the 
 ## 13. Position values
 
 - One interface answers "what is this position worth for each hand" at the edge of the part being solved. The preflop solver, live subgame solving and depth-limited solves all use it.
-- Implementations shipped: values from a stored library, and a documented simple estimate (showdown equity with stated adjustments): exact for two players, and sampled with a seed and a stated error for three or more.
+- Implementations shipped: values from a stored library, and a documented simple estimate (showdown equity with stated adjustments): exact for two players, and sampled with a seed and a stated error for three or more. In a game of three or more players the estimate moves the showdown equity along a line that stands for the betting after the flop (§7).
 - An optional implementation based on a trained neural network can be added later as a separate crate behind a feature flag, without changing the solvers. It is not part of the core and is never required.
 
 ## 14. Responsible use

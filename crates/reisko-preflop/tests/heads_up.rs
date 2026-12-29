@@ -738,3 +738,43 @@ fn only_trees_of_two_players_are_solved() -> TestResult {
     );
     Ok(())
 }
+
+/// A source that records the players and the game of every edge and
+/// answers like the equity model.
+struct Games(EquityModel, std::sync::Mutex<Vec<(usize, usize)>>);
+
+impl PositionValues for Games {
+    fn values(&self, edge: &Edge<'_>) -> Result<EdgeValues, ValueError> {
+        if let Ok(mut edges) = self.1.lock() {
+            edges.push((edge.players(), edge.game_players()));
+        }
+        self.0.values(edge)
+    }
+}
+
+#[test]
+fn a_game_of_two_players_is_not_valued_on_the_line() -> TestResult {
+    // The line of the equity model belongs to games of three or more
+    // players. A solve of two players asks about flops of a game of two,
+    // and its result has the bits of the model without the line, with and
+    // without a position edge and with limps.
+    for (stacks, limp, position_edge) in [
+        ([10_000, 10_000], false, 0.0),
+        ([2_000, 2_000], true, 0.1),
+        ([4_000, 1_500], false, 0.0),
+    ] {
+        let tree = PreflopTree::build(&table(stacks)?.with_limp(limp))?;
+        let model = EquityModel::new().with_position_edge(position_edge)?;
+        assert!(model.slope() > 0.0 && model.position_shift() > 0.0);
+        let source = Games(model.clone(), std::sync::Mutex::new(Vec::new()));
+        let found = solve_heads_up(&tree, &source, &iterations(40))?;
+        let plain = solve_heads_up(&tree, &model.clone().without_line(), &iterations(40))?;
+        // The text of a number is its shortest form that reads back to
+        // the same bits, so equal texts are equal bits.
+        assert_eq!(format!("{found:?}"), format!("{plain:?}"));
+        let edges = source.1.lock().map_err(|_| "the list of edges")?;
+        assert!(!edges.is_empty());
+        assert!(edges.iter().all(|&edge| edge == (2, 2)), "{edges:?}");
+    }
+    Ok(())
+}

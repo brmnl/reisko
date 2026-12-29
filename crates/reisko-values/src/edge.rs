@@ -27,6 +27,15 @@ pub enum ValueError {
     /// weight that is negative or not finite, or has no weight above zero.
     #[error("the range of player {0} is not valid")]
     InvalidRange(usize),
+    /// The game of an edge has fewer players than the edge or more than
+    /// nine.
+    #[error("the game of an edge of {edge} players has {game} players, but needs {edge} to 9")]
+    GamePlayers {
+        /// The number of players of the game.
+        game: usize,
+        /// The number of players of the edge.
+        edge: usize,
+    },
     /// A setting of a model is outside its range.
     #[error("a setting of the model is outside its range")]
     InvalidSetting,
@@ -47,11 +56,40 @@ pub enum ValueError {
 /// [`HandClass::all`]. The weight of a class is the weight of each of its
 /// hands: how often the player comes to the edge with that hand, on any
 /// scale.
+///
+/// # The game of an edge
+///
+/// An edge also states how many players the game has that it belongs to.
+/// The players of the edge are those who are left in the pot. The game can
+/// have more: a flop of two players after a fold of a third belongs to a
+/// game of three. [`Edge::new`] takes the players of the edge as the
+/// players of the game, and [`Edge::in_game_of`] states a larger game. A
+/// source of values may value an edge by its game:
+/// [`EquityModel`](crate::EquityModel) does.
+///
+/// # Examples
+///
+/// ```
+/// use reisko_ranges::HandClass;
+/// use reisko_values::Edge;
+///
+/// let all = vec![1.0; HandClass::COUNT];
+/// // A flop of two players in a game of two players.
+/// let edge = Edge::new(500.0, 9_750.0, &[&all, &all])?;
+/// assert_eq!((edge.players(), edge.game_players()), (2, 2));
+/// // The same flop after a fold of a third player.
+/// let edge = edge.in_game_of(3)?;
+/// assert_eq!((edge.players(), edge.game_players()), (2, 3));
+/// // A game has at least the players of its edge.
+/// assert!(edge.in_game_of(1).is_err());
+/// # Ok::<(), reisko_values::ValueError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Edge<'a> {
     pot: f64,
     stack: f64,
     ranges: Vec<&'a [f64]>,
+    game_players: usize,
 }
 
 impl<'a> Edge<'a> {
@@ -88,7 +126,27 @@ impl<'a> Edge<'a> {
             pot,
             stack,
             ranges: ranges.to_vec(),
+            game_players: ranges.len(),
         })
+    }
+
+    /// States the number of players of the game that the edge belongs to:
+    /// the players who were dealt a hand, also those who folded before the
+    /// edge. Without this call it is the number of players of the edge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValueError::GamePlayers`] if the game has fewer players
+    /// than the edge or more than nine.
+    pub fn in_game_of(mut self, players: usize) -> Result<Edge<'a>, ValueError> {
+        if !(self.ranges.len()..=MAX_PLAYERS).contains(&players) {
+            return Err(ValueError::GamePlayers {
+                game: players,
+                edge: self.ranges.len(),
+            });
+        }
+        self.game_players = players;
+        Ok(self)
     }
 
     /// Returns the pot in chips.
@@ -113,6 +171,13 @@ impl<'a> Edge<'a> {
     #[must_use]
     pub fn players(&self) -> usize {
         self.ranges.len()
+    }
+
+    /// Returns the number of players of the game that the edge belongs to.
+    /// It is at least the number of players of the edge.
+    #[must_use]
+    pub const fn game_players(&self) -> usize {
+        self.game_players
     }
 }
 

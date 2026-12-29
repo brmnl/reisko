@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "name": "realization",
+  "description": "The job of the test of the line of the equity model against solved flops of two players. The ranges are those of the example job of docs/CLI.md, the big blind against a raise of the button, with every other hand class at the smallest weight, so that the pack values all 169 classes. One bet size on every street, no raises and no all-in size. Six flops that were chosen by hand for different textures.",
+  "ranges": {
+    "out_of_position": "22+:0.0001, A2s+:0.0001, K2s+:0.0001, Q2s+:0.0001, J2s+:0.0001, T2s+:0.0001, 92s+:0.0001, 82s+:0.0001, 72s+:0.0001, 62s+:0.0001, 52s+:0.0001, 42s+:0.0001, 32s:0.0001, A2o+:0.0001, K2o+:0.0001, Q2o+:0.0001, J2o+:0.0001, T2o+:0.0001, 92o+:0.0001, 82o+:0.0001, 72o+:0.0001, 62o+:0.0001, 52o+:0.0001, 42o+:0.0001, 32o:0.0001, TT-22, AJs-A2s, KQs-K2s, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 54s, AJo-A5o, K9o+, QTo+, JTo",
+    "in_position": "22+:0.0001, A2s+:0.0001, K2s+:0.0001, Q2s+:0.0001, J2s+:0.0001, T2s+:0.0001, 92s+:0.0001, 82s+:0.0001, 72s+:0.0001, 62s+:0.0001, 52s+:0.0001, 42s+:0.0001, 32s:0.0001, A2o+:0.0001, K2o+:0.0001, Q2o+:0.0001, J2o+:0.0001, T2o+:0.0001, 92o+:0.0001, 82o+:0.0001, 72o+:0.0001, 62o+:0.0001, 52o+:0.0001, 42o+:0.0001, 32o:0.0001, 22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 85s+, 75s+, 64s+, 54s, A2o+, K8o+, Q9o+, J9o+, T9o"
+  },
+  "pot": 550,
+  "stack": 9750,
+  "tree": {
+    "max_raises": 0,
+    "all_in": false,
+    "previous_aggressor": "in_position",
+    "sizes": {
+      "flop": {
+        "out_of_position": { "bets": [0.5], "raises": [] },
+        "in_position": { "bets": [0.5], "raises": [] }
+      },
+      "turn": {
+        "out_of_position": { "bets": [0.75], "raises": [] },
+        "in_position": { "bets": [0.75], "raises": [] }
+      },
+      "river": {
+        "out_of_position": { "bets": [0.75], "raises": [] },
+        "in_position": { "bets": [0.75], "raises": [] }
+      }
+    }
+  },
+  "flops": ["Ks 7d 4c", "Ac Td 6c", "5c 6c 6d", "Jc Qd Kh", "2c 3c Tc", "4c 8d Jd"],
+  "solve": { "target": 0.01, "max_iterations": 120, "memory_limit": 2147483648 },
+  "pack": { "frequency_bits": 16, "value_bits": 16 },
+  "data": { "license": "CC-BY-4.0", "generated_by": "Reisko tests" }
+}

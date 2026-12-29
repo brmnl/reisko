@@ -181,7 +181,10 @@ fn three_players_share_the_pot_as_sampled_showdowns_say() {
     ];
     let slices = [&ranges[0][..], &ranges[1][..], &ranges[2][..]];
     let edge = Edge::new(90.0, 10.0, &slices).unwrap();
-    let model = EquityModel::new().with_samples(20_000).unwrap();
+    let model = EquityModel::new()
+        .without_line()
+        .with_samples(20_000)
+        .unwrap();
     let values = model.values(&edge).unwrap();
     assert_eq!(values.kind(), ValueKind::Model);
     assert_eq!(values.players(), 3);
@@ -234,7 +237,10 @@ fn three_players_share_the_pot_as_sampled_showdowns_say() {
 fn no_hand_gets_more_than_the_pot_with_many_players() {
     // Every player holds every hand.
     let full = vec![1.0; HandClass::COUNT];
-    let model = EquityModel::new().with_samples(8_000).unwrap();
+    let model = EquityModel::new()
+        .without_line()
+        .with_samples(8_000)
+        .unwrap();
     let mut before = f64::INFINITY;
     for players in 3..=9 {
         let ranges: Vec<&[f64]> = vec![&full; players];
@@ -269,7 +275,7 @@ fn no_hand_gets_more_than_the_pot_with_many_players() {
 
 #[test]
 fn the_settings_of_the_sample_are_checked() {
-    let model = EquityModel::new();
+    let model = EquityModel::new().without_line();
     assert_eq!(model.samples(), EquityModel::DEFAULT_SAMPLES);
     assert_eq!(model.seed(), 0);
     let other = model.clone().with_samples(250).unwrap().with_seed(9);
@@ -337,14 +343,14 @@ fn hands_that_cannot_be_dealt_together_have_no_value() {
     let aces = range(&[("AA", 1.0)]);
     let wide = range(&[("AA", 1.0), ("72o", 1.0)]);
     let edge = Edge::new(60.0, 0.0, &[&wide, &aces, &aces]).unwrap();
-    let values = EquityModel::new().values(&edge).unwrap();
+    let values = EquityModel::new().without_line().values(&edge).unwrap();
     assert_eq!(value(&values, 0, "AA").to_bits(), 0.0_f64.to_bits());
     assert_eq!(value(&values, 0, "A5s").to_bits(), 0.0_f64.to_bits());
     assert!(value(&values, 0, "72o") > 0.0);
     // Four players with aces cannot be dealt at all: nobody is paid, and
     // the model still answers.
     let edge = Edge::new(60.0, 0.0, &[&aces, &aces, &aces, &aces]).unwrap();
-    let values = EquityModel::new().values(&edge).unwrap();
+    let values = EquityModel::new().without_line().values(&edge).unwrap();
     for player in 0..4 {
         let own = values.player(player).unwrap();
         assert!(own.iter().all(|value| value.to_bits() == 0));
@@ -409,7 +415,7 @@ fn the_same_class_on_both_sides_splits_the_pot() {
     let (pairs, equity) = table("AA", "AA");
     assert!((pairs - 6.0).abs() < 1e-12 && (equity - 0.5).abs() < 1e-12);
     let edge = Edge::new(8.0, 0.0, &[&first, &second]).unwrap();
-    let values = EquityModel::new().values(&edge).unwrap();
+    let values = EquityModel::new().without_line().values(&edge).unwrap();
     assert!((value(&values, 0, "AA") - 4.0).abs() < 1e-9);
     assert!((value(&values, 1, "AA") - 4.0).abs() < 1e-9);
 }
@@ -436,7 +442,7 @@ proptest! {
         rake in 0.0..0.1_f64,
     ) {
         let edge = Edge::new(pot, 0.0, &[&first, &second]).unwrap();
-        let model = EquityModel::new()
+        let model = EquityModel::new().without_line()
             .with_position_edge(edge_share)
             .and_then(|model| model.with_rake(rake, 20.0))
             .unwrap();
@@ -464,7 +470,7 @@ proptest! {
 
     #[test]
     fn the_model_is_symmetric_without_adjustments(first in any_range(), second in any_range()) {
-        let model = EquityModel::new();
+        let model = EquityModel::new().without_line();
         let one = model.values(&Edge::new(10.0, 0.0, &[&first, &second]).unwrap()).unwrap();
         let other = model.values(&Edge::new(10.0, 0.0, &[&second, &first]).unwrap()).unwrap();
         for class in 0..CLASSES {
@@ -482,7 +488,7 @@ proptest! {
         changed in any_range(),
     ) {
         let slices: Vec<&[f64]> = ranges.iter().map(Vec::as_slice).collect();
-        let model = EquityModel::new()
+        let model = EquityModel::new().without_line()
             .with_samples(600)
             .and_then(|model| model.with_rake(rake, 20.0))
             .unwrap()
@@ -579,7 +585,10 @@ fn weights_far_below_the_largest_count_as_they_are() {
     ];
     let slices = [&ranges[0][..], &ranges[1][..], &ranges[2][..]];
     let edge = Edge::new(1.0, 0.0, &slices).unwrap();
-    let model = EquityModel::new().with_samples(100_000).unwrap();
+    let model = EquityModel::new()
+        .without_line()
+        .with_samples(100_000)
+        .unwrap();
     let values = model.values(&edge).unwrap();
     for name in ["QQ", "JJ", "AKs", "T9s", "72o"] {
         let (expected, error) = reference(name, &slices[1..], 200_000, 31);
@@ -652,10 +661,15 @@ fn a_class_that_the_others_block_has_a_larger_error() {
             (value(&values, 0, name) - expected).abs()
         };
         let found = (0..16)
-            .map(|seed| apart(EquityModel::new().with_seed(seed)))
+            .map(|seed| apart(EquityModel::new().without_line().with_seed(seed)))
             .fold(0.0, f64::max);
         assert!((found - largest).abs() < 0.001, "{name}: {found}");
-        let many = apart(EquityModel::new().with_samples(200_000).unwrap());
+        let many = apart(
+            EquityModel::new()
+                .without_line()
+                .with_samples(200_000)
+                .unwrap(),
+        );
         assert!((many - left).abs() < 0.001, "{name}: {many}");
     }
 }
@@ -707,7 +721,10 @@ fn the_shares_of_an_edge_sum_to_the_pot_within_the_documented_error() {
     for (players, root, largest) in documented {
         let count = f64::from(u8::try_from(players).unwrap());
         let apart: Vec<f64> = (0..16)
-            .map(|seed| count * mean_share(players, &EquityModel::new().with_seed(seed)) - 1.0)
+            .map(|seed| {
+                count * mean_share(players, &EquityModel::new().without_line().with_seed(seed))
+                    - 1.0
+            })
             .collect();
         let found = spread_of(&apart);
         assert!((found.0 - root).abs() < 0.0005, "{players}: {found:?}");
@@ -723,7 +740,11 @@ fn the_shares_of_an_edge_sum_to_the_pot_within_the_documented_error() {
         let apart: Vec<f64> = (0..16)
             .map(|group| {
                 let paid: f64 = (0..players)
-                    .map(|player| EquityModel::new().with_seed(group * players + player))
+                    .map(|player| {
+                        EquityModel::new()
+                            .without_line()
+                            .with_seed(group * players + player)
+                    })
                     .map(|model| mean_share(count, &model))
                     .sum();
                 paid - 1.0
@@ -745,6 +766,7 @@ fn a_small_change_of_a_range_changes_few_deals() {
     for players in [3, 6] {
         let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
         let before = EquityModel::new()
+            .without_line()
             .values(&Edge::new(1.0, 0.0, &ranges).unwrap())
             .unwrap();
         let mut moved = 0;
@@ -755,7 +777,7 @@ fn a_small_change_of_a_range_changes_few_deals() {
                 let mut ranges = ranges.clone();
                 ranges[1] = &changed;
                 let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
-                let values = EquityModel::new().values(&edge).unwrap();
+                let values = EquityModel::new().without_line().values(&edge).unwrap();
                 distance(values.player(0).unwrap(), before.player(0).unwrap())
             };
             assert_eq!(after(0.999).1.to_bits(), 0.0_f64.to_bits(), "{name}");
@@ -783,7 +805,7 @@ fn the_values_of_a_multiway_flop_are_the_same_bits_on_every_platform() {
         range(&[("QQ", 0.75), ("22", 1.0), ("KJs", 1.0)]),
     ];
     let edge = Edge::new(900.0, 2_000.0, &[&ranges[0], &ranges[1], &ranges[2]]).unwrap();
-    let values = EquityModel::new().values(&edge).unwrap();
+    let values = EquityModel::new().without_line().values(&edge).unwrap();
     let found = [
         value(&values, 0, "AA").to_bits(),
         value(&values, 0, "76s").to_bits(),
@@ -792,7 +814,7 @@ fn the_values_of_a_multiway_flop_are_the_same_bits_on_every_platform() {
     ];
     assert_eq!(found, PINNED_VALUES, "{found:#x?}");
     // Several threads that ask at once get the same bits.
-    let model = EquityModel::new();
+    let model = EquityModel::new().without_line();
     std::thread::scope(|scope| {
         let threads: Vec<_> = (0..4)
             .map(|_| scope.spawn(|| model.values(&edge).unwrap()))
@@ -844,7 +866,7 @@ fn the_model_is_as_close_to_sampled_equities_as_its_documentation_says() {
     for (players, aces, low) in DOCUMENTED {
         let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
         let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
-        let values = EquityModel::new().values(&edge).unwrap();
+        let values = EquityModel::new().without_line().values(&edge).unwrap();
         for (class, (model, sampled)) in [("AA", aces), ("32o", low)] {
             let found = value(&values, 0, class);
             assert!((found - model).abs() < 0.001, "{players} {class}: {found}");
@@ -877,7 +899,10 @@ fn ranges_that_share_cards_are_valued_as_the_reference_says() {
     ];
     let slices = [&ranges[0][..], &ranges[1][..], &ranges[2][..]];
     let edge = Edge::new(1.0, 0.0, &slices).unwrap();
-    let model = EquityModel::new().with_samples(100_000).unwrap();
+    let model = EquityModel::new()
+        .without_line()
+        .with_samples(100_000)
+        .unwrap();
     let values = model.values(&edge).unwrap();
     for (player, names) in [
         (0, ["AA", "KK", "AKs", "QQ", "72o"]),
@@ -918,6 +943,7 @@ fn more_deals_come_closer_to_many_deals() {
         let ranges: Vec<&[f64]> = (0..players).map(|_| all.as_slice()).collect();
         let edge = Edge::new(1.0, 0.0, &ranges).unwrap();
         let many = EquityModel::new()
+            .without_line()
             .with_samples(64 * EquityModel::DEFAULT_SAMPLES)
             .unwrap()
             .with_seed(77)
@@ -925,7 +951,10 @@ fn more_deals_come_closer_to_many_deals() {
             .unwrap();
         let many = many.player(0).unwrap();
         let at = |samples: u32| {
-            let model = EquityModel::new().with_samples(samples).unwrap();
+            let model = EquityModel::new()
+                .without_line()
+                .with_samples(samples)
+                .unwrap();
             distance(model.values(&edge).unwrap().player(0).unwrap(), many)
         };
         let (few, default, more) = (
@@ -1013,7 +1042,10 @@ fn the_error_of_every_class_is_as_the_documentation_says() {
             let seeds = if deals > 100_000 { 1 } else { 8 };
             let (mut mean, mut largest) = (0.0, 0.0_f64);
             for seed in 0..seeds {
-                let model = EquityModel::new().with_samples(deals).unwrap();
+                let model = EquityModel::new()
+                    .without_line()
+                    .with_samples(deals)
+                    .unwrap();
                 let values = model.with_seed(seed).values(&edge).unwrap();
                 let apart = distance(values.player(0).unwrap(), &expected);
                 mean += apart.0;

@@ -286,9 +286,18 @@ impl MultiwaySolution {
 ///   to it. The seats are given in the order in which they act after the
 ///   flop. The source must cover flops of three or more players if the tree
 ///   has them, as the equity model of `reisko-values` does.
+/// - Every flop is asked with the number of players of the tree as the
+///   game of its edge, also a flop of fewer players after a fold. A source
+///   can then value all flops of a game by one rule. The equity model does:
+///   in a game of three or more players it moves the showdown shares of
+///   every flop along its line.
 /// - With unequal stacks the pot is cut into a main pot and side pots. Each
 ///   of them is settled or valued on its own, among the seats that can win
 ///   it. At a flop this ignores that the seats play for all pots at once.
+///   The edge of such a pot has the amount of that pot and the smallest
+///   stack that its seats have behind. So a source that counts the depth
+///   of a flop in pots counts it over that pot and not over all chips of
+///   the hand, and a main pot with a seat that is all-in has no depth.
 ///
 /// # Tournaments
 ///
@@ -330,6 +339,18 @@ impl MultiwaySolution {
 /// every flop worth what the source says for the ranges of the strategy.
 /// With few deals the strategy of a rare situation fits the deals it
 /// happened to see, so on other deals the gains are larger.
+///
+/// The values of the seats are in-sample numbers too, and they are
+/// optimistic. The strategy fits the deals of the sample, and it fits the
+/// sampling error of a source that samples the value of a flop: near
+/// indifference, the hand classes whose value was sampled too high are
+/// the ones that take the line. So the seats win more together than the
+/// pots hold, and on other deals or with another seed of the source they
+/// win less. With three players at 100 big blinds, the default options and
+/// the equity model, the values of the seats sum to 0.04 big blinds a
+/// hand, where a game that pays out every pot exactly sums to zero. That
+/// is four times the default target for the largest gain. Decision record
+/// 0028 in `docs/decisions` of the repository has the measurement.
 ///
 /// The result is the average strategy without the actions that a hand class
 /// takes less than once in a thousand times. Every 10 iterations its gains
@@ -1011,7 +1032,11 @@ impl<'a> Model<'a> {
                 .iter()
                 .map(|&seat| f64::from(config.stacks()[seat]) - self.paid(node, seat))
                 .fold(f64::INFINITY, f64::min);
-            let edge = Edge::new(layer.amount, behind.max(0.0), &ranges)?;
+            // The source hears how many players the game has. The takers
+            // of a pot can be fewer, and a model may value a pot by its
+            // game.
+            let edge =
+                Edge::new(layer.amount, behind.max(0.0), &ranges)?.in_game_of(config.players())?;
             let values = self.values.values(&edge)?.checked()?;
             // A flop with a part from a model is a modeled flop.
             *kind = match (*kind, values.kind()) {
