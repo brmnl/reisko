@@ -1361,8 +1361,11 @@ reisko solve preflop --players 6 --stack 2000 --threads 2
 
 The solutions differ, so the times compare two different solves and not
 the cost of the line alone. On the line the button raises 45 percent of
-its hands instead of 34 with three players, and more deals reach a flop.
-The default command of three players reaches its target of 0.01 big blinds
+its hands instead of 34 with three players. Fewer hands reach a flop, not
+more: 44.1 percent instead of 72.4, measured once on 2026-12-28 with a
+program that is not in the repository, on the 50,000 deals of the solve
+with the seed 0. Where the extra time goes was not measured. The default
+command of three players reaches its target of 0.01 big blinds
 after 340 iterations, where it needed 570 before. It still ends at the
 default limit of 300 iterations, with a largest gain of 0.0108 big blinds.
 

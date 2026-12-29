@@ -29,7 +29,7 @@ pub enum ValueError {
     InvalidRange(usize),
     /// The game of an edge has fewer players than the edge or more than
     /// nine.
-    #[error("a game of {game} players cannot have an edge of {edge} players")]
+    #[error("the game of an edge of {edge} players has {game} players, but needs {edge} to 9")]
     GamePlayers {
         /// The number of players of the game.
         game: usize,

@@ -199,6 +199,19 @@ fn an_edge_states_its_game() -> TestResult {
     let three = Edge::new(750.0, 9_750.0, &[&all, &all, &all])?;
     assert_eq!(three.game_players(), 3);
     assert!(three.clone().in_game_of(2).is_err());
+    // The message names what is wrong, for a game that is too small and
+    // for one that is too large.
+    for (game, edge) in [(2, &three), (10, &two)] {
+        let Err(error) = edge.clone().in_game_of(game) else {
+            return Err("a game that the edge cannot have".into());
+        };
+        let text = format!(
+            "the game of an edge of {} players has {game} players, but needs {} to 9",
+            edge.players(),
+            edge.players()
+        );
+        assert_eq!(error.to_string(), text);
+    }
     assert_eq!(three.in_game_of(6)?.game_players(), 6);
     Ok(())
 }
@@ -344,6 +357,48 @@ fn no_stack_behind_keeps_the_showdown_shares() -> TestResult {
     assert_ne!(bits(&model.values(&three)?), bits(&plain.values(&three)?));
     let two = Edge::new(900.0, 1.0, &[&first, &second])?.in_game_of(3)?;
     assert_ne!(bits(&model.values(&two)?), bits(&plain.values(&two)?));
+    Ok(())
+}
+
+#[test]
+fn a_stack_too_deep_to_count_in_pots_gets_the_whole_line() -> TestResult {
+    // The stack of a valid edge divided by its pot can be too large for a
+    // number: with the largest stack, and with a tiny pot. Such a depth
+    // has no bound, so the slope and the shift have their full size, and
+    // every value is a finite number.
+    let first = range(&[("AA", 1.0), ("76s", 0.5), ("72o", 1.0)])?;
+    let second = range(&[("KK", 1.0), ("AQo", 1.0), ("54s", 1.0)])?;
+    let third = range(&[("QQ", 1.0), ("22", 1.0), ("T2o", 1.0)])?;
+    let model = EquityModel::new();
+    let plain = EquityModel::new().without_line();
+    let zero = EquityModel::new()
+        .with_slope(0.0)?
+        .with_position_shift(0.0)?;
+    for (pot, stack) in [(0.75, f64::MAX), (1e-300, 1e300)] {
+        assert!(!(stack / pot).is_finite());
+        for ranges in [&[&first[..], &second, &third][..], &[&first, &second]] {
+            let edge = Edge::new(pot, stack, ranges)?.in_game_of(3)?;
+            // Without the line: the showdown shares, in the bits of the
+            // same pot without a stack behind.
+            let shallow = Edge::new(pot, 0.0, ranges)?.in_game_of(3)?;
+            let showdown = plain.values(&shallow)?;
+            assert_eq!(bits(&plain.values(&edge)?), bits(&showdown));
+            assert_eq!(bits(&zero.values(&edge)?), bits(&showdown));
+            // On the line: the values of a depth that can be counted and
+            // is far beyond the half values.
+            let found = model.values(&edge)?.checked()?;
+            assert_ne!(bits(&found), bits(&showdown));
+            let counted = model.values(&Edge::new(pot, pot * 1e12, ranges)?.in_game_of(3)?)?;
+            for place in 0..ranges.len() {
+                let own = found.player(place).ok_or("a player")?;
+                let near = counted.player(place).ok_or("a player")?;
+                for (own, near) in own.iter().zip(near) {
+                    assert!((0.0..=pot).contains(own), "{own}");
+                    assert!((own - near).abs() <= 1e-9 * pot, "{own} {near}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 

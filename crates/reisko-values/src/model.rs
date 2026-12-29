@@ -199,7 +199,8 @@ const CLASSES: usize = HandClass::COUNT;
 /// ```
 ///
 /// The result is limited to 0 and 1, and it is multiplied with the pot
-/// after the rake.
+/// after the rake. The depth is counted with the stack and the pot of the
+/// edge as they are given, so with the pot before the rake.
 ///
 /// - **The slope.** The default is 0.5, [`EquityModel::DEFAULT_SLOPE`]. A
 ///   class above the equal share of the pot gets more than its showdown
@@ -218,7 +219,14 @@ const CLASSES: usize = HandClass::COUNT;
 ///   behind, [`EquityModel::SLOPE_HALF_STACK`] and
 ///   [`EquityModel::SHIFT_HALF_STACK`]. Without a stack behind, as in a
 ///   main pot with a player who is all-in, a class keeps its showdown
-///   share in every bit.
+///   share in every bit. A stack so large, or a pot so small, that the
+///   depth is too large for a number counts as a depth without a bound:
+///   the slope and the shift have their full size, and the values are
+///   finite.
+/// - **A pot of several.** A caller that cuts the chips into a main pot
+///   and side pots gives each of them as an edge of its own. The depth of
+///   such an edge is its stack over its own pot, not over all chips of the
+///   hand.
 /// - **The game decides, not the pot.** An [`Edge`] states the players of
 ///   its game: see [`Edge::in_game_of`]. An edge of two players in a game
 ///   of three or more, a flop after a fold, is on the line too, with the
@@ -226,6 +234,11 @@ const CLASSES: usize = HandClass::COUNT;
 ///   So one game is valued by one rule. An edge of a game of two players
 ///   is not on the line. A solve of two players has the same values, bit
 ///   for bit, whatever the slope and the shift are.
+/// - **Other sources.** The line belongs to this model. A source that
+///   reads solved values from a pack returns them as they are stored, in
+///   any game. Where such a source asks this model for a hand class that
+///   its pack does not hold, that class is on the line if the game of the
+///   edge has three or more players.
 /// - **The pot.** The shifts of the seats sum to zero, and the slope
 ///   turns around the equal share. So what the players of an edge are
 ///   paid on average over their ranges is as far from the pot as before,
@@ -246,10 +259,12 @@ const CLASSES: usize = HandClass::COUNT;
 /// blind called a raise of the button. Decision record 0028 in
 /// `docs/decisions` of the repository has the measurements. Over all 169
 /// hand classes the solved values rose with the showdown share with a
-/// slope of 0.36 to 0.62 above one, and the player in position got 0.04
-/// to 0.10 of the pot more than the line through one half and the player
-/// out of position as much less. These fits were measured once with
-/// programs that are not in the repository.
+/// slope of 0.36 to 0.62 above one. The player in position got 0.06 to
+/// 0.11 of the pot more than the line through one half, and the player
+/// out of position 0.02 to 0.05 less, so the two were 0.08 to 0.15 of the
+/// pot apart. The default shift puts them 0.10 apart with a deep stack:
+/// the first seat loses 0.05 and the last gains 0.05. These fits were
+/// measured once with programs that are not in the repository.
 ///
 /// Three ignored tests of `reisko-study`, whose names start with
 /// `the_line_is_closer_to_solved_flops_than_the_showdown_share`, solve
@@ -377,12 +392,26 @@ struct Line {
 }
 
 impl Line {
+    /// Returns a setting after it faded with a stack behind in pots: the
+    /// setting times the stack, divided by the sum of the stack and the
+    /// half value.
+    ///
+    /// The stack of a valid edge divided by its pot can be too large for
+    /// a number, with a huge stack or a tiny pot. Such a depth has no
+    /// bound, and the setting keeps its full size, which is the limit of
+    /// the rule. So every valid edge gets a finite line, and a setting of
+    /// 0 stays 0.
+    fn faded(setting: f64, stack_to_pot: f64, half: f64) -> f64 {
+        let faded = setting * stack_to_pot / (stack_to_pot + half);
+        if faded.is_finite() { faded } else { setting }
+    }
+
     /// Returns the line of an edge with a number of players and a stack
     /// behind in pots, or `None` if the line does not move any share:
     /// with a slope and a shift of 0, and with no stack behind.
     fn new(slope: f64, shift: f64, players: usize, stack_to_pot: f64) -> Option<Line> {
-        let slope = slope * stack_to_pot / (stack_to_pot + EquityModel::SLOPE_HALF_STACK);
-        let shift = shift * stack_to_pot / (stack_to_pot + EquityModel::SHIFT_HALF_STACK);
+        let slope = Line::faded(slope, stack_to_pot, EquityModel::SLOPE_HALF_STACK);
+        let shift = Line::faded(shift, stack_to_pot, EquityModel::SHIFT_HALF_STACK);
         if slope == 0.0 && shift == 0.0 {
             return None;
         }

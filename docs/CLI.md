@@ -362,7 +362,11 @@ share = showdown share + k * (showdown share - 1 / players) + d * seat
 
 The result is limited to 0 and 1. `players` are the players of the pot, and
 `place` counts them from 0 for the first to act after the flop, so `seat`
-is -1 for the first and 1 for the last.
+is -1 for the first and 1 for the last. The result is a share of the pot
+after the rake, and the depth is counted with the pot before the rake.
+With unequal stacks every pot of a flop is valued on its own: the depth of
+a side pot is the smallest stack that its players have behind over the
+amount of that side pot, not over all chips of the hand.
 
 - A hand class above the equal share gets more than its showdown share, and
   a class below it gets less. The slope is 0.5.
@@ -389,9 +393,17 @@ with the seeds 0, 1 and 2 of the deals, as shares of all 1,326 hands:
 | The first seat raises | 34.5, 30.6 and 32.5 percent | 45.0, 43.1 and 43.5 percent |
 | The small blind calls a raise of the button | 32.3, 29.9 and 32.8 percent | 18.9, 19.9 and 19.7 percent |
 
-The column "showdown shares alone" was measured once with the command
-before the line. A test of `reisko-preflop` pins the two folds of the seed
-0 in a range.
+A test of `reisko-preflop` pins the two folds of the seed 0 on the line in
+a range. Every other number of the table was measured once and is not
+pinned by a test: the column "showdown shares alone" with the command
+before the line, and on the line the seeds 1 and 2 and the rows of the
+first seat and of the small blind.
+
+The values that a solve reports for the seats are counted on the deals
+that the strategy was fitted to, and they are optimistic. With three
+players at 100 big blinds the seats win 0.04 big blinds a hand together,
+where a game that pays out every pot exactly sums to zero. Decision record
+0028 has the measurement.
 
 The command has no option for the slope and the position shift yet, and
 the settings of a result do not state them. The library has both:

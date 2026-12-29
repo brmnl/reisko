@@ -157,6 +157,7 @@ edge, and `place` counting them from 0 for the first to act:
     share = showdown share + k * (showdown share - 1 / players) + d * seat
 
 The share is limited to 0 and 1 and multiplied with the pot after the rake.
+The depth is counted with the pot before the rake.
 
 - **What it means.** The pot grows by the part `k` through later betting,
   every player pays an equal part of the growth, and the showdown decides
@@ -164,7 +165,14 @@ The share is limited to 0 and 1 and multiplied with the pot after the rake.
   and a class below it wins less.
 - **The shift.** The last seat gains 0.05 of the pot and the first seat
   loses 0.05, before the fade. The seats between them are spaced evenly.
-  This is the shift `p` of the fits above, which was 0.04 to 0.10.
+  So the first and the last seat are 0.10 of the pot apart with a deep
+  stack. "A shift of 0.05 between the first and the last seat" can also be
+  read as 0.05 apart. The maintainer confirmed the reading that is built,
+  on 2026-12-29. Over all classes the two players of the fits above were
+  0.078, 0.154 and 0.133 of the pot apart, and the line puts them 60 to 70
+  percent of that apart at the same stacks. The player out of position
+  lost about half of what the player in position gained there. The line
+  takes from the first seat what it gives to the last.
 - **The pot.** The shifts sum to zero and the slope turns around the equal
   share. So what the players are paid on average is as far from the pot as
   before, times `1 + k`, as long as no share meets a limit. No scaling is
@@ -172,6 +180,13 @@ The share is limited to 0 and 1 and multiplied with the pot after the rake.
   others only.
 - **No stack behind.** The slope and the shift are zero, and a main pot
   with a player who is all-in keeps its showdown shares in every bit.
+- **Side pots.** The multiway solver gives every pot of a flop as an edge
+  of its own, with the amount of that pot and the smallest stack that its
+  players have behind. The depth of a side pot is that stack over the
+  amount of the side pot, not over all chips of the hand.
+- **A depth without a bound.** If the stack divided by the pot is too
+  large for a number, the slope and the shift have their full size. Every
+  valid edge gets finite values.
 - **A class without a hand.** A class that fits no hand of the others, or
   that the sample dealt no hand, keeps the value 0.
 - **The numbers.** The slope 0.5 is in the middle of the slopes of two
@@ -221,7 +236,11 @@ Decision record 0005 makes the source the one way to value an edge.
 A consequence: the same pot, stack and ranges have two values, by their
 game. `LineValues` and `LibraryValues` answer an edge of two players from
 a pack without a look at its game, and hand every other edge to the model
-as they got it.
+as they got it. Values that are stored in a pack are never on the line. A
+hand class that the pack does not hold is filled from the model with the
+same edge, so in a game of three or more players that class is on the
+line next to stored values that are not. No command builds such a source
+for a game of three or more players today.
 
 ### The position edge
 
@@ -299,6 +318,17 @@ share is, and it is still 0.05 to 0.13 of the pot away on average. The
 tests compare the form of the line for two players. They cannot compare a
 flop of three players with anything.
 
+The tests are ignored, because each solves 12 flops with all hands, and
+no workflow runs ignored tests. So the bound against solved flops is
+checked only when someone runs them, and a change that breaks it is not
+caught by a pull request.
+
+The six flops of a spot were picked by hand and are too few to tell a
+positive slope from none: in the measurement 12 flops gave slopes of 0.79
+and 0.55 where 36 flops gave 0.55 and 0.42. The tests show that the line
+is closer than the showdown share on these flops. They do not fit the
+slope.
+
 ### What changes in a solution
 
 `reisko solve preflop --players 3 --stack 10000` with the seeds 0, 1 and 2
@@ -346,11 +376,13 @@ iterations. Longer solves were not run.
   blinds. It reaches the target after 340 iterations, where it needed 570
   before. The default limit is not changed here (issue 217).
 - The seats of a game win nothing together if every pot is paid out
-  exactly. The sample of the model already paid out a little more than
-  the pots. On the line the seats win two to three times as much together.
-  The parts of this were not measured apart: the line multiplies the
-  error of the sample by `1 + k`, more hands reach a flop, and a share at
-  a limit is cut.
+  exactly. In these solves they win 0.013 big blinds a hand together
+  before and 0.040 on the line, with the seed 0. "The values of a solve
+  are in-sample" below has the cause.
+
+The numbers of the seeds 1 and 2, and the rows of the first seat and of
+the small blind, are not pinned by a test. They were measured once with
+the command.
 
 The fold follows the slope. Measured once with the default slope changed
 in the code, seed 0: the big blind folds 18.3, 37.0 and 53.3 percent in
@@ -362,7 +394,9 @@ three players only and no shift: 26.2, 30.9, 41.5, 49.0, 53.2 and 58.2
 percent with slopes of 0.25, 0.35, 0.5, 0.65, 0.75 and 1.0. Before the
 change, 40 percent of the hands of the big blind had a showdown share
 between 0.226 and 0.276 in the pot of three, so a hundredth of a share
-moves the fold by about 8 points.
+moves the fold by about 8 points. That distribution was measured once
+too, from the result of the command before the change, and nothing in
+the tree repeats it.
 
 The ignored test
 `the_seed_of_the_model_moves_a_solution_on_the_line_as_documented` of
@@ -373,8 +407,68 @@ solutions with three seeds. On the line another seed of the model moves a
 frequency by 0.009 and another seed of the 50,000 deals of the solver by
 0.049. Without the line the two numbers are 0.010 and 0.026, in the test
 of decision record 0027, which now asks the model without the line. So
-the seed of the model does not move a solution more than before, and the
-seed of the deals moves it about twice as much.
+another seed of the model moves the first decisions no more than before,
+and another seed of the deals moves them about twice as much.
+
+That is a statement about the first decisions only. A decision after a
+flop of three players depends on the sample of the model more. Measured
+once on 2026-12-28 with a program that is not in the repository: with
+16,000 deals of the model and the same deals of the solver, the big blind
+folded 42.7 percent in the pot of three instead of 37.0.
+
+### The values of a solve are in-sample
+
+The seats of a game win nothing together if every pot is paid out exactly.
+In the solve of three players with the seed 0 they win 0.013 big blinds a
+hand together before the change and 0.040 on the line. Measured once, on
+2026-12-28, with a program that is not in the repository: a walk over the
+50,000 deals of the solver with the final strategy. It gives the same
+sum, 4.045 chips a hand, where 100 chips are one big blind.
+
+- Fewer hands reach a flop on the line, not more. Before the change 72.4
+  percent of the hands reached one, 62.5 as a flop of two players and 9.9
+  as a flop of three. On the line 44.1 percent do, 39.8 and 4.3.
+- The limits lower the sum, by 0.154 chips a hand. No share met the limit
+  0, and 1.0 percent of the hands of a seat at a flop met the limit 1. The
+  shifts sum to zero in every edge.
+- The cause is that a strategy fits its own sample, and that the line
+  multiplies what the fit gains by `1 + k`.
+
+| Paid above the pots, in chips a hand | Before | On the line |
+|---|---|---|
+| Flops of two players, at showdown shares | 0.889, or 0.24 percent of the pot | 1.405, or 0.54 percent |
+| Flops of three players, at showdown shares | 0.410, or 0.53 percent | 1.411, or 4.0 percent |
+| The same times `1 + k`, two and three players | | 2.095 and 2.105 |
+| Cut at the limits, two and three players | | -0.148 and -0.006 |
+| Sum | 1.298 | 4.045 |
+
+- **Flops of three players.** The strategy fits the sampling error of the
+  model. Near indifference, the hand classes whose share was sampled too
+  high are the ones that call. The same ranges valued with another seed
+  of the model are paid 0.189 chips a hand above the pots, and with
+  64,000 deals of the model 0.274, against 1.411 with the seed of the
+  solve. With the seed of the solve the excess grows with the slope: 1.9,
+  4.0 and 5.3 percent of the pot with slopes of 0.4, 0.5 and 0.6.
+- **Flops of two players.** Their equities are exact, so the model adds
+  no error. The strategy fits the 50,000 deals of the solver, and the
+  values are counted on those deals. The strategy of the seed 0 on fresh
+  deals, with the seeds 100, 101 and 102, is paid 0.568, 0.172 and 0.154
+  chips a hand above the pots instead of 1.947.
+- **Before the change** the same held: 1.298 chips a hand in the sample
+  against 0.53, 0.42 and 0.58 on fresh deals.
+- **By edge**, in the sample: the pot of 750 chips after a raise and two
+  calls, which 4.1 percent of the hands reach, pays 5.9 percent above the
+  pot on the line and 0.4 percent before. The pot after a fold, a raise
+  and a call pays 0.7 percent above against 0.3, and the pot after a
+  raise, a fold and a call 0.4 against 0.2.
+- **Out of the sample** the line pays the pots within about 0 to 0.6
+  chips a hand.
+
+So the values of the seats that a solve reports are in-sample numbers and
+optimistic: by about 0.04 big blinds a hand in sum for three players at
+100 big blinds, which is four times the target for the largest gain. The
+documentation of `solve_multiway` said that the gains are larger on other
+deals. It now says the same of the values.
 
 ### What it costs
 
@@ -390,8 +484,11 @@ command.
 | Six players, 20 big blinds, 300 iterations, two threads, one run each | 505 s | 520 s | 3 to 6 |
 
 The solve of three players takes 8 to 10 percent more processor time and
-the solve of six players 3 percent more. The solutions are other ones: the
-button raises more hands, and more deals reach a flop. In a prototype with the line on flops of three players
+the solve of six players 3 percent more. The solutions are other ones, so
+these times compare two different solves, and the three-player pairs ran
+at a load average of 20 to 24. Where the extra time goes was not measured.
+Fewer hands reach a flop on the line: see "The values of a solve are
+in-sample" above. In a prototype with the line on flops of three players
 only, whose first decisions stayed as they were, 300 iterations took 10.6
 to 10.7 s against 10.2 to 10.7 s before.
 
@@ -432,16 +529,29 @@ players, as in decision record 0027.
 - Good: a player who closes the betting no longer calls with nearly every
   hand, in a pot of three and in a pot of two of the same game.
 - Good: one game is valued by one rule.
-- Good: the players are still paid the pot on average as closely as the
-  sample allows, and the values of a player still depend on the ranges of
-  the others only.
-- Good: no measurable cost, and the same bits on every platform.
+- Good: for given ranges the players are still paid the pot on average as
+  closely as the sample allows, and the values of a player still depend on
+  the ranges of the others only. Out of the sample of a solve the line
+  pays the pots within about 0 to 0.6 chips a hand.
+- Good: the same bits on every platform.
+- Bad: inside a solve the pots are paid out less exactly than before. The
+  strategy fits the sample, and the line multiplies the gain of the fit.
+  In the solve of three players the pot after a raise and two calls pays
+  5.9 percent above the pot in the sample, where it paid 0.4 percent. The
+  values of the seats that a solve reports are optimistic by about 0.04
+  big blinds a hand in sum, four times the target for the largest gain.
+- Bad: a solve takes more processor time: 8 to 10 percent more for three
+  players and 3 percent more for six, measured in turn on a busy machine
+  with solutions that differ. The cost of the line alone was not
+  measured.
 - Bad: every result of three or more players changes.
 - Bad: the strategies follow the slope closely, and no reference fixes the
   slope for three or more players.
 - Bad: the sampling error of a share and of the sum of the shares grows by
-  the factor `1 + k`, and another seed of the deals of the solver moves a
-  solution of three players about twice as much as before.
+  the factor `1 + k`, and another seed of the deals of the solver moves
+  the first decisions of three players about twice as much as before.
+- Bad: the reference against solved flops of two players is in ignored
+  tests that no workflow runs.
 - Bad: the same pot, stack and ranges have another value in a game of two
   players than in a game of three. A plain solve of two players still
   values a hand by its showdown share.

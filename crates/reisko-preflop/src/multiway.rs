@@ -294,6 +294,10 @@ impl MultiwaySolution {
 /// - With unequal stacks the pot is cut into a main pot and side pots. Each
 ///   of them is settled or valued on its own, among the seats that can win
 ///   it. At a flop this ignores that the seats play for all pots at once.
+///   The edge of such a pot has the amount of that pot and the smallest
+///   stack that its seats have behind. So a source that counts the depth
+///   of a flop in pots counts it over that pot and not over all chips of
+///   the hand, and a main pot with a seat that is all-in has no depth.
 ///
 /// # Tournaments
 ///
@@ -335,6 +339,18 @@ impl MultiwaySolution {
 /// every flop worth what the source says for the ranges of the strategy.
 /// With few deals the strategy of a rare situation fits the deals it
 /// happened to see, so on other deals the gains are larger.
+///
+/// The values of the seats are in-sample numbers too, and they are
+/// optimistic. The strategy fits the deals of the sample, and it fits the
+/// sampling error of a source that samples the value of a flop: near
+/// indifference, the hand classes whose value was sampled too high are
+/// the ones that take the line. So the seats win more together than the
+/// pots hold, and on other deals or with another seed of the source they
+/// win less. With three players at 100 big blinds, the default options and
+/// the equity model, the values of the seats sum to 0.04 big blinds a
+/// hand, where a game that pays out every pot exactly sums to zero. That
+/// is four times the default target for the largest gain. Decision record
+/// 0028 in `docs/decisions` of the repository has the measurement.
 ///
 /// The result is the average strategy without the actions that a hand class
 /// takes less than once in a thousand times. Every 10 iterations its gains
